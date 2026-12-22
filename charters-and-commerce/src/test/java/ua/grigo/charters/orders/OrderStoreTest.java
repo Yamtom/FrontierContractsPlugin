@@ -1,0 +1,120 @@
+package ua.grigo.charters.orders;
+
+import static org.junit.jupiter.api.Assertions.*;
+import java.nio.file.Path;
+import java.sql.*;
+import java.time.*;
+import java.util.List;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+
+class OrderStoreTest {
+    @TempDir Path dir;
+    private OrderStore db;
+    private final Instant start=Instant.parse("2026-12-22T00:00:00Z");
+    @BeforeEach void setup() throws Exception { reopen(start); }
+    @AfterEach void close() throws Exception { db.close(); }
+    void reopen(Instant time) throws Exception {
+        if(db!=null)db.close();
+        db=new OrderStore(dir.resolve("orders.db"),Clock.fixed(time,ZoneOffset.UTC));
+    }
+    void deposit(String actor,String item,int n) throws Exception {
+        var transfer=db.transaction(()->db.prepare(actor,item,n));
+        db.transaction(()->{db.resolve(transfer,true);return null;});
+    }
+    long order(Spec.Kind kind,String target,int goal,int amount) throws Exception {
+        deposit("admin","IRON",amount);
+        return db.transaction(()->{
+            db.fund("admin","village","IRON",amount);
+            return db.publish("village",new Spec("Test",kind,target,"","",goal,"IRON",amount,1));
+        });
+    }
+    int progress(long id,String actor,Spec.Kind kind,int n) throws Exception {
+        return db.transaction(()->db.contribute(id,actor,kind,n));
+    }
+    @Test void supplyConservesReserveAndRecordsSettlement() throws Exception {
+        long id=order(Spec.Kind.SUPPLY,"WOOD",128,16);
+        assertTrue(db.balances("fund/village").isEmpty());
+        deposit("A","WOOD",80);deposit("B","WOOD",50);
+        progress(id,"A",Spec.Kind.SUPPLY,80);
+        assertThrows(IllegalArgumentException.class,()->progress(id,"B",Spec.Kind.SUPPLY,50));
+        assertEquals(List.of("WOOD × 50"),db.balances("B"));
+        reopen(start);
+        assertEquals(80,db.board(0).getFirst().done());
+        progress(id,"B",Spec.Kind.SUPPLY,48);
+        assertEquals("COMPLETED",db.order(id).state());
+        assertEquals(List.of("IRON × 10"),db.balances("A"));
+        assertEquals(List.of("IRON × 6","WOOD × 2"),db.balances("B"));
+        assertEquals(List.of("WOOD × 128"),db.balances("fund/village"));
+        try(var conn=DriverManager.getConnection("jdbc:sqlite:"+dir.resolve("orders.db"));var stmt=conn.createStatement();
+            var rows=stmt.executeQuery("select actor,n,utc from ledger where settlement_id='village' and item='WOOD' order by id")){
+            assertTrue(rows.next());assertEquals("A",rows.getString(1));assertEquals(80,rows.getInt(2));
+            assertEquals(start.getEpochSecond(),rows.getLong(3));assertTrue(rows.next());assertEquals(48,rows.getInt(2));
+            assertFalse(rows.next());
+        }
+        assertThrows(IllegalArgumentException.class,()->progress(id,"A",Spec.Kind.SUPPLY,1));
+    }
+    @Test void expiryAtExactDeadlineRefundsPoolAndUndeliveredCargo() throws Exception {
+        long id=order(Spec.Kind.DELIVER,"STONE",64,8);
+        deposit("A","STONE",64);
+        db.transaction(()->{db.pickup(id,"A",64);return null;});
+        assertThrows(IllegalArgumentException.class,()->progress(id,"B",Spec.Kind.DELIVER,1));
+        progress(id,"A",Spec.Kind.DELIVER,16);
+        reopen(start.plusSeconds(3600));
+        assertThrows(IllegalArgumentException.class,()->progress(id,"A",Spec.Kind.DELIVER,1));
+        db.transaction(()->{db.expire();db.expire();return null;});
+        assertEquals("EXPIRED",db.order(id).state());
+        assertEquals(List.of("IRON × 2","STONE × 48"),db.balances("A"));
+        assertEquals(List.of("IRON × 6","STONE × 16"),db.balances("fund/village"));
+    }
+    @Test void completedActionsCapAtGoalAndPayRoundedShares() throws Exception {
+        for(var kind:List.of(Spec.Kind.CRAFT,Spec.Kind.HUNT,Spec.Kind.FISH)) {
+            String target="TARGET";long id=order(kind,target,3,5);
+            progress(id,"A"+kind,kind,1);
+            assertEquals(2,progress(id,"B"+kind,kind,9));
+            assertEquals(List.of("IRON × 2"),db.balances("A"+kind));
+            assertEquals(List.of("IRON × 3"),db.balances("B"+kind));
+        }
+    }
+    @Test void explorationCountsEachPlayerOnlyOnce() throws Exception {
+        long id=order(Spec.Kind.EXPLORE,"minecraft:plains",2,2);
+        progress(id,"A",Spec.Kind.EXPLORE,1);
+        reopen(start);
+        assertEquals(0,progress(id,"A",Spec.Kind.EXPLORE,1));
+        progress(id,"B",Spec.Kind.EXPLORE,1);
+        assertEquals("COMPLETED",db.order(id).state());
+    }
+    @Test void itemHuntAndFishRequireRealDeposits() throws Exception {
+        for(var kind:List.of(Spec.Kind.HUNT,Spec.Kind.FISH)){
+            long id=order(kind,"ITEM:COD",2,4);
+            assertThrows(IllegalArgumentException.class,()->progress(id,"A",kind,1));
+            deposit("A","COD",1);progress(id,"A",kind,1);
+            db.transaction(()->{db.cancel(id);return null;});
+            assertEquals("CANCELLED",db.order(id).state());
+        }
+        assertEquals(List.of("IRON × 4"),db.balances("A"));
+    }
+    @Test void publicationRequiresFullFundAndForeignFundIsIsolated() throws Exception {
+        deposit("A","IRON",16);db.transaction(()->{db.fund("A","town","IRON",16);return null;});
+        var spec=new Spec("test",Spec.Kind.SUPPLY,"WOOD","","",128,"IRON",16,1);
+        assertThrows(IllegalArgumentException.class,()->db.transaction(()->db.publish("other",spec)));
+        assertTrue(db.board(0).isEmpty());
+        db.transaction(()->db.publish("town",spec));
+        assertThrows(IllegalArgumentException.class,()->db.transaction(()->db.publish("town",spec)));
+    }
+    @Test void recoveryOnBothSidesOfInventorySaveIsIdempotent() throws Exception {
+        var pending=db.transaction(()->db.prepare("A","IRON",10));
+        reopen(start);
+        assertEquals(pending,db.pending("A"));
+        db.transaction(()->{db.resolve(pending,false);return null;});
+        assertTrue(db.balances("A").isEmpty());
+        deposit("A","IRON",12);
+        var cancelled=db.transaction(()->db.prepare("A","IRON",-10));
+        assertThrows(IllegalArgumentException.class,()->db.transaction(()->db.prepare("A","IRON",-1)));
+        db.transaction(()->{db.resolve(cancelled,false);db.resolve(cancelled,false);return null;});
+        var withdrawn=db.transaction(()->db.prepare("A","IRON",-10));
+        reopen(start);
+        db.transaction(()->{db.resolve(withdrawn,true);db.resolve(withdrawn,true);return null;});
+        assertEquals(List.of("IRON × 2"),db.balances("A"));
+    }
+}

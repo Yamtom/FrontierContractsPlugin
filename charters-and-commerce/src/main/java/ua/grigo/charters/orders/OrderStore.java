@@ -1,0 +1,188 @@
+package ua.grigo.charters.orders;
+
+import java.sql.*;
+import java.util.*;
+import java.time.Clock;
+import java.nio.file.Path;
+
+/** All calls belong to one database executor. Amounts are integer item counts. */
+final class OrderStore implements AutoCloseable {
+    record Order(long id, Spec spec, String pool, long end, int done, String state) {}
+    record Transfer(String actor, String token, String item, int delta) {}
+    interface Work<T> { T run() throws SQLException; }
+    interface Row<T> { T read(ResultSet rs) throws SQLException; }
+    private final Connection db;
+    private final Clock clock;
+
+    OrderStore(Path file, Clock clock) throws SQLException {
+        this.clock = clock;
+        db = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+        try (Statement s = db.createStatement()) {
+            s.execute("PRAGMA journal_mode=WAL");
+            s.execute("PRAGMA synchronous=FULL");
+            s.execute("PRAGMA foreign_keys=ON");
+            try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
+                if (version.next() && version.getInt(1) > 1) throw new SQLException("Unsupported orders database version");
+            }
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,title TEXT,kind TEXT,target TEXT,origin TEXT,destination TEXT,goal INTEGER,reward TEXT,amount INTEGER,hours INTEGER,pool TEXT,ends INTEGER,done INTEGER DEFAULT 0,state TEXT DEFAULT 'OPEN')");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS deadlines ON orders(state,ends)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY,order_id INTEGER REFERENCES orders,actor TEXT,settlement_id TEXT,item TEXT,n INTEGER CHECK(n>0),utc INTEGER)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS contributions ON ledger(order_id,actor)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo(order_id INTEGER REFERENCES orders,actor TEXT,n INTEGER CHECK(n>0),PRIMARY KEY(order_id,actor))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS transfers(actor TEXT PRIMARY KEY,token TEXT UNIQUE,item TEXT,delta INTEGER NOT NULL)");
+            s.execute("PRAGMA user_version=1");
+        }
+    }
+    public void close() throws SQLException { db.close(); }
+    private long now() { return clock.instant().getEpochSecond(); }
+
+    <T> T transaction(Work<T> work) throws SQLException {
+        db.setAutoCommit(false);
+        try {
+            T value = work.run();
+            db.commit();
+            return value;
+        } catch (SQLException | RuntimeException ex) {
+            db.rollback();
+            throw ex;
+        } finally { db.setAutoCommit(true); }
+    }
+    private PreparedStatement statement(String sql, Object... args) throws SQLException {
+        PreparedStatement ps = db.prepareStatement(sql);
+        for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
+        return ps;
+    }
+    private int update(String sql, Object... args) throws SQLException {
+        try (var ps = statement(sql,args)) { return ps.executeUpdate(); }
+    }
+    private <T> List<T> query(String sql, Row<T> mapper, Object... args) throws SQLException {
+        try (var ps = statement(sql,args); var rows = ps.executeQuery()) {
+            var result = new ArrayList<T>();
+            while (rows.next()) result.add(mapper.read(rows));
+            return result;
+        }
+    }
+    private long number(String sql, Object... args) throws SQLException {
+        return query(sql, r -> r.getLong(1), args).getFirst();
+    }
+    private static void require(boolean condition,String message) {
+        if (!condition) throw new IllegalArgumentException(message);
+    }
+    private static void positive(int n) { require(n > 0,"Кількість має бути додатною."); }
+    private void credit(String owner,String item,long n) throws SQLException {
+        if (n == 0) return;
+        update("INSERT INTO balance VALUES(?,?,?) ON CONFLICT(owner,item) DO UPDATE SET n=n+excluded.n",owner,item,n);
+    }
+    private void debit(String owner,String item,int n) throws SQLException {
+        positive(n);
+        require(update("UPDATE balance SET n=n-? WHERE owner=? AND item=? AND n>=?",n,owner,item,n)==1,"На рахунку бракує предметів.");
+    }
+    List<String> balances(String owner) throws SQLException {
+        return query("SELECT item,n FROM balance WHERE owner=? AND n>0 ORDER BY item",r -> r.getString(1)+" × "+r.getLong(2),owner);
+    }
+    static String fund(String pool) { return "fund/"+pool; }
+    void fund(String actor,String pool,String item,int n) throws SQLException {
+        debit(actor,item,n);
+        credit(fund(pool),item,n);
+    }
+    Transfer pending(String actor) throws SQLException {
+        return query("SELECT actor,token,item,delta FROM transfers WHERE actor=?",r -> new Transfer(r.getString(1),r.getString(2),r.getString(3),r.getInt(4)),actor).stream().findFirst().orElse(null);
+    }
+    Transfer prepare(String actor,String item,int delta) throws SQLException {
+        require(pending(actor)==null,"Спочатку виконайте /orders recover.");
+        require(delta!=0 && delta!=Integer.MIN_VALUE,"Некоректна кількість.");
+        if (delta<0) debit(actor,item,-delta);
+        var transfer = new Transfer(actor,UUID.randomUUID().toString(),item,delta);
+        update("INSERT INTO transfers VALUES(?,?,?,?)",actor,transfer.token,item,delta);
+        return transfer;
+    }
+    void resolve(Transfer t,boolean applied) throws SQLException {
+        if (update("DELETE FROM transfers WHERE actor=? AND token=?",t.actor,t.token)==0) return;
+        if (t.delta>0 && applied || t.delta<0 && !applied) credit(t.actor,t.item,Math.abs(t.delta));
+    }
+    long publish(String pool,Spec s) throws SQLException {
+        require(pool.matches("[a-z0-9_-]{1,48}"),"Некоректний ID фонду.");
+        debit(fund(pool),s.reward(),s.amount());
+        update("INSERT INTO orders(title,kind,target,origin,destination,goal,reward,amount,hours,pool,ends) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            s.title(),s.kind().name(),s.target(),s.origin(),s.destination(),s.goal(),s.reward(),s.amount(),s.hours(),pool,now()+s.hours()*3600L);
+        return number("SELECT last_insert_rowid()");
+    }
+    private Order row(ResultSet r) throws SQLException {
+        return new Order(r.getLong("id"),new Spec(r.getString("title"),Spec.Kind.valueOf(r.getString("kind")),r.getString("target"),
+            r.getString("origin"),r.getString("destination"),r.getInt("goal"),r.getString("reward"),r.getInt("amount"),r.getInt("hours")),
+            r.getString("pool"),r.getLong("ends"),r.getInt("done"),r.getString("state"));
+    }
+    List<Order> board(int page) throws SQLException {
+        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),27L*page);
+    }
+    Order order(long id) throws SQLException {
+        var list=query("SELECT * FROM orders WHERE id=?",this::row,id);
+        require(!list.isEmpty(),"Замовлення не знайдено.");
+        return list.getFirst();
+    }
+    private Order open(long id) throws SQLException {
+        var o=order(id);
+        require(o.state.equals("OPEN") && now()<o.end,"Замовлення закрите.");
+        return o;
+    }
+    void pickup(long id,String actor,int n) throws SQLException {
+        positive(n);
+        var o=open(id);
+        require(o.spec.kind()==Spec.Kind.DELIVER,"Потрібне замовлення доставки.");
+        long assigned=number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",id);
+        require(n<=o.spec.goal()-o.done-assigned,"Цю кількість уже розподілено.");
+        debit(actor,o.spec.target(),n);
+        update("INSERT INTO cargo VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",id,actor,n);
+    }
+    int contribute(long id,String actor,Spec.Kind kind,int requested) throws SQLException {
+        positive(requested);
+        var o=open(id);
+        require(o.spec.kind()==kind,"Тип замовлення змінився.");
+        int n=Math.min(requested,o.spec.goal()-o.done);
+        if (o.spec.itemSubmission()) {
+            require(n==requested,"Оновіть кількість за залишком.");
+            debit(actor,o.spec.itemKey(),n);
+        } else switch (kind) {
+            case DELIVER -> {
+                long held=number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",id,actor);
+                require(n==requested && held>=n,"Бракує вантажу в накладній.");
+                update("DELETE FROM cargo WHERE order_id=? AND actor=?",id,actor);
+                if (held>n) update("INSERT INTO cargo VALUES(?,?,?)",id,actor,held-n);
+            }
+            case EXPLORE -> {
+                if (number("SELECT count(*) FROM ledger WHERE order_id=? AND actor=?",id,actor)>0) return 0;
+                n=1;
+            }
+            default -> { }
+        }
+        update("INSERT INTO ledger(order_id,actor,settlement_id,item,n,utc) VALUES(?,?,?,?,?,?)",id,actor,o.pool,o.spec.itemKey(),n,now());
+        if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) credit(fund(o.pool),o.spec.itemKey(),n);
+        update("UPDATE orders SET done=done+? WHERE id=?",n,id);
+        if (o.done+n==o.spec.goal()) closeOrder(order(id),"COMPLETED");
+        return n;
+    }
+    void expire() throws SQLException {
+        for (var o:query("SELECT * FROM orders WHERE state='OPEN' AND ends<=?",this::row,now())) closeOrder(o,"EXPIRED");
+    }
+    void cancel(long id) throws SQLException { closeOrder(open(id),"CANCELLED"); }
+
+    private record Share(String actor,long units) {}
+    private void closeOrder(Order o,String state) throws SQLException {
+        require(update("UPDATE orders SET state=? WHERE id=? AND state='OPEN'",state,o.id)==1,"Вже закрито.");
+        var shares=query("SELECT actor,sum(n) FROM ledger WHERE order_id=? GROUP BY actor",r->new Share(r.getString(1),r.getLong(2)),o.id);
+        long amount=o.spec.amount(), goal=o.spec.goal(), earned=amount*o.done/goal;
+        long floors=0;
+        for (Share s:shares) {
+            long units=amount*s.units/goal;
+            credit(s.actor,o.spec.reward(),units);
+            floors+=units;
+        }
+        shares.sort(Comparator.<Share>comparingLong(s->amount*s.units%goal).reversed().thenComparing(Share::actor));
+        for (int i=0;i<earned-floors;i++) credit(shares.get(i).actor,o.spec.reward(),1);
+        credit(fund(o.pool),o.spec.reward(),amount-earned);
+        for (var cargo:query("SELECT actor,n FROM cargo WHERE order_id=?",r->new Share(r.getString(1),r.getLong(2)),o.id))
+            credit(cargo.actor,o.spec.target(),cargo.units);
+        update("DELETE FROM cargo WHERE order_id=?",o.id);
+    }
+}

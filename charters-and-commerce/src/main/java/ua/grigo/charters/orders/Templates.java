@@ -1,0 +1,82 @@
+package ua.grigo.charters.orders;
+
+import org.bukkit.*;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.entity.EntityType;
+import java.util.*;
+
+final class Templates {
+    record Point(String world, int x, int y, int z, int radius) {
+        boolean contains(Location location) {
+            return location.getWorld().getName().equals(world)
+                && location.distanceSquared(new Location(location.getWorld(),x+.5,y+.5,z+.5)) <= (double)radius*radius;
+        }
+        String encode() { return world+"\n"+x+"\n"+y+"\n"+z+"\n"+radius; }
+        String label() { return world+" ("+x+", "+y+", "+z+"), r="+radius; }
+        static Point read(String encoded) {
+            String[] parts=encoded.split("\n");
+            return new Point(parts[0],Integer.parseInt(parts[1]),Integer.parseInt(parts[2]),Integer.parseInt(parts[3]),Integer.parseInt(parts[4]));
+        }
+    }
+    static Material material(String name) {
+        var m=Material.matchMaterial(name);
+        if (m==null || !m.isItem() || m.isAir() || m.isLegacy()) throw new IllegalArgumentException("Невідомий предмет: "+name);
+        return m;
+    }
+    private static String required(ConfigurationSection s,String key) {
+        String v=s.getString(key,"").trim();
+        if(v.isEmpty()) throw new IllegalArgumentException("Пропущено "+s.getCurrentPath()+"."+key);
+        return v;
+    }
+    private static String point(ConfigurationSection s,String key) {
+        var p=s.getConfigurationSection(key);
+        if(p==null || !p.isInt("x") || !p.isInt("y") || !p.isInt("z") || p.getInt("radius",4)<1)
+            throw new IllegalArgumentException("Перевірте координати "+key);
+        String world=required(p,"world");
+        if(world.contains("\n")) throw new IllegalArgumentException("Некоректна назва світу.");
+        return new Point(world,p.getInt("x"),p.getInt("y"),p.getInt("z"),p.getInt("radius",4)).encode();
+    }
+    static Map<String,Spec> load(ConfigurationSection root) {
+        var result=new TreeMap<String,Spec>();
+        var templates=Objects.requireNonNull(root.getConfigurationSection("templates"),"Відсутній розділ templates");
+        for(String id:templates.getKeys(false)) {
+            var s=Objects.requireNonNull(templates.getConfigurationSection(id));
+            var kind=Spec.Kind.valueOf(required(s,"kind").toUpperCase(Locale.ROOT));
+            String origin="",destination="",target;
+            if ("ITEM".equals(s.getString("mode"))) {
+                if (kind!=Spec.Kind.HUNT && kind!=Spec.Kind.FISH) throw new IllegalArgumentException("mode ITEM доступний для HUNT та FISH.");
+                target="ITEM:"+material(required(s,"target")).name();
+            } else if (s.contains("mode")) {
+                throw new IllegalArgumentException("Невідомий mode у шаблоні "+id);
+            } else switch(kind) {
+                case EXPLORE -> {
+                    if(s.contains("biome")==s.contains("to")) throw new IllegalArgumentException("EXPLORE потребує biome або to.");
+                    if(s.contains("to")) { destination=point(s,"to"); target="LOCATION"; }
+                    else {
+                        var key=NamespacedKey.fromString(required(s,"biome"));
+                        if(key==null || Registry.BIOME.get(key)==null) throw new IllegalArgumentException("Невідомий біом.");
+                        target=key.toString();
+                    }
+                }
+                case HUNT -> {
+                    var type=EntityType.valueOf(required(s,"target").toUpperCase(Locale.ROOT));
+                    if(!type.isAlive() || type==EntityType.PLAYER) throw new IllegalArgumentException("Ціллю має бути моб.");
+                    target=type.name();
+                }
+                default -> {
+                    target=material(required(s,"target")).name();
+                    if(kind==Spec.Kind.DELIVER) {
+                        origin=point(s,"from"); destination=point(s,"to");
+                        var a=Point.read(origin); var b=Point.read(destination);
+                        double distance=Math.hypot(Math.hypot((double)a.x-b.x,(double)a.z-b.z),(double)a.y-b.y);
+                        if(a.world.equals(b.world) && distance<=(double)a.radius+b.radius)
+                            throw new IllegalArgumentException("Точки маршруту перетинаються.");
+                    }
+                }
+            }
+            result.put(id,new Spec(required(s,"title"),kind,target,origin,destination,s.getInt("goal"),
+                material(required(s,"reward")).name(),s.getInt("amount"),s.getInt("hours")));
+        }
+        return result;
+    }
+}

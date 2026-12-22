@@ -1,0 +1,53 @@
+# Координати прикладні. Змініть їх перед публікацією маршрутів.
+templates:
+  wood:
+    title: Постачання деревини
+    kind: SUPPLY
+    target: OAK_LOG
+    goal: 128
+    reward: IRON_INGOT
+    amount: 16
+    hours: 168
+  tools:
+    title: Виготовити кам’яні кирки
+    kind: CRAFT
+    target: STONE_PICKAXE
+    goal: 8
+    reward: IRON_INGOT
+    amount: 8
+    hours: 48
+  haul:
+    title: Доставити камінь
+    kind: DELIVER
+    target: STONE
+    from: {world: world, x: 0, y: 64, z: 0, radius: 8}
+    to: {world: world, x: 100, y: 64, z: 0, radius: 8}
+    goal: 64
+    reward: IRON_INGOT
+    amount: 8
+    hours: 72
+  survey:
+    title: Відвідати рівнини
+    kind: EXPLORE
+    biome: minecraft:plains
+    # Для цілі за координатами замініть biome на to (як у haul).
+    goal: 1
+    reward: EMERALD
+    amount: 1
+    hours: 24
+  patrol:
+    title: Полювання на зомбі
+    kind: HUNT
+    target: ZOMBIE
+    goal: 12
+    reward: IRON_INGOT
+    amount: 12
+    hours: 48
+  catch:
+    title: Наловити тріски
+    kind: FISH
+    target: COD
+    goal: 16
+    reward: IRON_INGOT
+    amount: 8
+    hours: 48
