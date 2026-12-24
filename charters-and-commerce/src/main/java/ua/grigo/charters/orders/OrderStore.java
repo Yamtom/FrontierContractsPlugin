@@ -115,6 +115,9 @@ final class OrderStore implements AutoCloseable {
     public void close() throws SQLException { db.close(); }
     private long now() { return clock.instant().getEpochSecond(); }
 
+    <T> T read(Work<T> work) throws SQLException {
+        return work.run();
+    }
     <T> T transaction(Work<T> work) throws SQLException {
         db.setAutoCommit(false);
         try {
@@ -384,6 +387,9 @@ final class OrderStore implements AutoCloseable {
         update("INSERT INTO payouts VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",o.id,actor,due);
     }
     record Notice(Order order,long reward) {}
+    boolean hasNotices(String actor) throws SQLException {
+        return number("SELECT count(*) FROM notices WHERE actor=?",actor)>0;
+    }
     /** Returns and removes the closing messages waiting for this player. */
     List<Notice> takeNotices(String actor) throws SQLException {
         var rows=query("SELECT order_id,reward FROM notices WHERE actor=? ORDER BY id",r->new long[]{r.getLong(1),r.getLong(2)},actor);

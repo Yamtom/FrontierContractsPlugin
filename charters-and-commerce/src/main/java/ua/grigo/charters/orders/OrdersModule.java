@@ -100,6 +100,12 @@ public final class OrdersModule implements Listener, CommandExecutor {
             catch(Exception e) {main(()->error.accept(e));}
         });
     }
+    private <T> void submitRead(OrderStore.Work<T> work,Consumer<T> ok, Consumer<Exception> error) {
+        writer.execute(()->{
+            try { T result=store.read(work); main(()->ok.accept(result)); }
+            catch(Exception e) {main(()->error.accept(e));}
+        });
+    }
     private void report(CommandSender who,Exception e) {
         if(e instanceof IllegalArgumentException) who.sendMessage(e.getMessage());
         else {logFailure(e);who.sendMessage("Помилка сховища. Перевірте журнал сервера.");}
@@ -107,17 +113,23 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private <T> void run(CommandSender who,OrderStore.Work<T> work,Consumer<T> ok) {
         submit(work,ok,e->report(who,e));
     }
+    private <T> void runRead(CommandSender who,OrderStore.Work<T> work,Consumer<T> ok) {
+        submitRead(work,ok,e->report(who,e));
+    }
     private void deliverNotices(Player p) {
         String actor=actor(p);
-        submit(()->store.takeNotices(actor),notices->{
-            for (var notice:notices) {
-                var o=notice.order();
-                String how=switch(o.state()){case "COMPLETED" -> "виконано";case "EXPIRED" -> "закрито за строком";default -> "скасовано";};
-                p.sendMessage(Component.text("#"+o.id()+" "+o.spec().title()+": "+how+". ",NamedTextColor.GREEN)
-                    .append(notice.reward()>0
-                        ? rewardText("Ваша нагорода: ",notice.reward(),o.spec()).append(Component.text(". Забрати: дошка → «Мій рахунок»."))
-                        : Component.text("Нагороди за ваш внесок немає.")));
-            }
+        submitRead(()->store.hasNotices(actor),has->{
+            if (!has || !p.isOnline()) return;
+            submit(()->store.takeNotices(actor),notices->{
+                for (var notice:notices) {
+                    var o=notice.order();
+                    String how=switch(o.state()){case "COMPLETED" -> "виконано";case "EXPIRED" -> "закрито за строком";default -> "скасовано";};
+                    p.sendMessage(Component.text("#"+o.id()+" "+o.spec().title()+": "+how+". ",NamedTextColor.GREEN)
+                        .append(notice.reward()>0
+                            ? rewardText("Ваша нагорода: ",notice.reward(),o.spec()).append(Component.text(". Забрати: дошка → «Мій рахунок»."))
+                            : Component.text("Нагороди за ваш внесок немає.")));
+                }
+            },this::logFailure);
         },this::logFailure);
     }
     private static Component itemName(Material item) { return Component.translatable(item.translationKey()); }
@@ -193,7 +205,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private void debug(CommandSender s, String targetPool) {
         admin(s);
         if (targetPool != null) {
-            run(s, () -> new PoolDetail(
+            runRead(s, () -> new PoolDetail(
                 store.settlements().contains(targetPool),
                 store.wallet(OrderStore.fund(targetPool)),
                 store.openOrdersInPool(targetPool)
@@ -253,7 +265,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
             }
         }
         String shared = sharedPool();
-        run(s, () -> store.poolSummaries(shared), rows -> {
+        runRead(s, () -> store.poolSummaries(shared), rows -> {
             if (rows.isEmpty()) {
                 s.sendMessage(Component.text("Фондів поки немає.", NamedTextColor.GRAY));
                 return;
@@ -290,7 +302,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
                 case "list" -> list(player(s),0,args.length>1?pool(args[1]):null);
                 case "info","track" -> {
                     long id=positive(arg(args,1));
-                    if(action.equals("info")) run(s,()->store.order(id),o->describe(o).forEach(s::sendMessage));
+                    if(action.equals("info")) runRead(s,()->store.order(id),o->describe(o).forEach(s::sendMessage));
                     else track(player(s),id);
                 }
                 case "board" -> {
@@ -324,7 +336,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
                 }
                 case "wallet","balance" -> {
                     String owner=action.equals("wallet")?actor(player(s)):OrderStore.fund(pool(arg(args,1)));
-                    run(s,()->store.wallet(owner),rows->{
+                    runRead(s,()->store.wallet(owner),rows->{
                         if (rows.isEmpty()) {s.sendMessage("Рахунок порожній.");return;}
                         rows.forEach(row->s.sendMessage(itemCount(Templates.material(row.item()),row.quantity())));
                     });
@@ -357,7 +369,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
 
     private void track(Player p,long id) {
-        run(p,()->store.order(id),o->{
+        runRead(p,()->store.order(id),o->{
             if(!p.isOnline())return;
             if(!open(o)){p.sendMessage("Замовлення закрите.");return;}
             select(p,o);
@@ -466,7 +478,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
         var uuid=p.getUniqueId();var tracked=tracking.get(uuid);
         if (tracked==null || !open(tracked) || tracked.spec().kind()!=Spec.Kind.DELIVER) return;
         String actor=actor(p);
-        submit(()->new Lead(store.order(tracked.id()),store.carried(tracked.id(),actor)),lead->{
+        submitRead(()->new Lead(store.order(tracked.id()),store.carried(tracked.id(),actor)),lead->{
             var now=tracking.get(uuid);
             if (!p.isOnline() || now==null || now.id()!=lead.order().id()) return;
             if (!open(lead.order())) {tracking.remove(uuid);carried.remove(uuid);return;}
@@ -674,7 +686,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
 
     private void settlementFund(Player p,String pool,int page) {
         String actor=actor(p);
-        run(p,()->new FundView(store.wallet(OrderStore.fund(pool)),store.wallet(actor)), view->{
+        runRead(p,()->new FundView(store.wallet(OrderStore.fund(pool)),store.wallet(actor)), view->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Запаси й пожертви",36);
             var stock=new ArrayList<Component>();
@@ -822,7 +834,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
         } else return false;
         String local=pool==null?sharedPool():pool;
         String viewer=actor(p);
-        run(p,()->visible(local,viewer),rows->{
+        runRead(p,()->visible(local,viewer),rows->{
             if (!p.isOnline()) return;
             if (rows.isEmpty()) {p.sendActionBar(Component.text("Замовлень поки немає. Присядь і натисни, щоб відкрити дошку."));return;}
             Component text=Component.empty();
@@ -839,7 +851,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
 
     private void details(Player p, long id, String backPool) {
-        run(p, () -> store.order(id), order -> {
+        runRead(p, () -> store.order(id), order -> {
             if (!p.isOnline()) return;
             if (!open(order)) { p.sendMessage("Замовлення закрите."); list(p,0,backPool); return; }
             var menu = new OrdersMenu("Замовлення #" + id,27);
@@ -869,7 +881,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
 
     private void wallet(Player p,int page,String backPool) {
         String owner=actor(p);
-        run(p,()->store.wallet(owner),rows->{
+        runRead(p,()->store.wallet(owner),rows->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Мій рахунок · "+(page+1),36);
             for (int i=0; i<27 && page*27+i<rows.size(); i++) {

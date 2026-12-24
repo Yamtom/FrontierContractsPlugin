@@ -438,4 +438,16 @@ class OrderStoreTest {
         assertEquals(2, db.openOrdersInPool("village").size());
         assertTrue(db.openOrdersInPool("plains").isEmpty());
     }
+
+    @Test void readHelperAndHasNoticesWorkWithoutWriteTransaction() throws Exception {
+        long id = order(Spec.Kind.SUPPLY, "WOOD", 16, 8);
+        assertFalse(db.read(() -> db.hasNotices("A")));
+        deposit("A", "WOOD", 8);
+        progress(id, "A", Spec.Kind.SUPPLY, 8);
+        assertFalse(db.read(() -> db.hasNotices("A")));
+        db.transaction(() -> { db.cancel(id); return null; });
+        assertTrue(db.read(() -> db.hasNotices("A")));
+        assertEquals(1, db.transaction(() -> db.takeNotices("A")).size());
+        assertFalse(db.read(() -> db.hasNotices("A")));
+    }
 }
