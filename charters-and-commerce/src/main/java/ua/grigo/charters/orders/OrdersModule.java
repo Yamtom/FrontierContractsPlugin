@@ -517,11 +517,17 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String actor=actor(p);
         run(p,()->{
             var current=store.order(order.id());
-            if (!open(current)) return new int[]{0,0,0};
-            return new int[]{store.loadable(current,actor),store.available(current,actor,true),store.deliveryMode(current.id())};
+            if (!open(current)) return new int[]{0,0,0,0};
+            return new int[]{store.loadable(current,actor),store.available(current,actor,true),
+                store.deliveryMode(current.id()),store.deliveryAllowance(current.pool(),actor)};
         },room->{
             if (!p.isOnline()) return;
-            if (room[0]<1) {p.sendMessage("Більше вантажити нема куди.");return;}
+            if (room[0]<1) {
+                p.sendMessage(room[3]<1
+                    ? "У поселенні призначення на сьогодні вичерпано добовий ліміт здачі."
+                    : "Більше вантажити нема куди.");
+                return;
+            }
             var hand=p.getInventory().getItemInMainHand();
             int missing=room[0]-room[1];
             if (room[2]==0 && missing>0 && hand.isSimilar(new ItemStack(item))) {

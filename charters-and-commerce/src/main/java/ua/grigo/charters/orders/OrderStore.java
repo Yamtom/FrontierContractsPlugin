@@ -42,6 +42,16 @@ final class OrderStore implements AutoCloseable {
             WHERE l.settlement_id=? AND l.actor=?
             """, pool, actor);
     }
+    /** Remaining daily allowance at this settlement after subtracting cargo already carried there. */
+    int deliveryAllowance(String pool,String actor) throws SQLException {
+        int allowed=allowance(pool,actor);
+        if (allowed==Integer.MAX_VALUE) return allowed;
+        long carriedToPool=number("""
+            SELECT coalesce(sum(c.n),0) FROM cargo c JOIN orders o ON c.order_id=o.id
+            WHERE o.pool=? AND c.actor=?
+            """,pool,actor);
+        return (int)Math.max(0,allowed-carriedToPool);
+    }
     /** Items this player may still hand in here during the rolling day. */
     int allowance(String pool,String actor) throws SQLException {
         if (rules.dailyLimit()<=0) return Integer.MAX_VALUE;
@@ -280,7 +290,8 @@ final class OrderStore implements AutoCloseable {
     /** How much this player could still load for one delivery, whatever they own. */
     int loadable(Order o,String actor) throws SQLException {
         long free=o.spec.goal()-o.done-number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",o.id);
-        return (int)Math.max(0,Math.min(free,loadRoom(o,actor)));
+        long room=Math.min(loadRoom(o,actor),deliveryAllowance(o.pool,actor));
+        return (int)Math.max(0,Math.min(free,room));
     }
     /** What this player has on the road for one order. */
     int carried(long id,String actor) throws SQLException {
@@ -420,6 +431,10 @@ final class OrderStore implements AutoCloseable {
         require(o.spec.kind()==Spec.Kind.DELIVER,"Потрібне замовлення доставки.");
         long assigned=number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",id);
         require(n<=o.spec.goal()-o.done-assigned,"Цю кількість уже розподілено.");
+        int canDeliver=deliveryAllowance(o.pool,actor);
+        require(n<=canDeliver,canDeliver==0
+            ? "У поселенні призначення на сьогодні вичерпано добовий ліміт здачі."
+            : "У поселенні призначення сьогодні можна здати ще лише "+canDeliver+".");
         require(n<=loadRoom(o,actor),"Перевищено ліміт вантажу на цього перевізника.");
         if (deliveryMode(id)==0) debit(actor,o.spec.target(),n);
         // The clock starts with the first load and is not reset by adding to it.

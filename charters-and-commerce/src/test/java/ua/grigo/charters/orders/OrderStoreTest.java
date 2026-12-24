@@ -522,6 +522,18 @@ class OrderStoreTest {
         assertTrue(OrderStore.hasWalkedEnough("adventure", 0, 64, 0, "adventure", 128, 64, 0, 128));
     }
 
+    @Test void deliveryPickupRespectsDestinationDailyAllowance() throws Exception {
+        db.rules(new OrderStore.Rules(10, 0, List.of(), "EMERALD"));
+        long id = order(Spec.Kind.DELIVER, "STONE", 64, 16);
+        assertEquals(10, db.loadable(db.order(id), "A"));
+        assertThrows(IllegalArgumentException.class, () -> db.transaction(() -> { db.pickup(id, "A", 11); return null; }));
+        db.transaction(() -> { db.pickup(id, "A", 6); return null; });
+        assertEquals(4, db.deliveryAllowance("village", "A"));
+        assertThrows(IllegalArgumentException.class, () -> db.transaction(() -> { db.pickup(id, "A", 5); return null; }));
+        db.transaction(() -> { db.pickup(id, "A", 4); return null; });
+        assertEquals(0, db.deliveryAllowance("village", "A"));
+    }
+
     @Test void reputationWeightsRewardActivitiesAndDiscourageCobbleFarming() throws Exception {
         long cobble = order(Spec.Kind.SUPPLY, "COBBLESTONE", 32, 8);
         long logs = order(Spec.Kind.SUPPLY, "OAK_LOG", 16, 8);
