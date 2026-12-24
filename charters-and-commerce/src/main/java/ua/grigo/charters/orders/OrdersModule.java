@@ -27,7 +27,7 @@ import java.util.concurrent.*;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 
-public final class OrdersModule implements Listener, CommandExecutor {
+public final class OrdersModule implements Listener, CommandExecutor, TabCompleter {
     private final JavaPlugin plugin;
 
     public OrdersModule(JavaPlugin plugin) {
@@ -44,7 +44,9 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private final Set<UUID> surveying=new HashSet<>();
     private final Map<UUID,Location> surveyStart=new HashMap<>();
     private final Set<UUID> walked=new HashSet<>();
-    private final Map<Location,String> bellPools=new HashMap<>();
+    private record CachedPool(String pool, long untilMs) {}
+    private final Map<Location,CachedPool> bellPools=new HashMap<>();
+    private volatile List<String> knownPools=List.of("system");
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
     private NamespacedKey receipt, selected, boardKey, boardPoolKey;
@@ -64,7 +66,9 @@ public final class OrdersModule implements Listener, CommandExecutor {
         selected=NamespacedKey.fromString("chartersorders:selected");
         boardKey=NamespacedKey.fromString("chartersorders:board");
         boardPoolKey=NamespacedKey.fromString("chartersorders:board_pool");
-        Objects.requireNonNull(plugin.getCommand("orders")).setExecutor(this);
+        var cmd=Objects.requireNonNull(plugin.getCommand("orders"));
+        cmd.setExecutor(this);
+        cmd.setTabCompleter(this);
         plugin.getServer().getPluginManager().registerEvents(this,plugin);
         for(Player p:Bukkit.getOnlinePlayers()) restore(p);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
@@ -83,6 +87,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private Void refreshOrders() throws java.sql.SQLException {
         store.expire();
         rotation.refillSettlements(store);
+        knownPools=store.poolSummaries(sharedPool()).stream().map(OrderStore.PoolSummary::pool).toList();
         return null;
     }
     public void disable() {
@@ -366,6 +371,41 @@ public final class OrdersModule implements Listener, CommandExecutor {
             }
         } catch(IllegalArgumentException e) {report(s,e);}
         return true;
+    }
+
+    private static final List<String> COMMON_ITEMS = List.of(
+        "IRON_INGOT", "EMERALD", "COBBLESTONE", "OAK_LOG", "WHEAT", "STONE", "DIAMOND", "GOLD_INGOT", "COAL");
+    @Override public List<String> onTabComplete(CommandSender s, Command command, String alias, String[] args) {
+        if (args.length == 1) {
+            var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
+                "deposit", "wallet", "claim", "recover", "fund", "balance"));
+            if (s.hasPermission("orders.admin")) {
+                list.addAll(List.of("templates", "debug", "seed", "publish", "cancel", "board"));
+            }
+            String prefix = args[0].toLowerCase(Locale.ROOT);
+            return list.stream().filter(x -> x.startsWith(prefix)).toList();
+        }
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        if (args.length == 2) {
+            String prefix = args[1].toLowerCase(Locale.ROOT);
+            if (List.of("list", "balance", "fund", "debug", "seed", "board").contains(sub)) {
+                return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
+            }
+            if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
+                return templates.keySet().stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
+            }
+            return List.of();
+        }
+        if (args.length == 3) {
+            String prefix = args[2].toLowerCase(Locale.ROOT);
+            if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
+                return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
+            }
+            if ("seed".equals(sub) && s.hasPermission("orders.admin") || "fund".equals(sub)) {
+                return COMMON_ITEMS.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
+            }
+        }
+        return List.of();
     }
 
     private void track(Player p,long id) {
@@ -824,10 +864,17 @@ public final class OrdersModule implements Listener, CommandExecutor {
         if (block.getType()==Material.BELL && plugin.getConfig().getBoolean("orders.village-bells", true)
                 && block.getState() instanceof Bell bell) {
             pool=bell.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
-            if (pool==null) pool=bellPools.computeIfAbsent(block.getLocation(),where->{
-                var village=VillageFunds.find(block);
-                return village==null?"":village.pool();
-            });
+            if (pool==null) {
+                long nowMs=System.currentTimeMillis();
+                var loc=block.getLocation();
+                var cached=bellPools.get(loc);
+                if (cached==null || nowMs>cached.untilMs()) {
+                    var village=VillageFunds.find(block);
+                    cached=village==null ? new CachedPool("",nowMs+5_000L) : new CachedPool(village.pool(),Long.MAX_VALUE);
+                    bellPools.put(loc,cached);
+                }
+                pool=cached.pool();
+            }
             if (pool.isEmpty()) pool=null;
         } else if (block.getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
             pool=sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
