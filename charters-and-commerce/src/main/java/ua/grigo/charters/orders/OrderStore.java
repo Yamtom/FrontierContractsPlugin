@@ -22,7 +22,7 @@ final class OrderStore implements AutoCloseable {
             s.execute("PRAGMA synchronous=FULL");
             s.execute("PRAGMA foreign_keys=ON");
             try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
-                if (version.next() && version.getInt(1) > 1) throw new SQLException("Unsupported orders database version");
+                if (version.next() && version.getInt(1) > 2) throw new SQLException("Unsupported orders database version");
             }
             s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,title TEXT,kind TEXT,target TEXT,origin TEXT,destination TEXT,goal INTEGER,reward TEXT,amount INTEGER,hours INTEGER,pool TEXT,ends INTEGER,done INTEGER DEFAULT 0,state TEXT DEFAULT 'OPEN')");
@@ -35,7 +35,10 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE INDEX IF NOT EXISTS rotation_history ON rotating_orders(pool,template,order_id)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS settlement_funds(pool TEXT PRIMARY KEY)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_starter_grants(pool TEXT PRIMARY KEY REFERENCES settlement_funds)");
-            s.execute("PRAGMA user_version=1");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS payouts(order_id INTEGER REFERENCES orders,actor TEXT,n INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,order_id INTEGER REFERENCES orders,reward INTEGER NOT NULL)");
+            // Version 2: rewards are paid while an order is open, so a build that pays only at closing must not open this file.
+            s.execute("PRAGMA user_version=2");
         }
     }
     public void close() throws SQLException { db.close(); }
@@ -194,11 +197,45 @@ final class OrderStore implements AutoCloseable {
         debit(actor,o.spec.target(),n);
         update("INSERT INTO cargo VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",id,actor,n);
     }
+    /** Reward already credited to this player for one order. */
+    long paid(long id,String actor) throws SQLException {
+        return number("SELECT coalesce(sum(n),0) FROM payouts WHERE order_id=? AND actor=?",id,actor);
+    }
+    private long contributed(long id,String actor) throws SQLException {
+        return number("SELECT coalesce(sum(n),0) FROM ledger WHERE order_id=? AND actor=?",id,actor);
+    }
+    /** Fewest items that earn this player one more reward unit; the last items of an order are always accepted. */
+    int minimum(Order o,String actor) throws SQLException {
+        long amount=o.spec.amount(), goal=o.spec.goal(), units=contributed(o.id,actor);
+        long next=amount*units/goal+1;
+        long needed=(next*goal+amount-1)/amount-units;
+        return (int)Math.max(1,Math.min(needed,goal-o.done));
+    }
+    private void pay(Order o,String actor,long total) throws SQLException {
+        long due=total-paid(o.id,actor);
+        if (due<=0) return;
+        credit(actor,o.spec.reward(),due);
+        update("INSERT INTO payouts VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",o.id,actor,due);
+    }
+    record Notice(Order order,long reward) {}
+    /** Returns and removes the closing messages waiting for this player. */
+    List<Notice> takeNotices(String actor) throws SQLException {
+        var rows=query("SELECT order_id,reward FROM notices WHERE actor=? ORDER BY id",r->new long[]{r.getLong(1),r.getLong(2)},actor);
+        var result=new ArrayList<Notice>();
+        for (var row:rows) result.add(new Notice(order(row[0]),row[1]));
+        if (!rows.isEmpty()) update("DELETE FROM notices WHERE actor=?",actor);
+        return result;
+    }
     int contribute(long id,String actor,Spec.Kind kind,int requested) throws SQLException {
         positive(requested);
         var o=open(id);
         require(o.spec.kind()==kind,"Тип замовлення змінився.");
         int n=Math.min(requested,o.spec.goal()-o.done);
+        // Only items are refused: a kill, a craft or a visit costs the player nothing extra.
+        if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
+            int least=minimum(o,actor);
+            require(n>=least,"Замало для нагороди: потрібно щонайменше "+least+".");
+        }
         if (o.spec.itemSubmission()) {
             require(n==requested,"Оновіть кількість за залишком.");
             debit(actor,o.spec.itemKey(),n);
@@ -218,6 +255,7 @@ final class OrderStore implements AutoCloseable {
         update("INSERT INTO ledger(order_id,actor,settlement_id,item,n,utc) VALUES(?,?,?,?,?,?)",id,actor,o.pool,o.spec.itemKey(),n,now());
         if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) credit(fund(o.pool),o.spec.itemKey(),n);
         update("UPDATE orders SET done=done+? WHERE id=?",n,id);
+        pay(o,actor,(long)o.spec.amount()*contributed(id,actor)/o.spec.goal());
         if (o.done+n==o.spec.goal()) closeOrder(order(id),"COMPLETED");
         return n;
     }
@@ -232,13 +270,18 @@ final class OrderStore implements AutoCloseable {
         var shares=query("SELECT actor,sum(n) FROM ledger WHERE order_id=? GROUP BY actor",r->new Share(r.getString(1),r.getLong(2)),o.id);
         long amount=o.spec.amount(), goal=o.spec.goal(), earned=amount*o.done/goal;
         long floors=0;
+        var due=new HashMap<String,Long>();
         for (Share s:shares) {
             long units=amount*s.units/goal;
-            credit(s.actor,o.spec.reward(),units);
+            due.put(s.actor,units);
             floors+=units;
         }
         shares.sort(Comparator.<Share>comparingLong(s->amount*s.units%goal).reversed().thenComparing(Share::actor));
-        for (int i=0;i<earned-floors;i++) credit(shares.get(i).actor,o.spec.reward(),1);
+        for (int i=0;i<earned-floors;i++) due.merge(shares.get(i).actor,1L,Long::sum);
+        for (Share s:shares) {
+            pay(o,s.actor,due.get(s.actor));
+            update("INSERT INTO notices(actor,order_id,reward) VALUES(?,?,?)",s.actor,o.id,paid(o.id,s.actor));
+        }
         credit(fund(o.pool),o.spec.reward(),amount-earned);
         for (var cargo:query("SELECT actor,n FROM cargo WHERE order_id=?",r->new Share(r.getString(1),r.getLong(2)),o.id))
             credit(cargo.actor,o.spec.target(),cargo.units);

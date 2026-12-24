@@ -59,7 +59,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
         for(Player p:Bukkit.getOnlinePlayers()) restore(p);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             submit(this::refreshOrders,unused->{},this::logFailure);
-            for(var p:Bukkit.getOnlinePlayers()) survey(p);
+            for(var p:Bukkit.getOnlinePlayers()) {survey(p);deliverNotices(p);}
         },20,20*5);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             for(var p:Bukkit.getOnlinePlayers()) preview(p);
@@ -91,6 +91,36 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
     private <T> void run(CommandSender who,OrderStore.Work<T> work,Consumer<T> ok) {
         submit(work,ok,e->report(who,e));
+    }
+    private void deliverNotices(Player p) {
+        String actor=actor(p);
+        submit(()->store.takeNotices(actor),notices->{
+            for (var notice:notices) {
+                var o=notice.order();
+                String how=switch(o.state()){case "COMPLETED" -> "виконано";case "EXPIRED" -> "закрито за строком";default -> "скасовано";};
+                p.sendMessage(Component.text("#"+o.id()+" "+o.spec().title()+": "+how+". ",NamedTextColor.GREEN)
+                    .append(notice.reward()>0
+                        ? rewardText("Ваша нагорода: ",notice.reward(),o.spec()).append(Component.text(". Забрати: дошка → «Мій рахунок»."))
+                        : Component.text("Нагороди за ваш внесок немає.")));
+            }
+        },this::logFailure);
+    }
+    private static Component rewardText(String prefix,long amount,Spec s) {
+        return Component.text(prefix+amount+" × ",NamedTextColor.GOLD)
+            .append(Component.translatable(Templates.material(s.reward()).translationKey()));
+    }
+    private record Given(int amount,long reward,OrderStore.Order order) {}
+    /** Contributes and reports how much reward that very contribution brought. */
+    private Given give(long id,String actor,Spec.Kind kind,int n) throws java.sql.SQLException {
+        long before=store.paid(id,actor);
+        int accepted=store.contribute(id,actor,kind,n);
+        return new Given(accepted,store.paid(id,actor)-before,store.order(id));
+    }
+    private void announce(Player p,Given given) {
+        var o=given.order();
+        var text=Component.text("#"+o.id()+" "+o.spec().title()+": зараховано "+given.amount()+", разом "+o.done()+" з "+o.spec().goal()+".");
+        if (given.reward()>0) text=text.append(rewardText(" Нагорода на «Моєму рахунку»: +",given.reward(),o.spec()));
+        p.sendMessage(text);
     }
     private void restore(Player p) {
         recover(p);
@@ -227,16 +257,14 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if(!point.contains(p.getLocation())) throw new IllegalArgumentException("Потрібна точка: "+point.label());
         } else if(pickup || !o.spec().itemSubmission()) throw new IllegalArgumentException("Ця дія недоступна для обраного типу.");
         String actor=actor(p);
-        run(p,()->{
-            if(pickup){store.pickup(o.id(),actor,n);return n;}
-            return store.contribute(o.id(),actor,kind,n);
-        },v->p.sendMessage((pickup?"Завантажено: ":"Зараховано: ")+v));
+        if(pickup) run(p,()->{store.pickup(o.id(),actor,n);return n;},v->p.sendMessage("Завантажено: "+v));
+        else run(p,()->give(o.id(),actor,kind,n),given->announce(p,given));
     }
     private void activity(Player p,Spec.Kind kind,String target,int n) {
         var o=tracking.get(p.getUniqueId());
         if(o==null || !open(o) || o.spec().kind()!=kind || !o.spec().target().equals(target) || n<=0)return;
         String actor=actor(p);
-        submit(()->store.contribute(o.id(),actor,kind,n),v->{if(p.isOnline() && v>0)p.sendMessage("#"+o.id()+" · зараховано "+v);},e->{
+        submit(()->give(o.id(),actor,kind,n),given->{if(p.isOnline() && given.amount()>0)announce(p,given);},e->{
             if(e instanceof IllegalArgumentException)tracking.remove(p.getUniqueId(),o); else report(p,e);
         });
     }
@@ -248,9 +276,9 @@ public final class OrdersModule implements Listener, CommandExecutor {
             Templates.Point.read(s.destination()).contains(loc);
         if(!matches)return;
         surveying.add(uuid);
-        submit(()->store.contribute(o.id(),uuid.toString(),Spec.Kind.EXPLORE,1),v->{
+        submit(()->give(o.id(),uuid.toString(),Spec.Kind.EXPLORE,1),given->{
             surveying.remove(uuid);tracking.remove(uuid,o);
-            if(p.isOnline() && v>0)p.sendMessage("Відвідування зараховано в #"+o.id());
+            if(p.isOnline() && given.amount()>0)announce(p,given);
         },e->{surveying.remove(uuid);if(e instanceof IllegalArgumentException)tracking.remove(uuid,o);else report(p,e);});
     }
     @EventHandler public void craft(ItemCraftedEvent e){activity(e.getPlayer(),Spec.Kind.CRAFT,e.getCraftedItem().getType().name(),e.getCraftedItem().getAmount());}
@@ -317,9 +345,9 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private static void guide(CommandSender player) {
         player.sendMessage("1. Натисни табличку дошки або, якщо ввімкнено доступ через дзвони, присядь і натисни сільський дзвін. Обери картку замовлення.");
         player.sendMessage("2. Для постачання візьми ресурс у головну руку, присядь і натисни на дошку або дзвін: увесь стак (не більше залишку) одразу зарахується.");
-        player.sendMessage("3. Нагорода потрапляє на «Мій рахунок», коли замовлення заповнять або мине його строк. Крафт, дослідження, полювання та улов зараховуються за дію, якщо картка не просить здати предмети.");
+        player.sendMessage("3. Нагорода за вашу частку одразу потрапляє на «Мій рахунок». Крафт, дослідження, полювання та улов зараховуються за дію, якщо картка не просить здати предмети.");
         player.sendMessage("4. Для доставки скористайся «Завантажити» на початку маршруту й «Здати» в кінці. На точці меню відкривається також присіданням і натисканням на блок порожньою рукою.");
-        player.sendMessage("5. Після закриття замовлення відкрий на дошці «Мій рахунок», обери предмет і підтвердь кількість для отримання.");
+        player.sendMessage("5. Щоб забрати зароблене, відкрий на дошці «Мій рахунок», обери предмет і підтвердь кількість.");
     }
 
     private void list(Player p, int page, String filterPool) {
@@ -412,35 +440,37 @@ public final class OrdersModule implements Listener, CommandExecutor {
             }
             var chosen=tracking.get(p.getUniqueId());
             var order=matches.stream().filter(o->chosen!=null && o.id()==chosen.id()).findFirst().orElse(matches.getFirst());
-            try {handIn(p,order);} catch (IllegalArgumentException error) {report(p,error);}
+            handIn(p,order);
         });
     }
 
     /** Moves the held stack to the account and straight on into the order. */
     private void handIn(Player p,OrderStore.Order order) {
         var item=Templates.material(order.spec().itemKey());
-        var hand=p.getInventory().getItemInMainHand();
-        if (!hand.isSimilar(new ItemStack(item))) {
-            p.sendMessage(Component.text("Візьми в головну руку: ").append(Component.translatable(item.translationKey())));return;
-        }
-        int wanted=Math.min(hand.getAmount(),order.spec().goal()-order.done());
-        if (wanted<1) return;
         String actor=actor(p);
-        select(p,order);
-        transfer(p,item,wanted,()->run(p,()->{
-            int n=Math.min(wanted,store.available(store.order(order.id()),actor,false));
-            if (n>0) store.contribute(order.id(),actor,order.spec().kind(),n);
-            return new HandIn(n,store.order(order.id()));
-        },result->{
-            var now=result.order();
-            if (result.amount()<1) {p.sendMessage("Замовлення вже заповнене. Предмети лежать на «Моєму рахунку».");return;}
-            p.sendMessage("#"+now.id()+" "+now.spec().title()+": здано "+result.amount()+", разом "+now.done()+" з "+now.spec().goal()+".");
-            p.sendMessage(now.state().equals("COMPLETED")
-                ? "Замовлення виконано! Нагороду забери: дошка → «Мій рахунок»."
-                : "Нагороду нарахують на «Мій рахунок», коли замовлення заповнять або мине його строк.");
-        }));
+        // Ask first: items that would earn nothing must not leave the hand.
+        run(p,()->store.minimum(store.order(order.id()),actor),least->{
+            if (!p.isOnline()) return;
+            var hand=p.getInventory().getItemInMainHand();
+            if (!hand.isSimilar(new ItemStack(item))) {
+                p.sendMessage(Component.text("Візьми в головну руку: ").append(Component.translatable(item.translationKey())));return;
+            }
+            int wanted=Math.min(hand.getAmount(),order.spec().goal()-order.done());
+            if (wanted<1) return;
+            if (wanted<least) {p.sendMessage("Замало для нагороди: потрібно щонайменше "+least+".");return;}
+            select(p,order);
+            try {
+                transfer(p,item,wanted,()->run(p,()->{
+                    var current=store.order(order.id());
+                    int n=Math.min(wanted,store.available(current,actor,false));
+                    return n>0 ? give(order.id(),actor,current.spec().kind(),n) : new Given(0,0,current);
+                },given->{
+                    if (given.amount()<1) {p.sendMessage("Замовлення вже заповнене. Предмети лежать на «Моєму рахунку».");return;}
+                    announce(p,given);
+                }));
+            } catch (IllegalArgumentException error) {report(p,error);}
+        });
     }
-    private record HandIn(int amount,OrderStore.Order order) {}
 
     /** While a player looks at a board or bell, the action bar lists what it asks for. */
     private void preview(Player p) {
@@ -516,11 +546,15 @@ public final class OrdersModule implements Listener, CommandExecutor {
             var point=Templates.Point.read(pickup?order.spec().origin():order.spec().destination());
             if (!point.contains(p.getLocation())) {p.sendMessage("Потрібна точка: "+point.label());return;}
         }
-        run(p, () -> store.available(store.order(order.id()),owner,pickup), available -> {
+        run(p, () -> {
+            var current=store.order(order.id());
+            return new int[]{store.available(current,owner,pickup),pickup?1:store.minimum(current,owner)};
+        }, limits -> {
             if (!p.isOnline()) return;
+            int available=limits[0];
             if (available<1) {p.sendMessage("Для цієї дії немає доступних предметів. Перевір рахунок, вантаж і залишок замовлення.");return;}
             String title=pickup?"Завантажити":"Здати";
-            quantity(p,title,Templates.material(order.spec().itemKey()),available,1,n->{
+            quantity(p,title,Templates.material(order.spec().itemKey()),available,Math.min(limits[1],available),n->{
                 var selectedOrder=tracking.get(p.getUniqueId());
                 if (selectedOrder==null || selectedOrder.id()!=order.id()) throw new IllegalArgumentException("Знову обери картку.");
                 manual(p,pickup?"pickup":"submit",n);

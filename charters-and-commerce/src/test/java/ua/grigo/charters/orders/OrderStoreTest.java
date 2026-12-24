@@ -251,4 +251,34 @@ class OrderStoreTest {
         assertEquals(List.of("OAK_LOG × 4"),db.balances("fund/plains"));
     }
 
+    @Test void shareIsPaidAtOnceAndNeverTwice() throws Exception {
+        long id=order(Spec.Kind.SUPPLY,"WOOD",32,16);
+        deposit("A","WOOD",8);deposit("B","WOOD",24);
+        progress(id,"A",Spec.Kind.SUPPLY,8);
+        assertEquals(List.of("IRON × 4"),db.balances("A"));
+        progress(id,"B",Spec.Kind.SUPPLY,24);
+        assertEquals(List.of("IRON × 4"),db.balances("A"));
+        assertEquals(List.of("IRON × 12"),db.balances("B"));
+    }
+    @Test void contributionThatEarnsNothingIsRefusedUnlessItClosesTheOrder() throws Exception {
+        long id=order(Spec.Kind.SUPPLY,"WOOD",32,16);
+        deposit("A","WOOD",31);deposit("B","WOOD",1);
+        assertThrows(IllegalArgumentException.class,()->progress(id,"A",Spec.Kind.SUPPLY,1));
+        assertEquals(List.of("WOOD × 31"),db.balances("A"));
+        progress(id,"A",Spec.Kind.SUPPLY,31);
+        progress(id,"B",Spec.Kind.SUPPLY,1);
+        assertEquals("COMPLETED",db.order(id).state());
+    }
+    @Test void closingLeavesOneNoticePerContributorWithTheWholeReward() throws Exception {
+        long id=order(Spec.Kind.SUPPLY,"WOOD",32,16);
+        deposit("A","WOOD",8);
+        progress(id,"A",Spec.Kind.SUPPLY,8);
+        assertTrue(db.transaction(()->db.takeNotices("A")).isEmpty());
+        db.transaction(()->{db.cancel(id);return null;});
+        var notices=db.transaction(()->db.takeNotices("A"));
+        assertEquals(1,notices.size());
+        assertEquals(4,notices.getFirst().reward());
+        assertEquals("CANCELLED",notices.getFirst().order().state());
+        assertTrue(db.transaction(()->db.takeNotices("A")).isEmpty());
+    }
 }
