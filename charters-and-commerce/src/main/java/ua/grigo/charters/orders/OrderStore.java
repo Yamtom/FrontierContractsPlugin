@@ -148,7 +148,7 @@ final class OrderStore implements AutoCloseable {
         return query("SELECT actor,token,item,delta FROM transfers WHERE actor=?",r -> new Transfer(r.getString(1),r.getString(2),r.getString(3),r.getInt(4)),actor).stream().findFirst().orElse(null);
     }
     Transfer prepare(String actor,String item,int delta) throws SQLException {
-        require(pending(actor)==null,"Спочатку виконайте /orders recover.");
+        require(pending(actor)==null,"Попередній переказ ще звіряється. Спробуй ще раз або зайди на сервер повторно.");
         require(delta!=0 && delta!=Integer.MIN_VALUE,"Некоректна кількість.");
         if (delta<0) debit(actor,item,-delta);
         var transfer = new Transfer(actor,UUID.randomUUID().toString(),item,delta);

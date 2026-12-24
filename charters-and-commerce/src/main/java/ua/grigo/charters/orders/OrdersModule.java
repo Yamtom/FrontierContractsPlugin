@@ -20,7 +20,6 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import java.time.*;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
@@ -42,7 +41,6 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private final Set<UUID> surveying=new HashSet<>();
     private final Map<Location,String> bellPools=new HashMap<>();
     private NamespacedKey receipt, selected, boardKey, boardPoolKey;
-    private static final DateTimeFormatter UTC=DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm 'UTC'").withZone(ZoneOffset.UTC);
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
@@ -105,6 +103,12 @@ public final class OrdersModule implements Listener, CommandExecutor {
                         : Component.text("Нагороди за ваш внесок немає.")));
             }
         },this::logFailure);
+    }
+    private static Component itemName(Material item) { return Component.translatable(item.translationKey()); }
+    private static Component itemCount(Material item,long n) { return itemName(item).append(Component.text(" × "+n)); }
+    /** An item name in white, not purple italic, for a menu button. */
+    private static Component label(Component text) {
+        return text.colorIfAbsent(NamedTextColor.WHITE).decoration(TextDecoration.ITALIC,false);
     }
     private static Component rewardText(String prefix,long amount,Spec s) {
         return Component.text(prefix+amount+" × ",NamedTextColor.GOLD)
@@ -203,7 +207,10 @@ public final class OrdersModule implements Listener, CommandExecutor {
                 }
                 case "wallet","balance" -> {
                     String owner=action.equals("wallet")?actor(player(s)):OrderStore.fund(pool(arg(args,1)));
-                    run(s,()->store.balances(owner),rows->s.sendMessage(rows.isEmpty()?"Рахунок порожній.":String.join(", ",rows)));
+                    run(s,()->store.wallet(owner),rows->{
+                        if (rows.isEmpty()) {s.sendMessage("Рахунок порожній.");return;}
+                        rows.forEach(row->s.sendMessage(itemCount(Templates.material(row.item()),row.quantity())));
+                    });
                 }
                 case "deposit" -> {
                     var p=player(s); int n=positive(arg(args,1));
@@ -238,8 +245,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if(!open(o)){p.sendMessage("Замовлення закрите.");return;}
             select(p,o);
             describe(o).forEach(p::sendMessage);
-            p.sendMessage(o.spec().itemSubmission() ? "Поповніть рахунок через /orders deposit, потім /orders submit <кількість>." : switch(o.spec().kind()){
-                case DELIVER -> "На початку маршруту /orders pickup <кількість> з рахунку, в кінці /orders submit <кількість>.";
+            p.sendMessage(o.spec().itemSubmission() ? "Візьми предмет у руку, присядь і двічі натисни на дошку або дзвін." : switch(o.spec().kind()){
+                case DELIVER -> "Відкрий картку на початку маршруту й натисни «Завантажити», в кінці — «Здати».";
                 default -> "Виконуйте вказану дію. Внески зараховуються автоматично.";
             });
             survey(p);
@@ -255,7 +262,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
     private void manual(Player p,String action,int n) { manual(p,tracking.get(p.getUniqueId()),action,n); }
     private void manual(Player p,OrderStore.Order o,String action,int n) {
-        if(o==null || !open(o)) throw new IllegalArgumentException("Оберіть відкрите замовлення через /orders.");
+        if(o==null || !open(o)) throw new IllegalArgumentException("Обери відкрите замовлення на дошці.");
         var kind=o.spec().kind(); boolean pickup=action.equals("pickup");
         if(kind==Spec.Kind.DELIVER) {
             var point=Templates.Point.read(pickup?o.spec().origin():o.spec().destination());
@@ -329,10 +336,17 @@ public final class OrdersModule implements Listener, CommandExecutor {
             case "CANCELLED" -> "Скасовано";
             default -> o.state();
         },NamedTextColor.RED));
-        lines.add(line("До "+UTC.format(Instant.ofEpochSecond(o.end())),NamedTextColor.GRAY));
+        if(o.state().equals("OPEN"))
+            lines.add(line("Залишилось "+timeLeft(o.end()-Instant.now().getEpochSecond()),NamedTextColor.GRAY));
         if(!s.origin().isEmpty())lines.add(line("Звідки: "+Templates.Point.read(s.origin()).label(),NamedTextColor.GRAY));
         if(!s.destination().isEmpty())lines.add(line("Куди: "+Templates.Point.read(s.destination()).label(),NamedTextColor.GRAY));
         return lines;
+    }
+    private static String timeLeft(long seconds) {
+        if (seconds<60) return "менше хвилини";
+        long days=seconds/86400, hours=seconds%86400/3600, minutes=seconds%3600/60;
+        if (days>0) return days+" д "+hours+" год";
+        return hours>0 ? hours+" год "+minutes+" хв" : minutes+" хв";
     }
     private static Component line(String text,NamedTextColor color) {
         // Item lore is purple italic by default.
@@ -358,6 +372,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private void list(Player p, int page, String filterPool) {
         String title = (filterPool == null || filterPool.isEmpty())
             ? "Замовлення · " + (page+1)
+            : filterPool.equals(sharedPool()) ? "Спільні замовлення · " + (page+1)
             : filterPool.startsWith("v-") ? "Сільські замовлення · " + (page+1) : "Замовлення (" + filterPool + ") · " + (page+1);
         run(p, () -> store.board(page, filterPool), rows -> {
             if (!p.isOnline()) return;
@@ -373,8 +388,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if (rows.size()>27) menu.button(35,Material.ARROW,"Далі",List.of(),()->list(p,page+1,filterPool));
             menu.button(30,Material.CHEST,"Мій рахунок",List.of("Отримати нагороду або внесені предмети"),()->wallet(p,0,filterPool));
             menu.button(32,Material.BOOK,"Як грати",List.of("Коротка інструкція"),()->{p.closeInventory();guide(p);});
-            if (filterPool!=null) menu.button(31,Material.BARREL,"Фонд поселення",
-                List.of("Переглянути запаси або зробити внесок"),()->settlementFund(p,filterPool,0));
+            if (filterPool!=null) menu.button(31,Material.BARREL,"Запаси й пожертви",
+                List.of("Подарунок селу без нагороди","Замовлення здають у картці"),()->settlementFund(p,filterPool,0));
             menu.open(p);
         });
     }
@@ -383,31 +398,34 @@ public final class OrdersModule implements Listener, CommandExecutor {
         String actor=actor(p);
         run(p,()->new FundView(store.wallet(OrderStore.fund(pool)),store.wallet(actor)), view->{
             if (!p.isOnline()) return;
-            var menu=new OrdersMenu("Фонд поселення",36);
-            var stock=new ArrayList<String>();
-            stock.add("ID: "+pool);
-            if (view.stock().isEmpty()) stock.add("Вільних запасів немає.");
-            view.stock().stream().limit(10).forEach(row->stock.add(row.item()+" × "+row.quantity()));
-            if (view.stock().size()>10) stock.add("Ще видів: "+(view.stock().size()-10));
-            menu.button(28,Material.BARREL,"Вільні запаси фонду",stock,null);
+            var menu=new OrdersMenu("Запаси й пожертви",36);
+            var stock=new ArrayList<Component>();
+            stock.add(label(Component.text("Вільні запаси фонду")));
+            if (p.hasPermission("orders.admin")) stock.add(line("ID: "+pool,NamedTextColor.DARK_GRAY));
+            if (view.stock().isEmpty()) stock.add(line("Вільних запасів немає.",NamedTextColor.GRAY));
+            view.stock().stream().limit(10).forEach(row->
+                stock.add(line("",NamedTextColor.GRAY).append(itemCount(Templates.material(row.item()),row.quantity()))));
+            if (view.stock().size()>10) stock.add(line("Ще видів: "+(view.stock().size()-10),NamedTextColor.GRAY));
+            menu.button(28,Material.BARREL,stock,null);
             for (int i=0;i<27 && page*27+i<view.personal().size();i++) {
                 var row=view.personal().get(page*27+i);
                 var item=Templates.material(row.item());
                 int max=(int)Math.min(Integer.MAX_VALUE,row.quantity());
-                menu.button(i,item,row.item()+" × "+row.quantity(),List.of("Пожертвувати з особистого рахунку"),()->
-                    quantity(p,"Внести у фонд",item,max,1,n->run(p,()->{
+                menu.button(i,item,List.of(label(itemCount(item,row.quantity())),
+                        line("Пожертвувати: нагороди не буде",NamedTextColor.RED)),()->
+                    quantity(p,"Пожертвувати",item,max,1,"Це подарунок фонду, нагороди не буде",n->run(p,()->{
                         store.fund(actor,pool,row.item(),n);
                         return n;
-                    },value->p.sendMessage("Внесено до фонду поселення: "+value)),()->settlementFund(p,pool,page)));
+                    },value->p.sendMessage(Component.text("Пожертвувано фонду: ").append(itemCount(item,value)))),()->settlementFund(p,pool,page)));
             }
-            menu.button(31,Material.HOPPER,"Внести з руки на рахунок",
-                List.of("Після переказу відкрий фонд і вибери предмет."),()->{
+            menu.button(29,Material.HOPPER,"Покласти з руки на рахунок",
+                List.of("Щоб потім пожертвувати.","Здати замовлення можна в його картці."),()->{
                     var hand=p.getInventory().getItemInMainHand();
                     if (hand.getType().isAir()) throw new IllegalArgumentException("Візьми предмет у головну руку.");
                     var item=hand.getType();
-                    quantity(p,"Внести на рахунок",item,hand.getAmount(),1,n->transfer(p,item,n),()->settlementFund(p,pool,page));
+                    quantity(p,"Покласти на рахунок",item,hand.getAmount(),hand.getAmount(),null,n->transfer(p,item,n),()->settlementFund(p,pool,page));
                 });
-            menu.button(30,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
+            menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->settlementFund(p,pool,page-1));
             if ((page+1)*27<view.personal().size()) menu.button(35,Material.ARROW,"Далі",List.of(),()->settlementFund(p,pool,page+1));
             menu.open(p);
@@ -541,13 +559,13 @@ public final class OrdersModule implements Listener, CommandExecutor {
                         p.closeInventory();handIn(p,order);
                     });
                 } else {
-                    menu.button(10,Material.HOPPER,"Внести з руки",List.of("На особистий рахунок", order.spec().itemKey()),()->{
+                    menu.button(10,Material.HOPPER,"Внести з руки",List.of("На особистий рахунок"),()->{
                         var hand = p.getInventory().getItemInMainHand();
                         var item = Templates.material(order.spec().itemKey());
                         if (!hand.isSimilar(new ItemStack(item))) {
-                            p.sendMessage("Візьми у головну руку звичайний предмет "+item.name()+" і знову відкрий картку.");return;
+                            p.sendMessage(Component.text("Візьми у головну руку звичайний предмет: ").append(itemName(item)));return;
                         }
-                        quantity(p,"Внести з руки",item,hand.getAmount(),1,n->transfer(p,item,n),()->details(p,id,backPool));
+                        quantity(p,"Внести з руки",item,hand.getAmount(),hand.getAmount(),null,n->transfer(p,item,n),()->details(p,id,backPool));
                     });
                 }
                 if (order.spec().kind()==Spec.Kind.DELIVER) {
@@ -564,7 +582,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
                         ()->{p.closeInventory();select(p,order);survey(p);});
                 }
             }
-            menu.button(18,Material.ARROW,"До дошки",List.of(),()->list(p,0,backPool));
+            menu.button(22,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,backPool));
             menu.button(26,Material.CHEST,"Мій рахунок",List.of(),()->wallet(p,0,backPool));
             menu.open(p);
             survey(p);
@@ -579,13 +597,12 @@ public final class OrdersModule implements Listener, CommandExecutor {
         }
         run(p, () -> {
             var current=store.order(order.id());
-            return new int[]{store.available(current,owner,pickup),pickup?1:store.minimum(current,owner)};
-        }, limits -> {
+            return store.available(current,owner,pickup);
+        }, available -> {
             if (!p.isOnline()) return;
-            int available=limits[0];
             if (available<1) {p.sendMessage("Для цієї дії немає доступних предметів. Перевір рахунок, вантаж і залишок замовлення.");return;}
             String title=pickup?"Завантажити":"Здати";
-            quantity(p,title,Templates.material(order.spec().itemKey()),available,Math.min(limits[1],available),n->{
+            quantity(p,title,Templates.material(order.spec().itemKey()),available,available,null,n->{
                 // A route stays active so that its points open this card again.
                 if (order.spec().kind()==Spec.Kind.DELIVER) select(p,order);
                 manual(p,order,pickup?"pickup":"submit",n);
@@ -602,29 +619,59 @@ public final class OrdersModule implements Listener, CommandExecutor {
                 var row=rows.get(page*27+i);
                 var material=Templates.material(row.item());
                 int max=(int)Math.min(row.quantity(),material.getMaxStackSize());
-                menu.button(i,material,row.item()+" × "+row.quantity(),List.of("Натисни, щоб забрати"),()->
-                    quantity(p,"Забрати",material,max,max,n->transfer(p,material,-n),()->wallet(p,page,backPool)));
+                menu.button(i,material,List.of(label(itemCount(material,row.quantity())),line("Натисни, щоб забрати",NamedTextColor.YELLOW)),()->
+                    quantity(p,"Забрати",material,max,max,null,n->transfer(p,material,-n),()->wallet(p,page,backPool)));
             }
             if (rows.isEmpty()) menu.button(13,Material.PAPER,"Рахунок порожній",List.of("Тут з’являться внесені предмети та нагороди."),null);
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->wallet(p,page-1,backPool));
             if ((page+1)*27<rows.size()) menu.button(35,Material.ARROW,"Далі",List.of(),()->wallet(p,page+1,backPool));
             menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,backPool));
+            if (!rows.isEmpty()) menu.button(33,Material.CHEST,"Забрати все",List.of("Скільки вміститься в інвентар"),
+                ()->{p.closeInventory();claimAll(p,0);});
             menu.open(p);
         });
     }
 
-    private void quantity(Player p,String title,Material item,int max,int n,java.util.function.IntConsumer confirm,Runnable back) {
-        var menu=new OrdersMenu(title,27);
-        menu.button(4,item,item.name()+" × "+n,List.of("Доступно: "+max),null);
-        int[] steps={-8,-1,1,8};
-        for (int i=0;i<steps.length;i++) {
-            int step=steps[i];
-            int next=(int)Math.clamp((long)n+step,1,max);
-            menu.button(10+i,Material.PAPER,(step>0?"+":"")+step,List.of(),()->quantity(p,title,item,max,next,confirm,back));
+    private static int space(Player p,Material item) {
+        var plain=new ItemStack(item);int space=0;
+        for (var stack:p.getInventory().getStorageContents()) {
+            if (stack==null || stack.getType().isAir()) space+=plain.getMaxStackSize();
+            else if (stack.isSimilar(plain)) space+=plain.getMaxStackSize()-stack.getAmount();
         }
-        menu.button(15,Material.CHEST,"Максимум · "+max,List.of(),()->quantity(p,title,item,max,max,confirm,back));
+        return space;
+    }
+
+    /** One stack per transfer, each started when the previous one has arrived. */
+    private void claimAll(Player p,int taken) {
+        String owner=actor(p);
+        run(p,()->store.wallet(owner),rows->{
+            if (!p.isOnline()) return;
+            for (var row:rows) {
+                var item=Templates.material(row.item());
+                int n=(int)Math.min(row.quantity(),Math.min(item.getMaxStackSize(),space(p,item)));
+                if (n<1) continue;
+                try {transfer(p,item,-n,()->claimAll(p,taken+n));} catch (IllegalArgumentException error) {report(p,error);}
+                return;
+            }
+            p.sendMessage("Забрано предметів: "+taken+"."+(rows.isEmpty()?"":" Решта лишилася на рахунку: в інвентарі немає місця."));
+        });
+    }
+
+    private void quantity(Player p,String title,Material item,int max,int n,String warning,java.util.function.IntConsumer confirm,Runnable back) {
+        var menu=new OrdersMenu(title,27);
+        menu.button(4,item,List.of(label(itemCount(item,n)),line("Доступно: "+max,NamedTextColor.GRAY)),null);
+        int[] slots={9,10,11,15,16,17}, steps={-16,-8,-1,1,8,16};
+        for (int i=0;i<steps.length;i++) {
+            int next=(int)Math.clamp((long)n+steps[i],1,max);
+            menu.button(slots[i],Material.PAPER,(steps[i]>0?"+":"")+steps[i],List.of(),()->quantity(p,title,item,max,next,warning,confirm,back));
+        }
+        menu.button(13,Material.CHEST,"Максимум · "+max,List.of(),()->quantity(p,title,item,max,max,warning,confirm,back));
         menu.button(18,Material.ARROW,"Назад",List.of(),back);
-        menu.button(22,Material.LIME_DYE,"Підтвердити · "+n,List.of(title+" · "+item.name()),()->{
+        var lines=new ArrayList<Component>();
+        lines.add(label(Component.text("Підтвердити · "+n)));
+        lines.add(line(title+" · ",NamedTextColor.GRAY).append(itemName(item)));
+        if (warning!=null) lines.add(line(warning,NamedTextColor.RED));
+        menu.button(22,Material.LIME_DYE,lines,()->{
             p.closeInventory();
             confirm.accept(n);
         });
@@ -735,7 +782,10 @@ public final class OrdersModule implements Listener, CommandExecutor {
             submit(()->{store.resolve(t,saved);return saved;},v->{
                 transfers.remove(uuid);
                 if(v && then!=null) then.run();
-                else if(p.isOnline())p.sendMessage(v?"Переказ завершено. /orders wallet":"Переказ скасовано. Перевірте звичайні предмети в руці або вільне місце.");
+                else if(p.isOnline()) {
+                    if (v) p.sendMessage(Component.text(delta>0?"Покладено на «Мій рахунок»: ":"Забрано з рахунку: ").append(itemCount(item,Math.abs(delta))));
+                    else p.sendMessage("Переказ скасовано. Перевірте звичайні предмети в руці або вільне місце.");
+                }
             },e->{transfers.remove(uuid);report(p,e);});
         },e->{transfers.remove(uuid);report(p,e);});
     }
