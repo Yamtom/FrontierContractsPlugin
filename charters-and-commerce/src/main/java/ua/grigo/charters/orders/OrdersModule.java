@@ -723,6 +723,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             .append(Component.translatable(Templates.material(s.reward()).translationKey())));
         if (s.kind()==Spec.Kind.DELIVER) {
             var a=Templates.Point.read(s.origin());var b=Templates.Point.read(s.destination());
+            lines.add(line("Звідки: "+a.x()+", "+a.y()+", "+a.z(),NamedTextColor.GRAY));
+            lines.add(line("Куди: "+b.x()+", "+b.y()+", "+b.z(),NamedTextColor.GRAY));
             lines.add(line("Дорога: "+Math.round(Math.hypot(a.x()-b.x(),a.z()-b.z()))+" бл",NamedTextColor.GRAY));
         } else if (!s.destination().isEmpty())
             lines.add(line("Куди: "+Templates.Point.read(s.destination()).label(),NamedTextColor.GRAY));
@@ -1046,6 +1048,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         var block=p.getTargetBlockExact(5);
         if (block==null) return false;
         String pool;
+        boolean isSign=false;
         if (block.getType()==Material.BELL && plugin.getConfig().getBoolean("orders.village-bells", true)
                 && block.getState() instanceof Bell bell) {
             pool=bell.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
@@ -1063,12 +1066,19 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (pool.isEmpty()) pool=null;
         } else if (block.getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
             pool=sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
+            isSign=true;
         } else return false;
         String local=pool==null?sharedPool():pool;
         String viewer=actor(p);
+        boolean signHint=isSign;
         runRead(p,()->visible(local,viewer),rows->{
             if (!p.isOnline()) return;
-            if (rows.isEmpty()) {p.sendActionBar(Component.text("Замовлень поки немає. Присядь і натисни, щоб відкрити дошку."));return;}
+            if (rows.isEmpty()) {
+                p.sendActionBar(Component.text(signHint
+                    ? "Замовлень поки немає. Натисни ПКМ, щоб відкрити дошку."
+                    : "Замовлень поки немає. Присядь і натисни, щоб відкрити дошку."));
+                return;
+            }
             Component text=Component.empty();
             for (int i=0;i<Math.min(3,rows.size());i++) {
                 var o=rows.get(i);var target=targetName(o.spec());
@@ -1091,21 +1101,29 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (order.spec().kind()==Spec.Kind.DELIVER) {
                 boolean start=at(p,order.spec().origin()), end=at(p,order.spec().destination());
                 menu.button(13,end?Material.BARREL:start?Material.MINECART:Material.COMPASS,
-                    end?"Здати":start?"Завантажити":"Вести",List.of(),()->{p.closeInventory();haul(p,order);});
+                    end?"Здати":start?"Завантажити":"Вести",
+                    end ? List.of("Здати привезений вантаж із накладної")
+                        : start ? List.of("Взяти вантаж у дорогу на місці відправлення")
+                        : List.of("Увімкнути стрілку-компас до точки маршруту"),
+                    ()->{p.closeInventory();haul(p,order);});
             } else if (order.spec().itemSubmission()) {
-                menu.button(13,Material.HOPPER,"Здати",List.of(),()->{p.closeInventory();deliverItems(p,order);});
+                menu.button(13,Material.HOPPER,"Здати",
+                    List.of("Спершу бере звичайний предмет із руки,","інакше — з «Мого рахунку»"),
+                    ()->{p.closeInventory();deliverItems(p,order);});
             } else {
                 var active=tracking.get(p.getUniqueId());
                 if (active!=null && active.id()==order.id()) {
-                    menu.button(13,Material.COMPASS,"Виконується",List.of(),p::closeInventory);
+                    menu.button(13,Material.COMPASS,"Виконується",List.of("Це завдання вже відстежується"),p::closeInventory);
                 } else {
                     menu.button(13,Material.COMPASS,"Виконувати",
-                        active!=null && open(active) ? List.of("Замість: "+active.spec().title()) : List.of(),
+                        active!=null && open(active)
+                            ? List.of("Увімкнути відстеження завдання","Замість: "+active.spec().title())
+                            : List.of("Увімкнути відстеження цього завдання"),
                         ()->{p.closeInventory();select(p,order);survey(p);});
                 }
             }
-            menu.button(22,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,backPool));
-            menu.button(26,Material.CHEST,"Мій рахунок",List.of(),()->wallet(p,0,backPool));
+            menu.button(22,Material.OAK_SIGN,"До дошки",List.of("Повернутися до списку замовлень"),()->list(p,0,backPool));
+            menu.button(26,Material.CHEST,"Мій рахунок",List.of("Забрати нагороди або внесені предмети"),()->wallet(p,0,backPool));
             menu.open(p);
             survey(p);
         });
