@@ -293,4 +293,26 @@ class OrderStoreTest {
         db.transaction(()->{db.income("plains",income);return null;});
         assertEquals(List.of("WHEAT × 12"),db.balances("fund/plains"));
     }
+
+    @Test void untouchedCardMakesWayButStartedOrIrreplaceableOnesStay() throws Exception {
+        var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",60,48);
+        var wheat=new Spec("Wheat",Spec.Kind.SUPPLY,"WHEAT","","",24,"OAK_LOG",20,48);
+        var rotation=new OrderRotation("system",1,List.of(new OrderRotation.Candidate("logs",logs,128),
+            new OrderRotation.Candidate("wheat",wheat,64)),new OrderRotation.Income(0,java.util.Map.of()),6*3600);
+        db.transaction(()->{db.seed("system","COBBLESTONE",60);rotation.refill(db);return null;});
+        var first=db.board(0).getFirst();
+        reopen(start.plusSeconds(6*3600));
+        db.transaction(()->{rotation.refill(db);return null;});
+        assertEquals(List.of(first),db.board(0),"nothing else is affordable");
+        db.transaction(()->{db.seed("system","OAK_LOG",20);rotation.refill(db);return null;});
+        var second=db.board(0).getFirst();
+        assertEquals("WHEAT",second.spec().itemKey());
+        assertEquals("CANCELLED",db.order(first.id()).state());
+        assertEquals(List.of("COBBLESTONE × 60"),db.balances("fund/system"));
+        deposit("A","WHEAT",6);
+        progress(second.id(),"A",Spec.Kind.SUPPLY,6);
+        reopen(start.plusSeconds(20*3600));
+        db.transaction(()->{rotation.refill(db);return null;});
+        assertEquals(second.id(),db.board(0).getFirst().id());
+    }
 }

@@ -106,7 +106,8 @@ final class Templates {
             candidates.add(new OrderRotation.Candidate(id, spec, target));
         }
         return new OrderRotation(pool, slots, List.copyOf(candidates),
-            income(configuredSection(config,defaults,path+"income")));
+            income(configuredSection(config,defaults,path+"income")),
+            Math.max(0,config.getInt(path+"stale-hours",6))*3600L);
     }
 
     private static OrderRotation.Income income(ConfigurationSection section) {

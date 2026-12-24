@@ -106,6 +106,14 @@ final class OrderStore implements AutoCloseable {
     long lastRotationOrder(String pool,String template) throws SQLException {
         return number("SELECT coalesce(max(order_id),0) FROM rotating_orders WHERE pool=? AND template=?",pool,template);
     }
+    /** Open rotation cards at least this old with no contribution, oldest first. */
+    List<Order> untouchedRotation(String pool,long age) throws SQLException {
+        return query("""
+            SELECT o.* FROM rotating_orders r JOIN orders o ON r.order_id=o.id
+            WHERE r.pool=? AND o.state='OPEN' AND o.done=0 AND o.ends>? AND o.ends-o.hours*3600<=?
+            ORDER BY o.id
+            """,this::row,pool,now(),now()-age);
+    }
     void publishRotating(String pool,String template,Spec spec) throws SQLException {
         long id=publish(pool,spec);
         update("INSERT INTO rotating_orders VALUES(?,?,?)",id,pool,template);
