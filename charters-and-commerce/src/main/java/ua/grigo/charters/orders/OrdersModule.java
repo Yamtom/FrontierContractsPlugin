@@ -1224,6 +1224,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (e.getHand()==EquipmentSlot.HAND) unload(p,order);
             return;
         }
+        // At the origin with no cargo yet (empty hand or delivery item), sneak+click loads cargo even on a bell or sign.
+        if (hauling && carried.getOrDefault(p.getUniqueId(),0)==0 && at(p,order.spec().origin())) {
+            var hand=p.getInventory().getItemInMainHand();
+            if (hand.getType().isAir() || hand.isSimilar(new ItemStack(Templates.material(order.spec().itemKey())))) {
+                e.setCancelled(true);
+                if (e.getHand()==EquipmentSlot.HAND) load(p,order);
+                return;
+            }
+        }
         if (e.getClickedBlock().getType()==Material.BELL && plugin.getConfig().getBoolean("orders.village-bells", true)) {
             if (p.isSneaking()) {
                 e.setCancelled(true);
