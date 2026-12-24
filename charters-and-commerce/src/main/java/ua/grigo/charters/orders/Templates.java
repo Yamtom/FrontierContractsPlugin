@@ -110,6 +110,20 @@ final class Templates {
             Math.max(0,config.getInt(path+"stale-hours",6))*3600L);
     }
 
+    static OrderStore.Rules reputation(ConfigurationSection config) {
+        var ranks = new ArrayList<OrderStore.Rank>();
+        for (var entry : config.getMapList("orders.reputation.ranks")) {
+            var name = String.valueOf(entry.get("name"));
+            if (!(entry.get("items") instanceof Integer items) || !(entry.get("gift") instanceof Integer gift)
+                    || items < 1 || gift < 0) throw new IllegalArgumentException("Перевірте ранг у orders.reputation: "+name);
+            ranks.add(new OrderStore.Rank(name, items, gift));
+        }
+        ranks.sort(Comparator.comparingInt(OrderStore.Rank::items));
+        return new OrderStore.Rules(config.getInt("orders.reputation.daily-limit"),
+            config.getInt("orders.reputation.limit-per-rank"), List.copyOf(ranks),
+            material(config.getString("orders.reputation.gift-item", "EMERALD")).name());
+    }
+
     private static OrderRotation.Income income(ConfigurationSection section) {
         var items = new HashMap<String,OrderRotation.Stock>();
         if (section == null) return new OrderRotation.Income(0, Map.of());

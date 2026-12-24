@@ -14,6 +14,35 @@ final class OrderStore implements AutoCloseable {
     private final Connection db;
     private final Clock clock;
 
+    record Rank(String name,int items,int gift) {}
+    /** Ranks are sorted by items; a daily limit of 0 means no limit. */
+    record Rules(int dailyLimit,int limitPerRank,List<Rank> ranks,String giftItem) {
+        static final Rules NONE=new Rules(0,0,List.of(),"");
+    }
+    record Standing(long items,Rank rank,Rank next,int today) {}
+    private Rules rules=Rules.NONE;
+    void rules(Rules value) { rules=value; }
+    /** Everything ever accepted from this player by one settlement. */
+    long reputation(String pool,String actor) throws SQLException {
+        return number("SELECT coalesce(sum(n),0) FROM ledger WHERE settlement_id=? AND actor=?",pool,actor);
+    }
+    /** Items this player may still hand in here during the rolling day. */
+    int allowance(String pool,String actor) throws SQLException {
+        if (rules.dailyLimit()<=0) return Integer.MAX_VALUE;
+        long total=reputation(pool,actor);
+        long ranked=rules.ranks().stream().filter(r->r.items()<=total).count();
+        long used=number("SELECT coalesce(sum(n),0) FROM ledger WHERE settlement_id=? AND actor=? AND utc>?",pool,actor,now()-86400);
+        return (int)Math.clamp(rules.dailyLimit()+ranked*rules.limitPerRank()-used,0,Integer.MAX_VALUE);
+    }
+    Standing standing(String pool,String actor) throws SQLException {
+        long total=reputation(pool,actor);
+        Rank rank=null, next=null;
+        for (var r:rules.ranks()) {
+            if (r.items()<=total) rank=r;
+            else {next=r;break;}
+        }
+        return new Standing(total,rank,next,allowance(pool,actor));
+    }
     OrderStore(Path file, Clock clock) throws SQLException {
         this.clock = clock;
         db = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
@@ -123,9 +152,11 @@ final class OrderStore implements AutoCloseable {
         if (pickup) {
             remaining -= number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",o.id);
         } else if (o.spec.kind() == Spec.Kind.DELIVER) {
+            remaining = Math.min(remaining, allowance(o.pool,actor));
             return (int)Math.min(remaining, number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",o.id,actor));
         }
         long owned = number("SELECT coalesce(sum(n),0) FROM balance WHERE owner=? AND item=?",actor,o.spec.itemKey());
+        if (!pickup) remaining = Math.min(remaining, allowance(o.pool,actor));
         return (int)Math.min(remaining, owned);
     }
     static String fund(String pool) { return "fund/"+pool; }
@@ -257,6 +288,9 @@ final class OrderStore implements AutoCloseable {
         // Only items are refused: a kill, a craft or a visit costs the player nothing extra.
         if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
             int least=minimum(o,actor);
+            int allowed=allowance(o.pool,actor);
+            require(n<=allowed,allowed==0 ? "Сьогодні це поселення більше від тебе не прийме. Повернися пізніше."
+                : "Сьогодні тут можна здати ще "+allowed+".");
             require(n>=least,"Замало для нагороди: потрібно щонайменше "+least+".");
         }
         if (o.spec.itemSubmission()) {
@@ -279,6 +313,11 @@ final class OrderStore implements AutoCloseable {
         if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) credit(fund(o.pool),o.spec.itemKey(),n);
         update("UPDATE orders SET done=done+? WHERE id=?",n,id);
         pay(o,actor,(long)o.spec.amount()*contributed(id,actor)/o.spec.goal());
+        long total=reputation(o.pool,actor);
+        for (var rank:rules.ranks()) {
+            // Reputation only grows, so each threshold is crossed exactly once.
+            if (total-n<rank.items() && rank.items()<=total) credit(actor,rules.giftItem(),rank.gift());
+        }
         if (o.done+n==o.spec.goal()) closeOrder(order(id),"COMPLETED");
         return n;
     }

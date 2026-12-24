@@ -3,6 +3,15 @@ orders:
   village-bells: true
   # Одноразовий запас розпізнаного села під час першого відкриття дошки.
   village-starter-stock: true
+  # Репутація в поселенні = скільки предметів воно прийняло від гравця. Ліміт на добу рахується окремо в кожному.
+  reputation:
+    daily-limit: 128      # 0 вимикає ліміт
+    limit-per-rank: 64    # надбавка до ліміту за кожен отриманий ранг
+    gift-item: EMERALD    # одноразовий подарунок за новий ранг
+    ranks:
+      - {name: Знайомий, items: 64, gift: 2}
+      - {name: Друг, items: 256, gift: 5}
+      - {name: Шанований, items: 640, gift: 12}
   rotation:
     enabled: true
     pool: system

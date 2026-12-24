@@ -47,6 +47,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
         rotation=Templates.rotation(plugin.getConfig(),templates);
         Class.forName("org.sqlite.JDBC");
         store=new OrderStore(plugin.getDataFolder().toPath().resolve("orders.db"),Clock.systemUTC());
+        store.rules(Templates.reputation(plugin.getConfig()));
         store.transaction(this::refreshOrders);
         // These keys also occur in playerdata and signs created by the first preview.
         receipt=NamespacedKey.fromString("chartersorders:inventory_receipt");
@@ -114,18 +115,27 @@ public final class OrdersModule implements Listener, CommandExecutor {
         return Component.text(prefix+amount+" × ",NamedTextColor.GOLD)
             .append(Component.translatable(Templates.material(s.reward()).translationKey()));
     }
-    private record Given(int amount,long reward,OrderStore.Order order) {}
+    private record Given(int amount,long reward,OrderStore.Order order,OrderStore.Rank reached) {}
     /** Contributes and reports how much reward that very contribution brought. */
     private Given give(long id,String actor,Spec.Kind kind,int n) throws java.sql.SQLException {
         long before=store.paid(id,actor);
+        String pool=store.order(id).pool();
+        var old=store.standing(pool,actor).rank();
         int accepted=store.contribute(id,actor,kind,n);
-        return new Given(accepted,store.paid(id,actor)-before,store.order(id));
+        var rank=store.standing(pool,actor).rank();
+        return new Given(accepted,store.paid(id,actor)-before,store.order(id),Objects.equals(old,rank)?null:rank);
     }
     private void announce(Player p,Given given) {
         var o=given.order();
         var text=Component.text("#"+o.id()+" "+o.spec().title()+": зараховано "+given.amount()+", разом "+o.done()+" з "+o.spec().goal()+".");
         if (given.reward()>0) text=text.append(rewardText(" Нагорода на «Моєму рахунку»: +",given.reward(),o.spec()));
         p.sendMessage(text);
+        if (given.reached()!=null) p.sendMessage(Component.text("Тебе тут тепер знають як «"+given.reached().name()
+            +"». Подарунок чекає на «Моєму рахунку», а добовий ліміт зріс.",NamedTextColor.GREEN));
+        if (o.state().equals("COMPLETED") || given.reached()!=null) {
+            p.getWorld().spawnParticle(Particle.HAPPY_VILLAGER,p.getLocation().add(0,1,0),40,1,0.8,1);
+            p.playSound(p.getLocation(),Sound.ENTITY_VILLAGER_CELEBRATE,1f,1f);
+        }
     }
     private void restore(Player p) {
         recover(p);
@@ -374,8 +384,11 @@ public final class OrdersModule implements Listener, CommandExecutor {
             ? "Замовлення · " + (page+1)
             : filterPool.equals(sharedPool()) ? "Спільні замовлення · " + (page+1)
             : filterPool.startsWith("v-") ? "Сільські замовлення · " + (page+1) : "Замовлення (" + filterPool + ") · " + (page+1);
-        run(p, () -> store.board(page, filterPool), rows -> {
+        String viewer=actor(p);
+        run(p, () -> new BoardView(store.board(page, filterPool),
+                filterPool==null?null:store.standing(filterPool,viewer)), view -> {
             if (!p.isOnline()) return;
+            var rows=view.rows();
             var menu = new OrdersMenu(title, 36);
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
@@ -387,11 +400,22 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->list(p,page-1,filterPool));
             if (rows.size()>27) menu.button(35,Material.ARROW,"Далі",List.of(),()->list(p,page+1,filterPool));
             menu.button(30,Material.CHEST,"Мій рахунок",List.of("Отримати нагороду або внесені предмети"),()->wallet(p,0,filterPool));
+            if (view.standing()!=null) menu.button(29,Material.EMERALD,standingLines(view.standing()),null);
             menu.button(32,Material.BOOK,"Як грати",List.of("Коротка інструкція"),()->{p.closeInventory();guide(p);});
             if (filterPool!=null) menu.button(31,Material.BARREL,"Запаси й пожертви",
                 List.of("Подарунок селу без нагороди","Замовлення здають у картці"),()->settlementFund(p,filterPool,0));
             menu.open(p);
         });
+    }
+
+    private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing) {}
+    private static List<Component> standingLines(OrderStore.Standing s) {
+        var lines=new ArrayList<Component>();
+        lines.add(line("Твоя репутація тут: "+(s.rank()==null?"Чужинець":s.rank().name()),NamedTextColor.WHITE));
+        lines.add(line("Прийнято від тебе: "+s.items(),NamedTextColor.GRAY));
+        if (s.next()!=null) lines.add(line("До рангу «"+s.next().name()+"»: "+(s.next().items()-s.items()),NamedTextColor.GRAY));
+        if (s.today()!=Integer.MAX_VALUE) lines.add(line("Сьогодні ще можна здати: "+s.today(),NamedTextColor.GOLD));
+        return lines;
     }
 
     private void settlementFund(Player p,String pool,int page) {
@@ -452,27 +476,32 @@ public final class OrdersModule implements Listener, CommandExecutor {
         if (!p.isSneaking() || type.isAir() || !hand.isSimilar(new ItemStack(type))) {
             openSettlementBoard(p,pool,starterStock);return;
         }
+        String viewer=actor(p);
         run(p,()->{
             store.registerSettlement(pool);
             if (store.grantVillageStock(pool,starterStock)) rotation.refillPool(store,pool);
-            return store.board(0,pool).stream()
+            var wanted=store.board(0,pool).stream()
                 .filter(o->o.spec().itemSubmission() && o.spec().itemKey().equals(type.name())).toList();
-        },matches->{
+            return new Matches(wanted,store.allowance(pool,viewer));
+        },found->{
+            var matches=found.orders();
             if (!p.isOnline()) return;
             if (matches.isEmpty()) {
                 p.sendMessage("Тут немає замовлення на цей предмет.");list(p,0,pool);return;
             }
             var chosen=tracking.get(p.getUniqueId());
             var order=matches.stream().filter(o->chosen!=null && o.id()==chosen.id()).findFirst().orElse(matches.getFirst());
-            if (confirmed(p,board,order,type)) handIn(p,order);
+            if (found.allowed()<1) {p.sendMessage("Сьогодні це поселення більше від тебе не прийме. Повернися пізніше.");return;}
+            if (confirmed(p,board,order,type,found.allowed())) handIn(p,order);
         });
     }
 
+    private record Matches(List<OrderStore.Order> orders,int allowed) {}
     private record Pending(Location board,long order,Material item,long clicked) {}
     private final Map<UUID,Pending> pending=new HashMap<>();
 
     /** True on the second click. A held button repeats every 200 ms, which must not count as one. */
-    private boolean confirmed(Player p,Block board,OrderStore.Order order,Material item) {
+    private boolean confirmed(Player p,Block board,OrderStore.Order order,Material item,int allowed) {
         long now=System.currentTimeMillis();
         var last=pending.get(p.getUniqueId());
         boolean same=last!=null && last.board().equals(board.getLocation()) && last.order()==order.id()
@@ -480,7 +509,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
         if (same && now-last.clicked()>400) {pending.remove(p.getUniqueId());return true;}
         pending.put(p.getUniqueId(),new Pending(board.getLocation(),order.id(),item,now));
         if (!same) {
-            int n=Math.min(p.getInventory().getItemInMainHand().getAmount(),order.spec().goal()-order.done());
+            int n=Math.min(allowed,Math.min(p.getInventory().getItemInMainHand().getAmount(),order.spec().goal()-order.done()));
             p.sendMessage(Component.text("Щоб здати "+n+" × ",NamedTextColor.YELLOW)
                 .append(Component.translatable(item.translationKey()))
                 .append(Component.text(" у #"+order.id()+" "+order.spec().title()+", присядь і клікни ще раз.")));
@@ -493,20 +522,22 @@ public final class OrdersModule implements Listener, CommandExecutor {
         var item=Templates.material(order.spec().itemKey());
         String actor=actor(p);
         // Ask first: items that would earn nothing must not leave the hand.
-        run(p,()->store.minimum(store.order(order.id()),actor),least->{
+        run(p,()->new int[]{store.minimum(store.order(order.id()),actor),store.allowance(order.pool(),actor)},limits->{
             if (!p.isOnline()) return;
+            int least=limits[0], allowed=limits[1];
+            if (allowed<1) {p.sendMessage("Сьогодні це поселення більше від тебе не прийме. Повернися пізніше.");return;}
             var hand=p.getInventory().getItemInMainHand();
             if (!hand.isSimilar(new ItemStack(item))) {
                 p.sendMessage(Component.text("Візьми в головну руку: ").append(Component.translatable(item.translationKey())));return;
             }
-            int wanted=Math.min(hand.getAmount(),order.spec().goal()-order.done());
+            int wanted=Math.min(allowed,Math.min(hand.getAmount(),order.spec().goal()-order.done()));
             if (wanted<1) return;
-            if (wanted<least) {p.sendMessage("Замало для нагороди: потрібно щонайменше "+least+".");return;}
+            if (wanted<least) {p.sendMessage(allowed<least ? "Сьогодні тут можна здати ще "+allowed+", а для нагороди треба "+least+"." : "Замало для нагороди: потрібно щонайменше "+least+".");return;}
             try {
                 transfer(p,item,wanted,()->run(p,()->{
                     var current=store.order(order.id());
                     int n=Math.min(wanted,store.available(current,actor,false));
-                    return n>0 ? give(order.id(),actor,current.spec().kind(),n) : new Given(0,0,current);
+                    return n>0 ? give(order.id(),actor,current.spec().kind(),n) : new Given(0,0,current,null);
                 },given->{
                     if (given.amount()<1) {p.sendMessage("Замовлення вже заповнене. Предмети лежать на «Моєму рахунку».");return;}
                     announce(p,given);

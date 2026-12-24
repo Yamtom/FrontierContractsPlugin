@@ -315,4 +315,22 @@ class OrderStoreTest {
         db.transaction(()->{rotation.refill(db);return null;});
         assertEquals(second.id(),db.board(0).getFirst().id());
     }
+
+    @Test void dailyLimitGrowsWithRankAndEachRankGiftIsPaidOnce() throws Exception {
+        db.rules(new OrderStore.Rules(10,5,List.of(new OrderStore.Rank("Friend",8,2)),"EMERALD"));
+        long id=order(Spec.Kind.SUPPLY,"WOOD",100,100);
+        deposit("A","WOOD",40);
+        progress(id,"A",Spec.Kind.SUPPLY,8);
+        assertEquals(List.of("EMERALD × 2","IRON × 8","WOOD × 32"),db.balances("A"));
+        assertEquals(7,db.allowance("village","A"));
+        assertThrows(IllegalArgumentException.class,()->progress(id,"A",Spec.Kind.SUPPLY,8));
+        progress(id,"A",Spec.Kind.SUPPLY,7);
+        assertEquals(0,db.allowance("village","A"));
+        assertEquals(10,db.allowance("village","B"));
+        assertEquals(10,db.allowance("other","B"));
+        reopen(start.plusSeconds(1800));
+        db.rules(new OrderStore.Rules(10,5,List.of(new OrderStore.Rank("Friend",8,2)),"EMERALD"));
+        assertEquals(List.of("EMERALD × 2","IRON × 15","WOOD × 25"),db.balances("A"));
+        assertEquals("Friend",db.standing("village","A").rank().name());
+    }
 }
