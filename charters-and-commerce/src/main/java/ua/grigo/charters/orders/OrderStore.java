@@ -31,7 +31,11 @@ final class OrderStore implements AutoCloseable {
         if (rules.dailyLimit()<=0) return Integer.MAX_VALUE;
         long total=reputation(pool,actor);
         long ranked=rules.ranks().stream().filter(r->r.items()<=total).count();
-        long used=number("SELECT coalesce(sum(n),0) FROM ledger WHERE settlement_id=? AND actor=? AND utc>?",pool,actor,now()-86400);
+        long used=number("""
+            SELECT coalesce(sum(l.n),0) FROM ledger l JOIN orders o ON o.id=l.order_id
+            WHERE l.settlement_id=? AND l.actor=? AND l.utc>?
+              AND (o.kind IN ('SUPPLY','CRAFT','DELIVER') OR o.target LIKE 'ITEM:%')
+            """,pool,actor,now()-86400);
         return (int)Math.clamp(rules.dailyLimit()+ranked*rules.limitPerRank()-used,0,Integer.MAX_VALUE);
     }
     /** 0 for a stranger, then 1 for the first rank and so on. */
@@ -420,6 +424,26 @@ final class OrderStore implements AutoCloseable {
         long needed=(next*goal+amount-1)/amount-units;
         return (int)Math.max(1,Math.min(needed,goal-o.done));
     }
+    record HandInQuote(int quantity,long reward) {}
+
+    HandInQuote quoteHandIn(long id,String actor,int available) throws SQLException {
+        var order=open(id);
+        require(order.spec.itemSubmission(),"Це замовлення не приймає предмети.");
+        require(number("SELECT count(*) FROM personal WHERE order_id=? AND owner<>?",id,actor)==0,
+            "Це прохання звернене до іншого гравця.");
+        int n=Math.min(available,Math.min(allowance(order.pool,actor),order.spec.goal()-order.done));
+        int least=minimum(order,actor);
+        if (n<least) return new HandInQuote(0,0);
+        long units=contributed(id,actor)+n;
+        long due=units*order.spec.amount()/order.spec.goal();
+        if (order.done+n==order.spec.goal()) {
+            var shares=shares(id);
+            shares.removeIf(share->share.actor.equals(actor));
+            shares.add(new Share(actor,units));
+            due=apportion(order.spec,order.done+n,shares).get(actor);
+        }
+        return new HandInQuote(n,Math.max(0,due-paid(id,actor)));
+    }
     private void pay(Order o,String actor,long total) throws SQLException {
         long due=total-paid(o.id,actor);
         if (due<=0) return;
@@ -489,10 +513,11 @@ final class OrderStore implements AutoCloseable {
     void cancel(long id) throws SQLException { closeOrder(open(id),"CANCELLED"); }
 
     private record Share(String actor,long units) {}
-    private void closeOrder(Order o,String state) throws SQLException {
-        require(update("UPDATE orders SET state=? WHERE id=? AND state='OPEN'",state,o.id)==1,"Вже закрито.");
-        var shares=query("SELECT actor,sum(n) FROM ledger WHERE order_id=? GROUP BY actor",r->new Share(r.getString(1),r.getLong(2)),o.id);
-        long amount=o.spec.amount(), goal=o.spec.goal(), earned=amount*o.done/goal;
+    private List<Share> shares(long id) throws SQLException {
+        return query("SELECT actor,sum(n) FROM ledger WHERE order_id=? GROUP BY actor",r->new Share(r.getString(1),r.getLong(2)),id);
+    }
+    private static Map<String,Long> apportion(Spec spec,int done,List<Share> shares) {
+        long amount=spec.amount(), goal=spec.goal(), earned=amount*done/goal;
         long floors=0;
         var due=new HashMap<String,Long>();
         for (Share s:shares) {
@@ -502,6 +527,13 @@ final class OrderStore implements AutoCloseable {
         }
         shares.sort(Comparator.<Share>comparingLong(s->amount*s.units%goal).reversed().thenComparing(Share::actor));
         for (int i=0;i<earned-floors;i++) due.merge(shares.get(i).actor,1L,Long::sum);
+        return due;
+    }
+    private void closeOrder(Order o,String state) throws SQLException {
+        require(update("UPDATE orders SET state=? WHERE id=? AND state='OPEN'",state,o.id)==1,"Вже закрито.");
+        var shares=shares(o.id);
+        var due=apportion(o.spec,o.done,shares);
+        long earned=(long)o.spec.amount()*o.done/o.spec.goal();
         for (Share s:shares) {
             pay(o,s.actor,due.get(s.actor));
             update("INSERT INTO notices(actor,order_id,reward) VALUES(?,?,?)",s.actor,o.id,paid(o.id,s.actor));

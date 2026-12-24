@@ -406,6 +406,20 @@ class OrderStoreTest {
         assertEquals(1,db.personal("village","A").size(),"the special one waits three days");
     }
 
+    @Test void quickHandInQuoteChangesWithStockAndMatchesClosingRounding() throws Exception {
+        long id=order(Spec.Kind.SUPPLY,"WOOD",4,3);
+        deposit("A","WOOD",2);
+        deposit("B","WOOD",2);
+        var before=db.quoteHandIn(id,"A",3);
+        assertEquals(new OrderStore.HandInQuote(3,2),before);
+        progress(id,"B",Spec.Kind.SUPPLY,2);
+        var revised=db.quoteHandIn(id,"A",3);
+        assertEquals(new OrderStore.HandInQuote(2,2),revised);
+        assertNotEquals(before,revised);
+        progress(id,"A",Spec.Kind.SUPPLY,revised.quantity());
+        assertEquals(revised.reward(),db.paid(id,"A"));
+    }
+
     @Test void oldChunkPoolMovesIntoTheVillagePoolOnce() throws Exception {
         var stock=java.util.Map.of("COBBLESTONE",32);
         db.transaction(()->{db.registerSettlement("old");db.grantVillageStock("old",stock);return null;});
@@ -458,6 +472,26 @@ class OrderStoreTest {
         assertTrue(village.stock().isEmpty());
         assertEquals(2, db.openOrdersInPool("village").size());
         assertTrue(db.openOrdersInPool("plains").isEmpty());
+    }
+
+    @Test void activityOrdersDoNotConsumeItemDailyAllowance() throws Exception {
+        db.rules(new OrderStore.Rules(20, 0, List.of(), "EMERALD"));
+        long hunt = order(Spec.Kind.HUNT, "ZOMBIE", 10, 5);
+        long fish = order(Spec.Kind.FISH, "COD", 10, 5);
+        long explore = order(Spec.Kind.EXPLORE, "minecraft:plains", 2, 2);
+        long supply = order(Spec.Kind.SUPPLY, "OAK_LOG", 20, 10);
+        long itemHunt = order(Spec.Kind.HUNT, "ITEM:ROTTEN_FLESH", 10, 5);
+        progress(hunt, "A", Spec.Kind.HUNT, 10);
+        progress(fish, "A", Spec.Kind.FISH, 10);
+        progress(explore, "A", Spec.Kind.EXPLORE, 1);
+        assertEquals(20, db.allowance("village", "A"), "activity orders must not spend item allowance");
+        assertEquals(21, db.reputation("village", "A"), "reputation still counts all accepted contributions");
+        deposit("A", "OAK_LOG", 5);
+        progress(supply, "A", Spec.Kind.SUPPLY, 5);
+        assertEquals(15, db.allowance("village", "A"));
+        deposit("A", "ROTTEN_FLESH", 4);
+        progress(itemHunt, "A", Spec.Kind.HUNT, 4);
+        assertEquals(11, db.allowance("village", "A"));
     }
 
     @Test void readHelperAndHasNoticesWorkWithoutWriteTransaction() throws Exception {

@@ -912,61 +912,120 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var chosen=tracking.get(p.getUniqueId());
             var order=matches.stream().filter(o->chosen!=null && o.id()==chosen.id()).findFirst().orElse(matches.getFirst());
             if (found.allowed()<1) {p.sendMessage("Сьогодні це поселення більше від тебе не прийме. Повернися пізніше.");return;}
-            if (confirmed(p,board,order,type,found.allowed())) handIn(p,order);
+            quoteQuickHandIn(p,board,order,type);
         });
     }
 
     private record Matches(List<OrderStore.Order> orders,int allowed) {}
-    private record Pending(Location board,long order,Material item,long clicked) {}
+    private record Pending(Location board,long order,Material item,OrderStore.HandInQuote quote,long clicked) {}
     private final Map<UUID,Pending> pending=new HashMap<>();
 
     /** True on the second click. A held button repeats every 200 ms, which must not count as one. */
-    private boolean confirmed(Player p,Block board,OrderStore.Order order,Material item,int allowed) {
+    private boolean confirmed(Player p,Block board,OrderStore.Order order,Material item,OrderStore.HandInQuote quote) {
         long now=System.currentTimeMillis();
         var last=pending.get(p.getUniqueId());
         boolean same=last!=null && last.board().equals(board.getLocation()) && last.order()==order.id()
-            && last.item()==item && now-last.clicked()<5000;
+            && last.item()==item && last.quote().equals(quote) && now-last.clicked()<5000;
         if (same && now-last.clicked()>400) {pending.remove(p.getUniqueId());return true;}
-        pending.put(p.getUniqueId(),new Pending(board.getLocation(),order.id(),item,now));
+        pending.put(p.getUniqueId(),new Pending(board.getLocation(),order.id(),item,quote,now));
         if (!same) {
-            int n=Math.min(allowed,Math.min(p.getInventory().getItemInMainHand().getAmount(),order.spec().goal()-order.done()));
-            p.sendMessage(Component.text("Клікни ще раз: здати ",NamedTextColor.YELLOW)
-                .append(itemCount(item,n)));
+            p.sendMessage(Component.text("#"+order.id()+" · Клікни ще раз: здати ",NamedTextColor.YELLOW)
+                .append(itemCount(item,quote.quantity())).append(rewardText(" · отримаєш ",quote.reward(),order.spec())));
         }
         return false;
     }
+
+    private void quoteQuickHandIn(Player p,Block board,OrderStore.Order order,Material item) {
+        var hand=p.getInventory().getItemInMainHand();
+        if (!hand.isSimilar(new ItemStack(item))) return;
+        int amount=hand.getAmount();
+        String actor=actor(p);
+        run(p,()->store.quoteHandIn(order.id(),actor,amount),quote->{
+            if (!p.isOnline()) return;
+            var currentHand=p.getInventory().getItemInMainHand();
+            if (!currentHand.isSimilar(new ItemStack(item)) || currentHand.getAmount()!=amount) {
+                pending.remove(p.getUniqueId());
+                p.sendMessage("Стак змінився. Натисни дошку ще раз.");
+                return;
+            }
+            if (quote.quantity()<1) {
+                pending.remove(p.getUniqueId());
+                p.sendMessage("Цього внеску замало для виплати. Перевір залишок і добовий ліміт.");
+                return;
+            }
+            if (!confirmed(p,board,order,item,quote)) return;
+            try {
+                transfer(p,item,quote.quantity(),()->run(p,()->{
+                    var current=store.order(order.id());
+                    if (!open(current)) return new QuickResult(null,null);
+                    var updated=store.quoteHandIn(order.id(),actor,quote.quantity());
+                    if (!updated.equals(quote)) return new QuickResult(null,updated);
+                    return new QuickResult(give(order.id(),actor,current.spec().kind(),quote.quantity()),null);
+                },result->{
+                    if (result.given()!=null) {announce(p,result.given());return;}
+                    p.sendMessage("Умови змінилися. Предмети на «Моєму рахунку».");
+                    if (result.updated()!=null && result.updated().quantity()>0)
+                        p.sendMessage(Component.text("Нова пропозиція для #"+order.id()+": ")
+                            .append(itemCount(item,result.updated().quantity()))
+                            .append(rewardText(" · отримаєш ",result.updated().reward(),order.spec())));
+                }));
+            } catch (IllegalArgumentException error) {report(p,error);}
+        });
+    }
+    private record QuickResult(Given given,OrderStore.HandInQuote updated) {}
 
     /** Moves the held stack to the account and straight on into the order. */
     private void handIn(Player p,OrderStore.Order order) {
         var item=Templates.material(order.spec().itemKey());
         String actor=actor(p);
-        // Ask first: items that would earn nothing must not leave the hand.
-        run(p,()->{
+        // Ask first: items that would earn nothing must not leave the hand (except unstackables accumulating on account).
+        runRead(p,()->{
             var current=store.order(order.id());
-            return new int[]{store.minimum(current,actor),store.allowance(current.pool(),actor),
-                open(current)?current.spec().goal()-current.done():0};
+            return new long[]{store.minimum(current,actor),store.allowance(current.pool(),actor),
+                open(current)?current.spec().goal()-current.done():0,store.quantity(actor,item.name())};
         },limits->{
             if (!p.isOnline()) return;
-            int least=limits[0], allowed=limits[1], remaining=limits[2];
+            int least=(int)limits[0], allowed=(int)limits[1], remaining=(int)limits[2];
+            int onAccount=(int)Math.min(Integer.MAX_VALUE,limits[3]);
             if (remaining<1) {p.sendMessage("Це замовлення вже закрите. Предмети залишилися в тебе.");return;}
             if (allowed<1) {p.sendMessage("Сьогодні це поселення більше від тебе не прийме. Повернися пізніше.");return;}
             var hand=p.getInventory().getItemInMainHand();
             if (!hand.isSimilar(new ItemStack(item))) {
                 p.sendMessage(Component.text("Візьми в головну руку: ").append(Component.translatable(item.translationKey())));return;
             }
-            int wanted=Math.min(allowed,Math.min(hand.getAmount(),remaining));
-            if (wanted<1) return;
-            if (wanted<least) {p.sendMessage(allowed<least ? "Сьогодні тут можна здати ще "+allowed+", а для нагороди треба "+least+"." : "Замало для нагороди: потрібно щонайменше "+least+".");return;}
-            try {
-                transfer(p,item,wanted,()->run(p,()->{
-                    var current=store.order(order.id());
-                    int n=Math.min(wanted,store.available(current,actor,false));
-                    return n>0 ? give(order.id(),actor,current.spec().kind(),n) : new Given(0,0,current,null);
-                },given->{
-                    if (given.amount()<1) {p.sendMessage("Замовлення вже заповнене. Предмети лежать на «Моєму рахунку».");return;}
-                    announce(p,given);
-                }));
-            } catch (IllegalArgumentException error) {report(p,error);}
+            int held=hand.getAmount();
+            int combined=Math.min(allowed,Math.min(held+onAccount,remaining));
+            if (combined<1) return;
+            if (combined>=least) {
+                int toDeposit=Math.min(held,Math.max(0,combined-onAccount));
+                if (toDeposit>0) {
+                    try { transfer(p,item,toDeposit,()->submitCombined(p,order,combined)); }
+                    catch (IllegalArgumentException error) { report(p,error); }
+                } else {
+                    submitCombined(p,order,combined);
+                }
+                return;
+            }
+            if (item.getMaxStackSize()<least && held+onAccount<=remaining && held+onAccount<=allowed) {
+                int total=onAccount+held;
+                try {
+                    transfer(p,item,held,()->p.sendMessage(Component.text("Покладено на «Мій рахунок» ("
+                        +total+"/"+least+" для нагороди). Здай ще "+(least-total)+".",NamedTextColor.YELLOW)));
+                } catch (IllegalArgumentException error) { report(p,error); }
+                return;
+            }
+            p.sendMessage(allowed<least ? "Сьогодні тут можна здати ще "+allowed+", а для нагороди треба "+least+"." : "Замало для нагороди: потрібно щонайменше "+least+".");
+        });
+    }
+    private void submitCombined(Player p,OrderStore.Order order,int wanted) {
+        String actor=actor(p);
+        run(p,()->{
+            var current=store.order(order.id());
+            int n=Math.min(wanted,store.available(current,actor,false));
+            return n>0 ? give(order.id(),actor,current.spec().kind(),n) : new Given(0,0,current,null);
+        },given->{
+            if (given.amount()<1) {p.sendMessage("Замовлення вже заповнене. Предмети лежать на «Моєму рахунку».");return;}
+            announce(p,given);
         });
     }
 
@@ -1048,9 +1107,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             for (int i=0; i<27 && page*27+i<rows.size(); i++) {
                 var row=rows.get(page*27+i);
                 var material=Templates.material(row.item());
-                int max=(int)Math.min(row.quantity(),material.getMaxStackSize());
-                menu.button(i,material,List.of(label(itemCount(material,row.quantity()))),()->
-                    transfer(p,material,-max,()->wallet(p,page,backPool)));
+                menu.button(i,material,List.of(label(itemCount(material,row.quantity()))),()->{
+                    int take=(int)Math.min(row.quantity(),Math.min(material.getMaxStackSize(),space(p,material)));
+                    if (take<1) {p.sendMessage("В інвентарі немає місця.");return;}
+                    transfer(p,material,-take,()->wallet(p,page,backPool));
+                });
             }
             if (rows.isEmpty()) menu.button(13,Material.PAPER,"Рахунок порожній",List.of("Тут з’являться внесені предмети та нагороди."),null);
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->wallet(p,page-1,backPool));
