@@ -37,6 +37,7 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_starter_grants(pool TEXT PRIMARY KEY REFERENCES settlement_funds)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS payouts(order_id INTEGER REFERENCES orders,actor TEXT,n INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,order_id INTEGER REFERENCES orders,reward INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_income(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
             // Version 2: rewards are paid while an order is open, so a build that pays only at closing must not open this file.
             s.execute("PRAGMA user_version=2");
         }
@@ -127,6 +128,20 @@ final class OrderStore implements AutoCloseable {
         if (starter.isEmpty() || update("INSERT OR IGNORE INTO village_starter_grants VALUES(?)",pool)==0) return false;
         for (var entry:starter.entrySet()) seed(pool,entry.getKey(),entry.getValue());
         return true;
+    }
+    List<String> settlements() throws SQLException {
+        return query("SELECT pool FROM settlement_funds ORDER BY pool",r -> r.getString(1));
+    }
+    /** Missed periods do not pile up; a pool seen for the first time starts its first period now. */
+    void income(String pool,OrderRotation.Income income) throws SQLException {
+        var last=query("SELECT last FROM village_income WHERE pool=?",r -> r.getLong(1),pool);
+        if (!last.isEmpty() && now()-last.getFirst()<income.periodSeconds()) return;
+        if (!last.isEmpty()) for (var entry:income.items().entrySet()) {
+            var stock=entry.getValue();
+            long room=stock.cap()-quantity(fund(pool),entry.getKey());
+            if (room>0) credit(fund(pool),entry.getKey(),Math.min(room,stock.amount()));
+        }
+        update("INSERT INTO village_income VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,now());
     }
     List<String> fundedSettlements() throws SQLException {
         return query("""

@@ -3,14 +3,27 @@ package ua.grigo.charters.orders;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
-record OrderRotation(String pool, int slots, List<Candidate> candidates) {
+record OrderRotation(String pool, int slots, List<Candidate> candidates, Income income) {
+    /** What a settlement produces on its own, once per period and only up to the cap. */
+    record Income(long periodSeconds, Map<String,Stock> items) {}
+    record Stock(int amount, int cap) {}
+    OrderRotation(String pool, int slots, List<Candidate> candidates) {
+        this(pool,slots,candidates,new Income(0,Map.of()));
+    }
     record Candidate(String id, Spec spec, int desiredStock) {}
     private record Ranked(Candidate candidate, double shortage, long lastOrder) {}
 
     void refillSettlements(OrderStore store) throws SQLException {
         if (candidates.isEmpty()) return;
+        if (!income.items().isEmpty()) {
+            var pools = new LinkedHashSet<>(store.settlements());
+            pools.add(pool);
+            for (String each : pools) store.income(each,income);
+        }
         refill(store);
         for (String settlement : store.fundedSettlements()) {
             if (!settlement.equals(pool)) refillPool(store,settlement);

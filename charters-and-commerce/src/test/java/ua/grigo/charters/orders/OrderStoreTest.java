@@ -281,4 +281,16 @@ class OrderStoreTest {
         assertEquals("CANCELLED",notices.getFirst().order().state());
         assertTrue(db.transaction(()->db.takeNotices("A")).isEmpty());
     }
+
+    @Test void villageIncomeComesOncePerPeriodAndStopsAtTheCap() throws Exception {
+        var income=new OrderRotation.Income(86400,java.util.Map.of("WHEAT",new OrderRotation.Stock(8,12)));
+        db.transaction(()->{db.registerSettlement("plains");db.income("plains",income);return null;});
+        assertTrue(db.balances("fund/plains").isEmpty());
+        reopen(start.plusSeconds(86400*10));
+        db.transaction(()->{db.income("plains",income);db.income("plains",income);return null;});
+        assertEquals(List.of("WHEAT × 8"),db.balances("fund/plains"));
+        reopen(start.plusSeconds(86400*11));
+        db.transaction(()->{db.income("plains",income);return null;});
+        assertEquals(List.of("WHEAT × 12"),db.balances("fund/plains"));
+    }
 }

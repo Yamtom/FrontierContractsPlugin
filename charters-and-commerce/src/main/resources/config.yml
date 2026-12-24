@@ -8,6 +8,14 @@ orders:
     pool: system
     slots: 2
     # Цільові запаси впливають на пріоритет. Що менша частка заповнення, то вищий пріоритет.
+    # Курси: колода = 3, пшениця = 2, бруківка = 1; нагорода на чверть дорожча за здане.
+    # Щоб фонд через це не спорожнів, кожне відоме село й спільний фонд мають добовий дохід.
+    income:
+      period-hours: 24
+      items:
+        COBBLESTONE: {amount: 16, cap: 64}
+        OAK_LOG: {amount: 6, cap: 32}
+        WHEAT: {amount: 8, cap: 32}
     stock-goals:
       logs-for-stone: 128
       wheat-for-logs: 64
@@ -17,17 +25,17 @@ orders:
         title: Дубові колоди для громади
         kind: SUPPLY
         target: OAK_LOG
-        goal: 32
+        goal: 16
         reward: COBBLESTONE
-        amount: 32
+        amount: 60
         hours: 48
       wheat-for-logs:
         title: Пшениця для громади
         kind: SUPPLY
         target: WHEAT
-        goal: 16
+        goal: 24
         reward: OAK_LOG
-        amount: 32
+        amount: 20
         hours: 48
       stone-for-wheat:
         title: Бруківка для громади
@@ -35,7 +43,7 @@ orders:
         target: COBBLESTONE
         goal: 32
         reward: WHEAT
-        amount: 16
+        amount: 20
         hours: 48
 
 # Координати прикладні. Змініть їх перед публікацією маршрутів.

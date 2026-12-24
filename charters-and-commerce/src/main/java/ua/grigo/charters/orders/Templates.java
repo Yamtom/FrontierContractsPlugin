@@ -105,7 +105,21 @@ final class Templates {
             }
             candidates.add(new OrderRotation.Candidate(id, spec, target));
         }
-        return new OrderRotation(pool, slots, List.copyOf(candidates));
+        return new OrderRotation(pool, slots, List.copyOf(candidates),
+            income(configuredSection(config,defaults,path+"income")));
+    }
+
+    private static OrderRotation.Income income(ConfigurationSection section) {
+        var items = new HashMap<String,OrderRotation.Stock>();
+        if (section == null) return new OrderRotation.Income(0, Map.of());
+        int hours = section.getInt("period-hours", 24);
+        var list = section.getConfigurationSection("items");
+        if (list != null) for (String name : list.getKeys(false)) {
+            int amount = list.getInt(name+".amount"), cap = list.getInt(name+".cap");
+            if (hours < 1 || amount < 1 || cap < 1) throw new IllegalArgumentException("Некоректний дохід села в orders.rotation.income: "+name);
+            items.put(material(name).name(), new OrderRotation.Stock(amount, cap));
+        }
+        return new OrderRotation.Income(hours*3600L, Map.copyOf(items));
     }
 
     private static ConfigurationSection configuredSection(ConfigurationSection config, ConfigurationSection defaults, String path) {
