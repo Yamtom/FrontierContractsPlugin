@@ -11,6 +11,17 @@ final class Templates {
             return location.getWorld().getName().equals(world)
                 && location.distanceSquared(new Location(location.getWorld(),x+.5,y+.5,z+.5)) <= (double)radius*radius;
         }
+        /** Flat distance and an arrow relative to where the player faces. */
+        String heading(Location from) {
+            if (!from.getWorld().getName().equals(world)) return "інший світ";
+            double dx=x+.5-from.getX(), dz=z+.5-from.getZ();
+            return Math.round(Math.hypot(dx,dz))+" бл "+arrow(dx,dz,from.getYaw());
+        }
+        /** Yaw 0 looks towards +z and grows clockwise. */
+        static char arrow(double dx,double dz,float yaw) {
+            double turn=Math.toDegrees(Math.atan2(-dx,dz))-yaw;
+            return "↑↗→↘↓↙←↖".charAt(Math.floorMod((int)Math.round(turn/45),8));
+        }
         String encode() { return world+"\n"+x+"\n"+y+"\n"+z+"\n"+radius; }
         String label() { return world+" ("+x+", "+y+", "+z+"), r="+radius; }
         static Point read(String encoded) {

@@ -17,6 +17,8 @@ import org.bukkit.inventory.*;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import java.time.*;
@@ -43,6 +45,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private final Map<UUID,Location> surveyStart=new HashMap<>();
     private final Set<UUID> walked=new HashSet<>();
     private final Map<Location,String> bellPools=new HashMap<>();
+    /** Cargo of the tracked delivery, refreshed with the guidance line. */
+    private final Map<UUID,Integer> carried=new HashMap<>();
     private NamespacedKey receipt, selected, boardKey, boardPoolKey;
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
@@ -73,7 +77,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
             for(var p:Bukkit.getOnlinePlayers()) {survey(p);deliverNotices(p);}
         },20,20*5);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
-            for(var p:Bukkit.getOnlinePlayers()) preview(p);
+            for(var p:Bukkit.getOnlinePlayers()) if(!preview(p)) lead(p);
         },20,20);
     }
     private Void refreshOrders() throws java.sql.SQLException {
@@ -138,8 +142,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
     private void announce(Player p,Given given) {
         var o=given.order();
-        var text=Component.text("#"+o.id()+" "+o.spec().title()+": зараховано "+given.amount()+", разом "+o.done()+" з "+o.spec().goal()+".");
-        if (given.reward()>0) text=text.append(rewardText(" Нагорода на «Моєму рахунку»: +",given.reward(),o.spec()));
+        var text=Component.text(o.spec().title()+": +"+given.amount()+" ("+o.done()+"/"+o.spec().goal()+")");
+        if (given.reward()>0) text=text.append(rewardText(" · на рахунок +",given.reward(),o.spec()));
         p.sendMessage(text);
         if (given.reached()!=null) p.sendMessage(Component.text("Тебе тут тепер знають як «"+given.reached().name()
             +"». Подарунок чекає на «Моєму рахунку», а добовий ліміт зріс.",NamedTextColor.GREEN));
@@ -175,6 +179,96 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private static void admin(CommandSender s) {
         if(!s.hasPermission("orders.admin")) throw new IllegalArgumentException("Потрібен дозвіл orders.admin.");
     }
+    private record PoolDetail(boolean settlement, List<OrderStore.Balance> stock, List<OrderStore.Order> openOrders) {}
+    private static Component clickablePool(String id) {
+        return Component.text(id, NamedTextColor.AQUA)
+            .clickEvent(ClickEvent.copyToClipboard(id))
+            .hoverEvent(HoverEvent.showText(Component.text("Натисни, щоб скопіювати ID фонду")));
+    }
+    private static String stockSummary(List<OrderStore.Balance> stock) {
+        if (stock.isEmpty()) return "порожній";
+        var parts = stock.stream().limit(6).map(b -> b.item() + " × " + b.quantity()).toList();
+        return String.join(", ", parts) + (stock.size() > 6 ? " … (+" + (stock.size() - 6) + ")" : "");
+    }
+    private void debug(CommandSender s, String targetPool) {
+        admin(s);
+        if (targetPool != null) {
+            run(s, () -> new PoolDetail(
+                store.settlements().contains(targetPool),
+                store.wallet(OrderStore.fund(targetPool)),
+                store.openOrdersInPool(targetPool)
+            ), detail -> {
+                s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
+                    .append(clickablePool(targetPool))
+                    .append(Component.text(detail.settlement() ? " [село]" : " [фонд]", NamedTextColor.DARK_GRAY)));
+                s.sendMessage(Component.text("Запаси: " + stockSummary(detail.stock()), NamedTextColor.GRAY));
+                if (detail.openOrders().isEmpty()) {
+                    s.sendMessage(Component.text("Відкритих замовлень немає.", NamedTextColor.GRAY));
+                } else {
+                    for (var o : detail.openOrders()) {
+                        s.sendMessage(Component.text("#" + o.id() + " " + o.spec().title()
+                            + " (" + o.done() + "/" + o.spec().goal() + ", " + o.spec().kind() + ")", NamedTextColor.YELLOW));
+                    }
+                }
+            });
+            return;
+        }
+        if (s instanceof Player p) {
+            var block = p.getTargetBlockExact(5);
+            var state = block == null ? null : block.getState();
+            if (state instanceof Bell || state instanceof Sign) {
+                var tile = (TileState) state;
+                boolean marked = tile.getPersistentDataContainer().has(boardKey, PersistentDataType.BYTE);
+                String explicit = tile.getPersistentDataContainer().get(boardPoolKey, PersistentDataType.STRING);
+                String kind = state instanceof Bell ? "Дзвін" : "Табличка";
+                s.sendMessage(Component.text("Блок у прицілі: " + kind + " ("
+                    + block.getX() + ", " + block.getY() + ", " + block.getZ() + ")"
+                    + (marked ? " · board=1" : ""), NamedTextColor.GOLD));
+                if (explicit != null) {
+                    s.sendMessage(Component.text("Явна прив’язка: ", NamedTextColor.GRAY).append(clickablePool(explicit)));
+                } else {
+                    s.sendMessage(Component.text("Явна прив’язка: немає", NamedTextColor.GRAY));
+                }
+                String effective = explicit;
+                if (state instanceof Bell) {
+                    var village = VillageFunds.find(block);
+                    if (village == null) {
+                        s.sendMessage(Component.text("Село: поза межами ванільного села", NamedTextColor.GRAY));
+                    } else {
+                        s.sendMessage(Component.text("Село: ", NamedTextColor.GRAY)
+                            .append(clickablePool(village.pool()))
+                            .append(Component.text(" (" + village.type().getKey().getKey() + ", центр "
+                                + village.x() + ", " + village.z() + ")", NamedTextColor.DARK_GRAY)));
+                        if (!village.legacyPool().equals(village.pool())) {
+                            s.sendMessage(Component.text("Старий chunk-ID: ", NamedTextColor.DARK_GRAY)
+                                .append(clickablePool(village.legacyPool())));
+                        }
+                        if (effective == null) effective = village.pool();
+                    }
+                }
+                s.sendMessage(Component.text("Ефективний фонд блока: ", NamedTextColor.GRAY)
+                    .append(clickablePool(effective == null ? sharedPool() : effective)));
+            } else {
+                s.sendMessage(Component.text("Підказка: наведи погляд на дзвін або табличку (до 5 блоків), щоб перевірити прив’язку.", NamedTextColor.DARK_GRAY));
+            }
+        }
+        String shared = sharedPool();
+        run(s, () -> store.poolSummaries(shared), rows -> {
+            if (rows.isEmpty()) {
+                s.sendMessage(Component.text("Фондів поки немає.", NamedTextColor.GRAY));
+                return;
+            }
+            s.sendMessage(Component.text("=== Фонди (" + rows.size() + ") ===", NamedTextColor.GOLD));
+            for (var r : rows) {
+                String tag = r.settlement() ? "[село] " : "[фонд] ";
+                String orders = "відкр: " + r.openOrders()
+                    + (r.openPersonal() > 0 ? " (перс: " + r.openPersonal() + ")" : "");
+                s.sendMessage(Component.text(tag, r.settlement() ? NamedTextColor.GREEN : NamedTextColor.DARK_GRAY)
+                    .append(clickablePool(r.pool()))
+                    .append(Component.text(" · " + orders + " · " + stockSummary(r.stock()), NamedTextColor.GRAY)));
+            }
+        });
+    }
     private static Player player(CommandSender s) {
         if(s instanceof Player p) return p;
         throw new IllegalArgumentException("Команда доступна гравцю.");
@@ -189,9 +283,10 @@ public final class OrdersModule implements Listener, CommandExecutor {
                     s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
                     s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
                     s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
-                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · debug [фонд] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
                 }
                 case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
+                case "debug" -> debug(s, args.length > 1 ? pool(args[1]) : null);
                 case "list" -> list(player(s),0,args.length>1?pool(args[1]):null);
                 case "info","track" -> {
                     long id=positive(arg(args,1));
@@ -210,6 +305,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
                     if (targetPool==null) tile.getPersistentDataContainer().remove(boardPoolKey);
                     else tile.getPersistentDataContainer().set(boardPoolKey,PersistentDataType.STRING,targetPool);
                     if (!tile.update()) throw new IllegalArgumentException("Блок дошки змінився.");
+                    if (state instanceof Bell) bellPools.remove(block.getLocation());
                     if (targetPool==null) s.sendMessage("Явну прив’язку до фонду знято.");
                     else run(s,()->{
                         store.registerSettlement(targetPool);
@@ -265,11 +361,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if(!p.isOnline())return;
             if(!open(o)){p.sendMessage("Замовлення закрите.");return;}
             select(p,o);
-            describe(o).forEach(p::sendMessage);
-            p.sendMessage(o.spec().itemSubmission() ? "Візьми предмет у руку, присядь і двічі натисни на дошку або дзвін." : switch(o.spec().kind()){
-                case DELIVER -> "Відкрий картку на початку маршруту й натисни «Завантажити», в кінці — «Здати».";
-                default -> "Виконуйте вказану дію. Внески зараховуються автоматично.";
-            });
+            if (o.spec().itemSubmission()) p.sendMessage("Предмет у руку → присядь і двічі клікни дошку.");
+            else if (o.spec().kind()==Spec.Kind.DELIVER) p.sendMessage("Іди за стрілкою. На місці присядь і клікни.");
             survey(p);
         });
     }
@@ -281,7 +374,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if (order.spec().kind()==Spec.Kind.EXPLORE)
                 p.sendMessage("Дослідження зарахується щонайменше за "+plugin.getConfig().getInt("orders.explore.min-distance")+" блоків звідси.");
             String instead=before!=null && open(before) ? " замість #"+before.id() : "";
-            p.sendMessage("Тепер зараховується #"+order.id()+" "+order.spec().title()+instead+".");
+            p.sendMessage("Обрано: "+order.spec().title()+instead+".");
         }
         p.getPersistentDataContainer().set(selected,PersistentDataType.LONG,order.id());
     }
@@ -296,6 +389,98 @@ public final class OrdersModule implements Listener, CommandExecutor {
         String actor=actor(p);
         if(pickup) run(p,()->{store.pickup(o.id(),actor,n);return n;},v->p.sendMessage("Завантажено: "+v));
         else run(p,()->give(o.id(),actor,kind,n),given->announce(p,given));
+    }
+    private static boolean at(Player p,String point) {
+        return Templates.Point.read(point).contains(p.getLocation());
+    }
+    /** The one delivery action: load at the start, hand over at the end, otherwise just lead there. */
+    private void haul(Player p,OrderStore.Order order) {
+        select(p,order);
+        if (at(p,order.spec().destination())) unload(p,order);
+        else if (at(p,order.spec().origin())) load(p,order);
+        else lead(p);
+    }
+    /** Takes what is missing from the hand, then loads everything that fits. */
+    private void load(Player p,OrderStore.Order order) {
+        var item=Templates.material(order.spec().itemKey());
+        String actor=actor(p);
+        run(p,()->{
+            var current=store.order(order.id());
+            if (!open(current)) return new int[]{0,0};
+            return new int[]{store.loadable(current,actor),store.available(current,actor,true)};
+        },room->{
+            if (!p.isOnline()) return;
+            if (room[0]<1) {p.sendMessage("Більше вантажити нема куди.");return;}
+            var hand=p.getInventory().getItemInMainHand();
+            int missing=room[0]-room[1];
+            if (missing>0 && hand.isSimilar(new ItemStack(item))) {
+                try {transfer(p,item,Math.min(hand.getAmount(),missing),()->pickupAll(p,order));}
+                catch (IllegalArgumentException error) {report(p,error);}
+            } else pickupAll(p,order);
+        });
+    }
+    private void pickupAll(Player p,OrderStore.Order order) {
+        String actor=actor(p);
+        run(p,()->{
+            int n=store.available(store.order(order.id()),actor,true);
+            if (n>0) store.pickup(order.id(),actor,n);
+            return n;
+        },n->{
+            var item=Templates.material(order.spec().itemKey());
+            if (n<1) p.sendMessage(Component.text("Візьми в руку: ").append(itemName(item)));
+            else {
+                carried.put(p.getUniqueId(),n);
+                p.sendMessage(Component.text("Завантажено: ").append(itemCount(item,n)));
+            }
+        });
+    }
+    private void unload(Player p,OrderStore.Order order) {
+        String actor=actor(p);
+        run(p,()->{
+            var current=store.order(order.id());
+            int n=open(current)?store.available(current,actor,false):0;
+            return n>0 ? give(order.id(),actor,Spec.Kind.DELIVER,n) : new Given(0,0,current,null);
+        },given->{
+            if (given.amount()<1) {p.sendMessage("Здавати нічого: вантажу немає або вичерпано добовий ліміт.");return;}
+            carried.remove(p.getUniqueId());
+            announce(p,given);
+        });
+    }
+    /** From the hand if it holds the wanted item, otherwise from the account. */
+    private void deliverItems(Player p,OrderStore.Order order) {
+        var item=Templates.material(order.spec().itemKey());
+        if (p.getInventory().getItemInMainHand().isSimilar(new ItemStack(item))) {handIn(p,order);return;}
+        String actor=actor(p);
+        run(p,()->{
+            var current=store.order(order.id());
+            int n=open(current)?store.available(current,actor,false):0;
+            return n>0 ? give(order.id(),actor,current.spec().kind(),n) : new Given(0,0,current,null);
+        },given->{
+            if (given.amount()<1) p.sendMessage(Component.text("Візьми в руку: ").append(itemName(item)));
+            else announce(p,given);
+        });
+    }
+    private record Lead(OrderStore.Order order,int cargo) {}
+    /** Action bar of a tracked delivery: where to go, or what a click does here. */
+    private void lead(Player p) {
+        var uuid=p.getUniqueId();var tracked=tracking.get(uuid);
+        if (tracked==null || !open(tracked) || tracked.spec().kind()!=Spec.Kind.DELIVER) return;
+        String actor=actor(p);
+        submit(()->new Lead(store.order(tracked.id()),store.carried(tracked.id(),actor)),lead->{
+            var now=tracking.get(uuid);
+            if (!p.isOnline() || now==null || now.id()!=lead.order().id()) return;
+            if (!open(lead.order())) {tracking.remove(uuid);carried.remove(uuid);return;}
+            carried.put(uuid,lead.cargo());
+            var spec=lead.order().spec();
+            var point=Templates.Point.read(lead.cargo()>0?spec.destination():spec.origin());
+            if (point.contains(p.getLocation())) {
+                p.sendActionBar(Component.text(lead.cargo()>0?"Присядь + клік: здати":"Присядь + клік: завантажити",NamedTextColor.GREEN));
+                return;
+            }
+            var what=itemName(Templates.material(spec.itemKey()));
+            if (lead.cargo()>0) what=what.append(Component.text(" × "+lead.cargo()));
+            p.sendActionBar(what.append(Component.text("  "+point.heading(p.getLocation()),NamedTextColor.YELLOW)));
+        },this::logFailure);
     }
     private void activity(Player p,Spec.Kind kind,String target,int n) {
         var o=tracking.get(p.getUniqueId());
@@ -380,29 +565,32 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
     @EventHandler public void join(PlayerJoinEvent e){restore(e.getPlayer());}
     @EventHandler public void quit(PlayerQuitEvent e){
-        var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);walked.remove(id);
+        var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);walked.remove(id);carried.remove(id);
     }
 
     private List<Component> describe(OrderStore.Order o) {
         var s=o.spec();var lines=new ArrayList<Component>();
-        lines.add(line("#"+o.id()+" "+s.title(),NamedTextColor.WHITE));
-        Component progress=line((s.itemSubmission() || s.kind()==Spec.Kind.DELIVER?"Здано: ":"Виконано: ")+o.done()+" з "+s.goal(),NamedTextColor.GRAY);
+        lines.add(line(s.title(),NamedTextColor.WHITE));
         var target=targetName(s);
-        lines.add(target==null?progress:progress.append(Component.text(" (")).append(target).append(Component.text(")")));
+        var progress=line(o.done()+"/"+s.goal(),NamedTextColor.GRAY);
+        lines.add(target==null?progress:progress.append(Component.text(" · ")).append(target));
         boolean partly=o.state().equals("OPEN") && o.done()>0;
         long reward=partly?s.amount()-(long)s.amount()*o.done()/s.goal():s.amount();
-        lines.add(line((partly?"Нагорода за решту: ":"Нагорода: ")+reward+" × ",NamedTextColor.GOLD)
+        lines.add(line("+"+reward+" × ",NamedTextColor.GOLD)
             .append(Component.translatable(Templates.material(s.reward()).translationKey())));
-        if(!o.state().equals("OPEN")) lines.add(line(switch(o.state()){
-            case "COMPLETED" -> "Виконано повністю";
-            case "EXPIRED" -> "Строк минув";
-            case "CANCELLED" -> "Скасовано";
-            default -> o.state();
-        },NamedTextColor.RED));
-        if(o.state().equals("OPEN"))
-            lines.add(line("Залишилось "+timeLeft(o.end()-Instant.now().getEpochSecond()),NamedTextColor.GRAY));
-        if(!s.origin().isEmpty())lines.add(line("Звідки: "+Templates.Point.read(s.origin()).label(),NamedTextColor.GRAY));
-        if(!s.destination().isEmpty())lines.add(line("Куди: "+Templates.Point.read(s.destination()).label(),NamedTextColor.GRAY));
+        if (s.kind()==Spec.Kind.DELIVER) {
+            var a=Templates.Point.read(s.origin());var b=Templates.Point.read(s.destination());
+            lines.add(line("Дорога: "+Math.round(Math.hypot(a.x()-b.x(),a.z()-b.z()))+" бл",NamedTextColor.GRAY));
+        } else if (!s.destination().isEmpty())
+            lines.add(line("Куди: "+Templates.Point.read(s.destination()).label(),NamedTextColor.GRAY));
+        lines.add(o.state().equals("OPEN")
+            ? line("⌛ "+timeLeft(o.end()-Instant.now().getEpochSecond()),NamedTextColor.GRAY)
+            : line(switch(o.state()){
+                case "COMPLETED" -> "Виконано повністю";
+                case "EXPIRED" -> "Строк минув";
+                case "CANCELLED" -> "Скасовано";
+                default -> o.state();
+            },NamedTextColor.RED));
         return lines;
     }
     private static String timeLeft(long seconds) {
@@ -425,11 +613,9 @@ public final class OrdersModule implements Listener, CommandExecutor {
         return null;
     }
     private static void guide(CommandSender player) {
-        player.sendMessage("1. Натисни табличку дошки або, якщо ввімкнено доступ через дзвони, присядь і натисни сільський дзвін. Обери картку замовлення.");
-        player.sendMessage("2. Для постачання візьми ресурс у головну руку, присядь і двічі натисни на дошку або дзвін: увесь стак (не більше залишку) зарахується.");
-        player.sendMessage("3. Нагорода за вашу частку одразу потрапляє на «Мій рахунок». Виготовлене здають так само. Дослідження, полювання та улов зараховуються за дію, якщо картка не просить здати предмети.");
-        player.sendMessage("4. Для доставки скористайся «Завантажити» на початку маршруту й «Здати» в кінці. На точці меню відкривається також присіданням і натисканням на блок порожньою рукою.");
-        player.sendMessage("5. Щоб забрати зароблене, відкрий на дошці «Мій рахунок», обери предмет і підтвердь кількість.");
+        player.sendMessage("Здати: ресурс у руку → присядь і двічі клікни дошку.");
+        player.sendMessage("Доставка: картка → кнопка → іди за стрілкою → присядь і клікни.");
+        player.sendMessage("Нагорода: дошка → «Мій рахунок».");
     }
 
     private void list(Player p, int page, String filterPool) {
@@ -450,7 +636,6 @@ public final class OrdersModule implements Listener, CommandExecutor {
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
                 var lines = describe(order);
-                lines.add(line("Натисни, щоб обрати",NamedTextColor.YELLOW));
                 menu.button(i, Material.PAPER, lines, () -> details(p,order.id(),filterPool));
             }
             if (rows.isEmpty()) menu.button(13, Material.MAP, "Відкритих замовлень немає", List.of("Вже зароблені предмети доступні на рахунку."), null);
@@ -461,7 +646,6 @@ public final class OrdersModule implements Listener, CommandExecutor {
                 boolean special=order.spec().title().startsWith("Прохання старости");
                 var lines=describe(order);
                 lines.add(line(special?"Тільки для тебе, репутація подвійна":"Тільки для тебе",NamedTextColor.LIGHT_PURPLE));
-                lines.add(line("Натисни, щоб обрати",NamedTextColor.YELLOW));
                 menu.button(special?34:28,special?Material.NETHER_STAR:Material.NAME_TAG,lines,()->details(p,order.id(),filterPool));
             }
             if (view.standing()!=null) menu.button(29,Material.EMERALD,standingLines(view.standing()),null);
@@ -517,7 +701,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
                     var hand=p.getInventory().getItemInMainHand();
                     if (hand.getType().isAir()) throw new IllegalArgumentException("Візьми предмет у головну руку.");
                     var item=hand.getType();
-                    quantity(p,"Покласти на рахунок",item,hand.getAmount(),hand.getAmount(),null,n->transfer(p,item,n),()->settlementFund(p,pool,page));
+                    transfer(p,item,hand.getAmount(),()->settlementFund(p,pool,page));
                 });
             menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->settlementFund(p,pool,page-1));
@@ -580,9 +764,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
         pending.put(p.getUniqueId(),new Pending(board.getLocation(),order.id(),item,now));
         if (!same) {
             int n=Math.min(allowed,Math.min(p.getInventory().getItemInMainHand().getAmount(),order.spec().goal()-order.done()));
-            p.sendMessage(Component.text("Щоб здати "+n+" × ",NamedTextColor.YELLOW)
-                .append(Component.translatable(item.translationKey()))
-                .append(Component.text(" у #"+order.id()+" "+order.spec().title()+", присядь і клікни ще раз.")));
+            p.sendMessage(Component.text("Клікни ще раз: здати ",NamedTextColor.YELLOW)
+                .append(itemCount(item,n)));
         }
         return false;
     }
@@ -622,9 +805,9 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
 
     /** While a player looks at a board or bell, the action bar lists what it asks for. */
-    private void preview(Player p) {
+    private boolean preview(Player p) {
         var block=p.getTargetBlockExact(5);
-        if (block==null) return;
+        if (block==null) return false;
         String pool;
         if (block.getType()==Material.BELL && plugin.getConfig().getBoolean("orders.village-bells", true)
                 && block.getState() instanceof Bell bell) {
@@ -636,7 +819,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if (pool.isEmpty()) pool=null;
         } else if (block.getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
             pool=sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
-        } else return;
+        } else return false;
         String local=pool==null?sharedPool():pool;
         String viewer=actor(p);
         run(p,()->visible(local,viewer),rows->{
@@ -652,6 +835,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if (rows.size()>3) text=text.append(Component.text("  і ще "+(rows.size()-3),NamedTextColor.GRAY));
             p.sendActionBar(text);
         });
+        return true;
     }
 
     private void details(Player p, long id, String backPool) {
@@ -660,32 +844,19 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if (!open(order)) { p.sendMessage("Замовлення закрите."); list(p,0,backPool); return; }
             var menu = new OrdersMenu("Замовлення #" + id,27);
             menu.button(4,Material.PAPER,describe(order),null);
-            if (order.spec().itemSubmission() || order.spec().kind()==Spec.Kind.DELIVER) {
-                if (order.spec().itemSubmission()) {
-                    menu.button(10,Material.HOPPER,"Здати з руки",List.of("Увесь стак, але не більше залишку"),()->{
-                        p.closeInventory();handIn(p,order);
-                    });
-                } else {
-                    menu.button(10,Material.HOPPER,"Внести з руки",List.of("На особистий рахунок"),()->{
-                        var hand = p.getInventory().getItemInMainHand();
-                        var item = Templates.material(order.spec().itemKey());
-                        if (!hand.isSimilar(new ItemStack(item))) {
-                            p.sendMessage(Component.text("Візьми у головну руку звичайний предмет: ").append(itemName(item)));return;
-                        }
-                        quantity(p,"Внести з руки",item,hand.getAmount(),hand.getAmount(),null,n->transfer(p,item,n),()->details(p,id,backPool));
-                    });
-                }
-                if (order.spec().kind()==Spec.Kind.DELIVER) {
-                    menu.button(13,Material.MINECART,"Завантажити",List.of("На початку маршруту"),()->chooseContribution(p,order,true,backPool));
-                }
-                menu.button(16,Material.BARREL,order.spec().itemSubmission()?"Здати з рахунку":"Здати",List.of("Зарахувати предмети до цього замовлення"),()->chooseContribution(p,order,false,backPool));
+            if (order.spec().kind()==Spec.Kind.DELIVER) {
+                boolean start=at(p,order.spec().origin()), end=at(p,order.spec().destination());
+                menu.button(13,end?Material.BARREL:start?Material.MINECART:Material.COMPASS,
+                    end?"Здати":start?"Завантажити":"Вести",List.of(),()->{p.closeInventory();haul(p,order);});
+            } else if (order.spec().itemSubmission()) {
+                menu.button(13,Material.HOPPER,"Здати",List.of(),()->{p.closeInventory();deliverItems(p,order);});
             } else {
                 var active=tracking.get(p.getUniqueId());
                 if (active!=null && active.id()==order.id()) {
-                    menu.button(13,Material.COMPASS,"Замовлення виконується",List.of("Закрий меню й виконай дію з картки."),p::closeInventory);
+                    menu.button(13,Material.COMPASS,"Виконується",List.of(),p::closeInventory);
                 } else {
-                    menu.button(13,Material.COMPASS,"Виконувати це замовлення",
-                        List.of(active!=null && open(active) ? "Замінить #"+active.id()+" "+active.spec().title() : "Дії зараховуватимуться сюди"),
+                    menu.button(13,Material.COMPASS,"Виконувати",
+                        active!=null && open(active) ? List.of("Замість: "+active.spec().title()) : List.of(),
                         ()->{p.closeInventory();select(p,order);survey(p);});
                 }
             }
@@ -693,27 +864,6 @@ public final class OrdersModule implements Listener, CommandExecutor {
             menu.button(26,Material.CHEST,"Мій рахунок",List.of(),()->wallet(p,0,backPool));
             menu.open(p);
             survey(p);
-        });
-    }
-
-    private void chooseContribution(Player p, OrderStore.Order order, boolean pickup, String backPool) {
-        String owner=actor(p);
-        if (order.spec().kind()==Spec.Kind.DELIVER) {
-            var point=Templates.Point.read(pickup?order.spec().origin():order.spec().destination());
-            if (!point.contains(p.getLocation())) {p.sendMessage("Потрібна точка: "+point.label());return;}
-        }
-        run(p, () -> {
-            var current=store.order(order.id());
-            return store.available(current,owner,pickup);
-        }, available -> {
-            if (!p.isOnline()) return;
-            if (available<1) {p.sendMessage("Для цієї дії немає доступних предметів. Перевір рахунок, вантаж і залишок замовлення.");return;}
-            String title=pickup?"Завантажити":"Здати";
-            quantity(p,title,Templates.material(order.spec().itemKey()),available,available,null,n->{
-                // A route stays active so that its points open this card again.
-                if (order.spec().kind()==Spec.Kind.DELIVER) select(p,order);
-                manual(p,order,pickup?"pickup":"submit",n);
-            },()->details(p,order.id(),backPool));
         });
     }
 
@@ -726,8 +876,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
                 var row=rows.get(page*27+i);
                 var material=Templates.material(row.item());
                 int max=(int)Math.min(row.quantity(),material.getMaxStackSize());
-                menu.button(i,material,List.of(label(itemCount(material,row.quantity())),line("Натисни, щоб забрати",NamedTextColor.YELLOW)),()->
-                    quantity(p,"Забрати",material,max,max,null,n->transfer(p,material,-n),()->wallet(p,page,backPool)));
+                menu.button(i,material,List.of(label(itemCount(material,row.quantity()))),()->
+                    transfer(p,material,-max,()->wallet(p,page,backPool)));
             }
             if (rows.isEmpty()) menu.button(13,Material.PAPER,"Рахунок порожній",List.of("Тут з’являться внесені предмети та нагороди."),null);
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->wallet(p,page-1,backPool));
@@ -802,6 +952,14 @@ public final class OrdersModule implements Listener, CommandExecutor {
         if (e.getAction()!=Action.RIGHT_CLICK_BLOCK || e.getClickedBlock()==null) return;
         if (e.useInteractedBlock()==Event.Result.DENY) return;
         var p=e.getPlayer();
+        var order=tracking.get(p.getUniqueId());
+        boolean hauling=p.isSneaking() && order!=null && open(order) && order.spec().kind()==Spec.Kind.DELIVER;
+        // With cargo at the destination the gesture hands it over, on a board or bell too.
+        if (hauling && carried.getOrDefault(p.getUniqueId(),0)>0 && at(p,order.spec().destination())) {
+            e.setCancelled(true);
+            if (e.getHand()==EquipmentSlot.HAND) unload(p,order);
+            return;
+        }
         if (e.getClickedBlock().getType()==Material.BELL && plugin.getConfig().getBoolean("orders.village-bells", true)) {
             if (p.isSneaking()) {
                 e.setCancelled(true);
@@ -828,14 +986,11 @@ public final class OrdersModule implements Listener, CommandExecutor {
             useBoard(p,e.getClickedBlock(),sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING),Map.of());
             return;
         }
-        if (!p.isSneaking() || !p.getInventory().getItemInMainHand().getType().isAir()) return;
-        var order=tracking.get(p.getUniqueId());
-        if (order==null || !open(order) || order.spec().kind()!=Spec.Kind.DELIVER) return;
-        if (Templates.Point.read(order.spec().origin()).contains(p.getLocation())
-                || Templates.Point.read(order.spec().destination()).contains(p.getLocation())) {
-            e.setCancelled(true);
-            details(p,order.id(),null);
-        }
+        if (!hauling || !at(p,order.spec().origin())) return;
+        var hand=p.getInventory().getItemInMainHand();
+        if (!hand.getType().isAir() && !hand.isSimilar(new ItemStack(Templates.material(order.spec().itemKey())))) return;
+        e.setCancelled(true);
+        load(p,order);
     }
 
     private void recover(Player p) {

@@ -398,4 +398,44 @@ class OrderStoreTest {
         assertTrue(db.balances("fund/old").isEmpty());
         assertFalse(db.transaction(()->db.grantVillageStock("village",stock)),"no second starter stock");
     }
+    @org.junit.jupiter.api.Test void arrowFollowsTheWayThePlayerFaces() {
+        // Yaw 0 looks south (+z); east (+x) is then on the left.
+        org.junit.jupiter.api.Assertions.assertEquals('↑',Templates.Point.arrow(0,10,0));
+        org.junit.jupiter.api.Assertions.assertEquals('←',Templates.Point.arrow(10,0,0));
+        org.junit.jupiter.api.Assertions.assertEquals('→',Templates.Point.arrow(-10,0,0));
+        org.junit.jupiter.api.Assertions.assertEquals('↓',Templates.Point.arrow(0,10,180));
+        org.junit.jupiter.api.Assertions.assertEquals('↑',Templates.Point.arrow(10,0,-90));
+    }
+
+    @Test void poolSummariesListsSettlementsOrdersAndStock() throws Exception {
+        db.transaction(() -> {
+            db.registerSettlement("plains");
+            db.seed("plains", "OAK_LOG", 5);
+            db.seed("bank", "WHEAT", 12);
+            db.seed("village", "IRON", 16);
+            db.publish("village", new Spec("Public", Spec.Kind.SUPPLY, "WOOD", "", "", 16, "IRON", 8, 1));
+            db.publishPersonal("village", "A", false, new Spec("Personal", Spec.Kind.SUPPLY, "WOOD", "", "", 8, "IRON", 8, 1));
+            return null;
+        });
+        var summaries = db.poolSummaries("system");
+        assertEquals(List.of("bank", "plains", "system", "village"), summaries.stream().map(OrderStore.PoolSummary::pool).toList());
+        var bank = summaries.get(0);
+        assertFalse(bank.settlement());
+        assertEquals(0, bank.openOrders());
+        assertEquals(List.of(new OrderStore.Balance("WHEAT", 12)), bank.stock());
+        var plains = summaries.get(1);
+        assertTrue(plains.settlement());
+        assertEquals(0, plains.openOrders());
+        assertEquals(List.of(new OrderStore.Balance("OAK_LOG", 5)), plains.stock());
+        var system = summaries.get(2);
+        assertFalse(system.settlement());
+        assertTrue(system.stock().isEmpty());
+        var village = summaries.get(3);
+        assertFalse(village.settlement());
+        assertEquals(1, village.openOrders());
+        assertEquals(1, village.openPersonal());
+        assertTrue(village.stock().isEmpty());
+        assertEquals(2, db.openOrdersInPool("village").size());
+        assertTrue(db.openOrdersInPool("plains").isEmpty());
+    }
 }

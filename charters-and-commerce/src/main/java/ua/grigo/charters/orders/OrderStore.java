@@ -213,8 +213,7 @@ final class OrderStore implements AutoCloseable {
     int available(Order o, String actor, boolean pickup) throws SQLException {
         long remaining = o.spec.goal() - o.done;
         if (pickup) {
-            remaining -= number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",o.id);
-            remaining = Math.min(remaining, loadRoom(o,actor));
+            remaining = loadable(o,actor);
         } else if (o.spec.kind() == Spec.Kind.DELIVER) {
             remaining = Math.min(remaining, allowance(o.pool,actor));
             return (int)Math.min(remaining, number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",o.id,actor));
@@ -222,6 +221,15 @@ final class OrderStore implements AutoCloseable {
         long owned = number("SELECT coalesce(sum(n),0) FROM balance WHERE owner=? AND item=?",actor,o.spec.itemKey());
         if (!pickup) remaining = Math.min(remaining, allowance(o.pool,actor));
         return (int)Math.min(remaining, owned);
+    }
+    /** How much this player could still load for one delivery, whatever they own. */
+    int loadable(Order o,String actor) throws SQLException {
+        long free=o.spec.goal()-o.done-number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",o.id);
+        return (int)Math.max(0,Math.min(free,loadRoom(o,actor)));
+    }
+    /** What this player has on the road for one order. */
+    int carried(long id,String actor) throws SQLException {
+        return (int)number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",id,actor);
     }
     static String fund(String pool) { return "fund/"+pool; }
     void registerSettlement(String pool) throws SQLException {
@@ -249,6 +257,25 @@ final class OrderStore implements AutoCloseable {
     }
     List<String> settlements() throws SQLException {
         return query("SELECT pool FROM settlement_funds ORDER BY pool",r -> r.getString(1));
+    }
+    record PoolSummary(String pool, boolean settlement, long openOrders, long openPersonal, List<Balance> stock) {}
+    List<PoolSummary> poolSummaries(String sharedPool) throws SQLException {
+        var settled = new HashSet<>(settlements());
+        var ids = new TreeSet<String>(settled);
+        if (sharedPool != null && !sharedPool.isEmpty()) ids.add(sharedPool);
+        ids.addAll(query("SELECT DISTINCT pool FROM orders", r -> r.getString(1)));
+        ids.addAll(query("SELECT DISTINCT substr(owner,6) FROM balance WHERE owner LIKE 'fund/%' AND n>0", r -> r.getString(1)));
+        var result = new ArrayList<PoolSummary>();
+        long t = now();
+        for (var id : ids) {
+            long open = number("SELECT count(*) FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id NOT IN (SELECT order_id FROM personal)", t, id);
+            long own = number("SELECT count(*) FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id IN (SELECT order_id FROM personal)", t, id);
+            result.add(new PoolSummary(id, settled.contains(id), open, own, wallet(fund(id))));
+        }
+        return result;
+    }
+    List<Order> openOrdersInPool(String pool) throws SQLException {
+        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? ORDER BY id", this::row, now(), pool);
     }
     /** Missed periods do not pile up; a pool seen for the first time starts its first period now. */
     void income(String pool,OrderRotation.Income income) throws SQLException {
