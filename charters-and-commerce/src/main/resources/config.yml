@@ -17,7 +17,7 @@ orders:
     enabled: true
     hours: 24                      # строк і найчастіше одне за цей час у кожному поселенні
     sizes: [32, 64, 128]
-    bonus-percent: [10, 20, 30]    # лише коли запас цільового предмета становить до 25% від цілі
+    bonus-percent: [5, 10, 15]     # лише коли запас цільового предмета становить до 25% від цілі
     reserve-percent: 40           # ліміт особистих резервів для кожного матеріалу винагороди
     special:                       # «Прохання старости»: подвійна репутація, нагорода понад фонд
       min-rank: 2
@@ -55,7 +55,7 @@ orders:
         target: OAK_LOG
         goal: 16
         reward: COBBLESTONE
-        amount: 48
+        amount: 44
         hours: 48
       wheat-for-logs:
         title: Пшениця для громади
@@ -63,7 +63,7 @@ orders:
         target: WHEAT
         goal: 24
         reward: OAK_LOG
-        amount: 16
+        amount: 15
         hours: 48
       stone-for-wheat:
         title: Бруківка для громади

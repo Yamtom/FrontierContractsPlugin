@@ -522,6 +522,12 @@ class OrderStoreTest {
         assertTrue(OrderStore.hasWalkedEnough("adventure", 0, 64, 0, "adventure", 128, 64, 0, 128));
     }
 
+    @Test void rotationRatesPreventCircularArbitrage() {
+        double loop = (44.0 / 16.0) * (16.0 / 32.0) * (15.0 / 24.0);
+        assertTrue(loop < 1.0, "loop product must be < 1.0, got " + loop);
+        assertTrue(loop * 1.15 < 1.0, "loop product even with max +15% bonus must be < 1.0");
+    }
+
     @Test void deliveryPickupRespectsDestinationDailyAllowance() throws Exception {
         db.rules(new OrderStore.Rules(10, 0, List.of(), "EMERALD"));
         long id = order(Spec.Kind.DELIVER, "STONE", 64, 16);

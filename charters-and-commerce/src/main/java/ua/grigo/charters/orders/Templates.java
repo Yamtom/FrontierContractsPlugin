@@ -108,12 +108,15 @@ final class Templates {
             if (base != null) catalog.putAll(load(base));
         }
         if (rotation != null && rotation.isSet("templates")) catalog.putAll(load(rotation));
-        // Update only the exact stock rates from the previous bundled config.
-        if (atRate(catalog.get("logs-for-stone"),"OAK_LOG",16,"COBBLESTONE",60)
+        // Update legacy stock rates (60/20/20 and 48/16/16) to arbitrage-proof rates (44/15/16).
+        if ((atRate(catalog.get("logs-for-stone"),"OAK_LOG",16,"COBBLESTONE",60)
                 && atRate(catalog.get("wheat-for-logs"),"WHEAT",24,"OAK_LOG",20)
-                && atRate(catalog.get("stone-for-wheat"),"COBBLESTONE",32,"WHEAT",20)) {
-            catalog.compute("logs-for-stone",(id,s)->withReward(s,48));
-            catalog.compute("wheat-for-logs",(id,s)->withReward(s,16));
+                && atRate(catalog.get("stone-for-wheat"),"COBBLESTONE",32,"WHEAT",20))
+                || (atRate(catalog.get("logs-for-stone"),"OAK_LOG",16,"COBBLESTONE",48)
+                && atRate(catalog.get("wheat-for-logs"),"WHEAT",24,"OAK_LOG",16)
+                && atRate(catalog.get("stone-for-wheat"),"COBBLESTONE",32,"WHEAT",16))) {
+            catalog.compute("logs-for-stone",(id,s)->withReward(s,44));
+            catalog.compute("wheat-for-logs",(id,s)->withReward(s,15));
             catalog.compute("stone-for-wheat",(id,s)->withReward(s,16));
         }
         if (stock != null) for (String id : stock.getKeys(false)) {
