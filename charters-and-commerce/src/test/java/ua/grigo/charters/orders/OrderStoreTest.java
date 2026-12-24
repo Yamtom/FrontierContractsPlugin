@@ -461,4 +461,20 @@ class OrderStoreTest {
         assertEquals(1, db.transaction(() -> db.takeNotices("A")).size());
         assertFalse(db.read(() -> db.hasNotices("A")));
     }
+
+    @Test void haulAndExploreAntiShortcutRules() {
+        assertTrue(OrderStore.breaksHaul("NETHER_PORTAL", true, 1));
+        assertTrue(OrderStore.breaksHaul("END_PORTAL", true, 1));
+        assertTrue(OrderStore.breaksHaul("END_GATEWAY", true, 1));
+        assertTrue(OrderStore.breaksHaul("CHORUS_FRUIT", true, 1));
+        assertTrue(OrderStore.breaksHaul("CONSUMABLE_EFFECT", true, 1));
+        assertTrue(OrderStore.breaksHaul("ENDER_PEARL", true, 100));
+        assertTrue(OrderStore.breaksHaul("COMMAND", false, 0));
+        assertTrue(OrderStore.breaksHaul("COMMAND", true, 32 * 32));
+        assertFalse(OrderStore.breaksHaul("PLUGIN", true, 5 * 5));
+
+        assertFalse(OrderStore.hasWalkedEnough("adventure", 0, 64, 0, "adventure_nether", 500, 64, 500, 128));
+        assertFalse(OrderStore.hasWalkedEnough("adventure", 0, 64, 0, "adventure", 100, 64, 0, 128));
+        assertTrue(OrderStore.hasWalkedEnough("adventure", 0, 64, 0, "adventure", 128, 64, 0, 128));
+    }
 }

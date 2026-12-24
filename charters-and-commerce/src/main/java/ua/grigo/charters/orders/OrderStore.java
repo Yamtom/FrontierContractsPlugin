@@ -158,6 +158,20 @@ final class OrderStore implements AutoCloseable {
         if (!condition) throw new IllegalArgumentException(message);
     }
     private static void positive(int n) { require(n > 0,"Кількість має бути додатною."); }
+    static boolean breaksHaul(String causeName, boolean sameWorld, double distanceSquared) {
+        if (!sameWorld) return true;
+        return switch (causeName == null ? "" : causeName) {
+            case "ENDER_PEARL", "CHORUS_FRUIT", "CONSUMABLE_EFFECT", "NETHER_PORTAL", "END_PORTAL", "END_GATEWAY" -> true;
+            case "COMMAND", "PLUGIN" -> distanceSquared >= 32.0 * 32.0;
+            default -> false;
+        };
+    }
+    static boolean hasWalkedEnough(String startWorld, double sx, double sy, double sz,
+                                   String curWorld, double cx, double cy, double cz, int minDistance) {
+        if (startWorld == null || !startWorld.equals(curWorld)) return false;
+        double dx = cx - sx, dy = cy - sy, dz = cz - sz;
+        return dx * dx + dy * dy + dz * dz >= (double) minDistance * minDistance;
+    }
     private void credit(String owner,String item,long n) throws SQLException {
         if (n == 0) return;
         update("INSERT INTO balance VALUES(?,?,?) ON CONFLICT(owner,item) DO UPDATE SET n=n+excluded.n",owner,item,n);

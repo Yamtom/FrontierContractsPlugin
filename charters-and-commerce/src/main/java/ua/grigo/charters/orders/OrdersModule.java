@@ -49,7 +49,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private volatile List<String> knownPools=List.of("system");
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
-    private NamespacedKey receipt, selected, boardKey, boardPoolKey;
+    private NamespacedKey receipt, selected, boardKey, boardPoolKey, surveyKey;
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
@@ -66,6 +66,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         selected=NamespacedKey.fromString("chartersorders:selected");
         boardKey=NamespacedKey.fromString("chartersorders:board");
         boardPoolKey=NamespacedKey.fromString("chartersorders:board_pool");
+        surveyKey=NamespacedKey.fromString("chartersorders:survey_start");
         var cmd=Objects.requireNonNull(plugin.getCommand("orders"));
         cmd.setExecutor(this);
         cmd.setTabCompleter(this);
@@ -173,13 +174,47 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             p.playSound(p.getLocation(),Sound.ENTITY_VILLAGER_CELEBRATE,1f,1f);
         }
     }
+    private record Restored(OrderStore.Order order, int cargo) {}
     private void restore(Player p) {
         recover(p);
         Long id=p.getPersistentDataContainer().get(selected,PersistentDataType.LONG);
-        if(id!=null) run(p,()->store.order(id),o->{
-            if(p.isOnline() && Objects.equals(id,p.getPersistentDataContainer().get(selected,PersistentDataType.LONG)) && open(o))
-                tracking.put(p.getUniqueId(),o);
-        });
+        if(id!=null) {
+            String actor=actor(p);
+            runRead(p,()->{
+                var o=store.order(id);
+                int cargo=o.spec().kind()==Spec.Kind.DELIVER ? store.carried(id,actor) : 0;
+                return new Restored(o,cargo);
+            },res->{
+                var o=res.order();
+                if(p.isOnline() && Objects.equals(id,p.getPersistentDataContainer().get(selected,PersistentDataType.LONG)) && open(o)) {
+                    tracking.put(p.getUniqueId(),o);
+                    if (o.spec().kind()==Spec.Kind.DELIVER) carried.put(p.getUniqueId(),res.cargo());
+                    else if (o.spec().kind()==Spec.Kind.EXPLORE) restoreSurveyState(p,o.id());
+                } else {
+                    p.getPersistentDataContainer().remove(surveyKey);
+                }
+            });
+        }
+    }
+    private void saveSurveyState(Player p,long orderId,Location start,boolean doneWalking) {
+        if (start==null || start.getWorld()==null) return;
+        String encoded=orderId+"\n"+start.getWorld().getName()+"\n"+start.getX()+"\n"+start.getY()+"\n"+start.getZ()+"\n"+(doneWalking?"1":"0");
+        p.getPersistentDataContainer().set(surveyKey,PersistentDataType.STRING,encoded);
+    }
+    private void restoreSurveyState(Player p,long expectedOrderId) {
+        String raw=p.getPersistentDataContainer().get(surveyKey,PersistentDataType.STRING);
+        if (raw==null) return;
+        String[] parts=raw.split("\n");
+        if (parts.length!=6) return;
+        try {
+            if (Long.parseLong(parts[0])!=expectedOrderId) return;
+            World w=Bukkit.getWorld(parts[1]);
+            if (w==null) return;
+            var loc=new Location(w,Double.parseDouble(parts[2]),Double.parseDouble(parts[3]),Double.parseDouble(parts[4]));
+            surveyStart.put(p.getUniqueId(),loc);
+            if ("1".equals(parts[5])) walked.add(p.getUniqueId());
+            else walked.remove(p.getUniqueId());
+        } catch (NumberFormatException ignored) {}
     }
     private boolean open(OrderStore.Order o) {
         return o.state().equals("OPEN") && Instant.now().getEpochSecond()<o.end();
@@ -423,12 +458,29 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
     private void select(Player p, OrderStore.Order order) {
-        var before=tracking.put(p.getUniqueId(),order);
+        var uuid=p.getUniqueId();
+        var before=tracking.put(uuid,order);
         if (before==null || before.id()!=order.id()) {
-            surveyStart.put(p.getUniqueId(),p.getLocation());
-            walked.remove(p.getUniqueId());
-            if (order.spec().kind()==Spec.Kind.EXPLORE)
+            if (order.spec().kind()==Spec.Kind.EXPLORE) {
+                var start=p.getLocation();
+                surveyStart.put(uuid,start);
+                walked.remove(uuid);
+                saveSurveyState(p,order.id(),start,false);
                 p.sendMessage("Дослідження зарахується щонайменше за "+plugin.getConfig().getInt("orders.explore.min-distance")+" блоків звідси.");
+            } else {
+                surveyStart.remove(uuid);
+                walked.remove(uuid);
+                p.getPersistentDataContainer().remove(surveyKey);
+            }
+            if (order.spec().kind()==Spec.Kind.DELIVER) {
+                String actor=actor(p);
+                submitRead(()->store.carried(order.id(),actor),c->{
+                    var cur=tracking.get(uuid);
+                    if (p.isOnline() && cur!=null && cur.id()==order.id()) carried.put(uuid,c);
+                },this::logFailure);
+            } else {
+                carried.remove(uuid);
+            }
             String instead=before!=null && open(before) ? " замість #"+before.id() : "";
             p.sendMessage("Обрано: "+order.spec().title()+instead+".");
         }
@@ -443,7 +495,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if(!point.contains(p.getLocation())) throw new IllegalArgumentException("Потрібна точка: "+point.label());
         } else if(pickup || !o.spec().itemSubmission()) throw new IllegalArgumentException("Ця дія недоступна для обраного типу.");
         String actor=actor(p);
-        if(pickup) run(p,()->{store.pickup(o.id(),actor,n);return n;},v->p.sendMessage("Завантажено: "+v));
+        if(pickup) run(p,()->{store.pickup(o.id(),actor,n);return n;},v->{
+            carried.merge(p.getUniqueId(),v,Integer::sum);
+            p.sendMessage("Завантажено: "+v);
+        });
         else run(p,()->give(o.id(),actor,kind,n),given->announce(p,given));
     }
     private static boolean at(Player p,String point) {
@@ -485,7 +540,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var item=Templates.material(order.spec().itemKey());
             if (n<1) p.sendMessage("Зараз немає доступного вантажу.");
             else {
-                carried.put(p.getUniqueId(),n);
+                carried.merge(p.getUniqueId(),n,Integer::sum);
                 p.sendMessage(Component.text("Завантажено: ").append(itemCount(item,n)));
             }
         });
@@ -498,7 +553,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             return n>0 ? give(order.id(),actor,Spec.Kind.DELIVER,n) : new Given(0,0,current,null);
         },given->{
             if (given.amount()<1) {p.sendMessage("Здавати нічого: вантажу немає або вичерпано добовий ліміт.");return;}
-            carried.remove(p.getUniqueId());
+            carried.computeIfPresent(p.getUniqueId(),(uuid,n)->n>given.amount()?n-given.amount():null);
             announce(p,given);
         });
     }
@@ -551,28 +606,38 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if(o==null || !open(o) || o.spec().kind()!=Spec.Kind.EXPLORE || surveying.contains(uuid))return;
         var s=o.spec();var loc=p.getLocation();
         // A visit counts only after a walk from where the order was taken.
-        if(!walkedFarEnough(uuid,loc))return;
+        if(!walkedFarEnough(p,uuid,loc))return;
         boolean matches=s.destination().isEmpty()?loc.getBlock().getBiome().getKey().toString().equals(s.target()):
             Templates.Point.read(s.destination()).contains(loc);
         if(!matches)return;
         surveying.add(uuid);
         submit(()->give(o.id(),uuid.toString(),Spec.Kind.EXPLORE,1),given->{
-            surveying.remove(uuid);tracking.remove(uuid,o);
+            surveying.remove(uuid);tracking.remove(uuid,o);surveyStart.remove(uuid);walked.remove(uuid);
+            p.getPersistentDataContainer().remove(surveyKey);
             if(p.isOnline() && given.amount()>0)announce(p,given);
-        },e->{surveying.remove(uuid);if(e instanceof IllegalArgumentException)tracking.remove(uuid,o);else report(p,e);});
+        },e->{surveying.remove(uuid);if(e instanceof IllegalArgumentException){tracking.remove(uuid,o);p.getPersistentDataContainer().remove(surveyKey);}else report(p,e);});
     }
     /** Once true it stays true, so a target near the starting point still counts on the way back. */
-    private boolean walkedFarEnough(UUID uuid,Location here) {
+    private boolean walkedFarEnough(Player p,UUID uuid,Location here) {
         if (walked.contains(uuid)) return true;
-        var from=surveyStart.computeIfAbsent(uuid,key->here);
+        var from=surveyStart.computeIfAbsent(uuid,key->{
+            var o=tracking.get(uuid);
+            if (o!=null && o.spec().kind()==Spec.Kind.EXPLORE) saveSurveyState(p,o.id(),here,false);
+            return here;
+        });
         int walk=plugin.getConfig().getInt("orders.explore.min-distance");
-        if (from.getWorld().equals(here.getWorld()) && from.distanceSquared(here)<(double)walk*walk) return false;
+        if (from.getWorld()==null || here.getWorld()==null) return false;
+        if (!OrderStore.hasWalkedEnough(from.getWorld().getName(),from.getX(),from.getY(),from.getZ(),
+                here.getWorld().getName(),here.getX(),here.getY(),here.getZ(),walk)) return false;
         walked.add(uuid);
+        var o=tracking.get(uuid);
+        if (o!=null && o.spec().kind()==Spec.Kind.EXPLORE) saveSurveyState(p,o.id(),from,true);
         return true;
     }
     /** Cargo is at risk on the road: dying spills it where the carrier fell. */
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void death(PlayerDeathEvent e){
         var p=e.getEntity();var where=p.getLocation();String actor=actor(p);
+        carried.remove(p.getUniqueId());
         submit(()->store.takeCargo(actor,false),loads->{
             if (loads.isEmpty()) return;
             for (var load:loads) {
@@ -587,14 +652,26 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     /** A shortcut ends the haul; the goods go back to the account. */
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void teleport(PlayerTeleportEvent e){
-        var cause=e.getCause();
-        if (cause!=PlayerTeleportEvent.TeleportCause.COMMAND && cause!=PlayerTeleportEvent.TeleportCause.PLUGIN
-                && cause!=PlayerTeleportEvent.TeleportCause.ENDER_PEARL) return;
-        // Sitting and similar plugins teleport a few blocks.
-        if (e.getFrom().getWorld().equals(e.getTo().getWorld()) && e.getFrom().distanceSquared(e.getTo())<32*32) return;
-        var p=e.getPlayer();String actor=actor(p);
+        var to=e.getTo();
+        boolean sameWorld=to!=null && e.getFrom().getWorld()!=null && e.getFrom().getWorld().equals(to.getWorld());
+        double distSq=sameWorld ? e.getFrom().distanceSquared(to) : Double.MAX_VALUE;
+        if (!OrderStore.breaksHaul(e.getCause().name(),sameWorld,distSq)) return;
+        var p=e.getPlayer();var uuid=p.getUniqueId();String actor=actor(p);
+        carried.remove(uuid);
+        var active=tracking.get(uuid);
+        if (active!=null && active.spec().kind()==Spec.Kind.EXPLORE && !walked.contains(uuid) && to!=null) {
+            surveyStart.put(uuid,to);
+            saveSurveyState(p,active.id(),to,false);
+        }
         submit(()->store.takeCargo(actor,true),loads->{
-            if (!loads.isEmpty()) p.sendMessage("Перевезення перервано телепортацією. Вантаж повернуто на «Мій рахунок».");
+            if (!loads.isEmpty()) p.sendMessage("Перевезення перервано телепортацією. Сільський вантаж доступний на старті, власний — на рахунку.");
+        },this::logFailure);
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void worldChange(PlayerChangedWorldEvent e){
+        var p=e.getPlayer();String actor=actor(p);
+        carried.remove(p.getUniqueId());
+        submit(()->store.takeCargo(actor,true),loads->{
+            if (!loads.isEmpty()) p.sendMessage("Перевезення перервано зміною світу. Сільський вантаж доступний на старті, власний — на рахунку.");
         },this::logFailure);
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void hunt(EntityDeathEvent e){
@@ -607,7 +684,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void move(PlayerMoveEvent e){
         if(e.hasChangedBlock() && tracking.containsKey(e.getPlayer().getUniqueId())) {
             if(tracking.get(e.getPlayer().getUniqueId()).spec().kind()==Spec.Kind.EXPLORE) {
-                walkedFarEnough(e.getPlayer().getUniqueId(),e.getTo());
+                walkedFarEnough(e.getPlayer(),e.getPlayer().getUniqueId(),e.getTo());
                 surveyAtDestination(e);
             }
         }
