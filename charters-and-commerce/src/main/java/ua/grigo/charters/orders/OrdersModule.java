@@ -41,6 +41,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private final Set<UUID> failedSaves=new HashSet<>();
     private final Set<UUID> surveying=new HashSet<>();
     private final Map<UUID,Location> surveyStart=new HashMap<>();
+    private final Set<UUID> walked=new HashSet<>();
     private final Map<Location,String> bellPools=new HashMap<>();
     private NamespacedKey receipt, selected, boardKey, boardPoolKey;
 
@@ -276,6 +277,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
         var before=tracking.put(p.getUniqueId(),order);
         if (before==null || before.id()!=order.id()) {
             surveyStart.put(p.getUniqueId(),p.getLocation());
+            walked.remove(p.getUniqueId());
             if (order.spec().kind()==Spec.Kind.EXPLORE)
                 p.sendMessage("Дослідження зарахується щонайменше за "+plugin.getConfig().getInt("orders.explore.min-distance")+" блоків звідси.");
             String instead=before!=null && open(before) ? " замість #"+before.id() : "";
@@ -308,9 +310,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
         if(o==null || !open(o) || o.spec().kind()!=Spec.Kind.EXPLORE || surveying.contains(uuid))return;
         var s=o.spec();var loc=p.getLocation();
         // A visit counts only after a walk from where the order was taken.
-        var from=surveyStart.computeIfAbsent(uuid,key->loc);
-        int walk=plugin.getConfig().getInt("orders.explore.min-distance");
-        if(from.getWorld().equals(loc.getWorld()) && from.distanceSquared(loc)<(double)walk*walk)return;
+        if(!walkedFarEnough(uuid,loc))return;
         boolean matches=s.destination().isEmpty()?loc.getBlock().getBiome().getKey().toString().equals(s.target()):
             Templates.Point.read(s.destination()).contains(loc);
         if(!matches)return;
@@ -319,6 +319,15 @@ public final class OrdersModule implements Listener, CommandExecutor {
             surveying.remove(uuid);tracking.remove(uuid,o);
             if(p.isOnline() && given.amount()>0)announce(p,given);
         },e->{surveying.remove(uuid);if(e instanceof IllegalArgumentException)tracking.remove(uuid,o);else report(p,e);});
+    }
+    /** Once true it stays true, so a target near the starting point still counts on the way back. */
+    private boolean walkedFarEnough(UUID uuid,Location here) {
+        if (walked.contains(uuid)) return true;
+        var from=surveyStart.computeIfAbsent(uuid,key->here);
+        int walk=plugin.getConfig().getInt("orders.explore.min-distance");
+        if (from.getWorld().equals(here.getWorld()) && from.distanceSquared(here)<(double)walk*walk) return false;
+        walked.add(uuid);
+        return true;
     }
     /** Cargo is at risk on the road: dying spills it where the carrier fell. */
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void death(PlayerDeathEvent e){
@@ -354,7 +363,10 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void move(PlayerMoveEvent e){
         if(e.hasChangedBlock() && tracking.containsKey(e.getPlayer().getUniqueId())) {
-            if(tracking.get(e.getPlayer().getUniqueId()).spec().kind()==Spec.Kind.EXPLORE) surveyAtDestination(e);
+            if(tracking.get(e.getPlayer().getUniqueId()).spec().kind()==Spec.Kind.EXPLORE) {
+                walkedFarEnough(e.getPlayer().getUniqueId(),e.getTo());
+                surveyAtDestination(e);
+            }
         }
     }
     private void surveyAtDestination(PlayerMoveEvent e) {
@@ -368,7 +380,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
     @EventHandler public void join(PlayerJoinEvent e){restore(e.getPlayer());}
     @EventHandler public void quit(PlayerQuitEvent e){
-        var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);
+        var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);walked.remove(id);
     }
 
     private List<Component> describe(OrderStore.Order o) {
@@ -580,15 +592,20 @@ public final class OrdersModule implements Listener, CommandExecutor {
         var item=Templates.material(order.spec().itemKey());
         String actor=actor(p);
         // Ask first: items that would earn nothing must not leave the hand.
-        run(p,()->new int[]{store.minimum(store.order(order.id()),actor),store.allowance(order.pool(),actor)},limits->{
+        run(p,()->{
+            var current=store.order(order.id());
+            return new int[]{store.minimum(current,actor),store.allowance(current.pool(),actor),
+                open(current)?current.spec().goal()-current.done():0};
+        },limits->{
             if (!p.isOnline()) return;
-            int least=limits[0], allowed=limits[1];
+            int least=limits[0], allowed=limits[1], remaining=limits[2];
+            if (remaining<1) {p.sendMessage("Це замовлення вже закрите. Предмети залишилися в тебе.");return;}
             if (allowed<1) {p.sendMessage("Сьогодні це поселення більше від тебе не прийме. Повернися пізніше.");return;}
             var hand=p.getInventory().getItemInMainHand();
             if (!hand.isSimilar(new ItemStack(item))) {
                 p.sendMessage(Component.text("Візьми в головну руку: ").append(Component.translatable(item.translationKey())));return;
             }
-            int wanted=Math.min(allowed,Math.min(hand.getAmount(),order.spec().goal()-order.done()));
+            int wanted=Math.min(allowed,Math.min(hand.getAmount(),remaining));
             if (wanted<1) return;
             if (wanted<least) {p.sendMessage(allowed<least ? "Сьогодні тут можна здати ще "+allowed+", а для нагороди треба "+least+"." : "Замало для нагороди: потрібно щонайменше "+least+".");return;}
             try {
@@ -795,6 +812,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
                     else {
                         var starter=plugin.getConfig().getBoolean("orders.village-starter-stock",true)
                             ? VillageFunds.starterStock(bell.getWorld(),village) : Map.<String,Integer>of();
+                        // Queued ahead of the board's own work on the same database thread.
+                        run(p,()->{store.adoptPool(village.legacyPool(),village.pool());return null;},unused->{});
                         useBoard(p,e.getClickedBlock(),village.pool(),starter);
                     }
                 }

@@ -384,4 +384,18 @@ class OrderStoreTest {
         db.transaction(()->{rotation.offerPersonal(db,"village","A",personal);return null;});
         assertEquals(1,db.personal("village","A").size(),"the special one waits three days");
     }
+
+    @Test void oldChunkPoolMovesIntoTheVillagePoolOnce() throws Exception {
+        var stock=java.util.Map.of("COBBLESTONE",32);
+        db.transaction(()->{db.registerSettlement("old");db.grantVillageStock("old",stock);return null;});
+        long id=db.transaction(()->db.publish("old",new Spec("T",Spec.Kind.SUPPLY,"WOOD","","",16,"COBBLESTONE",16,1)));
+        deposit("A","WOOD",8);
+        progress(id,"A",Spec.Kind.SUPPLY,8);
+        db.transaction(()->{db.adoptPool("old","village");db.adoptPool("old","village");return null;});
+        assertEquals("village",db.order(id).pool());
+        assertEquals(8,db.reputation("village","A"));
+        assertEquals(List.of("COBBLESTONE × 16","WOOD × 8"),db.balances("fund/village"));
+        assertTrue(db.balances("fund/old").isEmpty());
+        assertFalse(db.transaction(()->db.grantVillageStock("village",stock)),"no second starter stock");
+    }
 }

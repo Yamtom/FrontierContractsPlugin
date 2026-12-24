@@ -227,6 +227,21 @@ final class OrderStore implements AutoCloseable {
     void registerSettlement(String pool) throws SQLException {
         update("INSERT OR IGNORE INTO settlement_funds VALUES(?)",pool);
     }
+    /** Moves everything recorded under an old settlement ID to its current one; does nothing the second time. */
+    void adoptPool(String old,String pool) throws SQLException {
+        if (old.equals(pool) || number("SELECT count(*) FROM settlement_funds WHERE pool=?",old)==0) return;
+        registerSettlement(pool);
+        for (var row:wallet(fund(old))) credit(fund(pool),row.item(),row.quantity());
+        update("DELETE FROM balance WHERE owner=?",fund(old));
+        update("UPDATE orders SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE ledger SET settlement_id=? WHERE settlement_id=?",pool,old);
+        update("UPDATE rotating_orders SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE personal SET pool=? WHERE pool=?",pool,old);
+        update("INSERT OR IGNORE INTO village_starter_grants SELECT ? FROM village_starter_grants WHERE pool=?",pool,old);
+        update("DELETE FROM village_starter_grants WHERE pool=?",old);
+        update("DELETE FROM village_income WHERE pool=?",old);
+        update("DELETE FROM settlement_funds WHERE pool=?",old);
+    }
     boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
         if (starter.isEmpty() || update("INSERT OR IGNORE INTO village_starter_grants VALUES(?)",pool)==0) return false;
         for (var entry:starter.entrySet()) seed(pool,entry.getKey(),entry.getValue());

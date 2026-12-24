@@ -16,7 +16,8 @@ final class VillageFunds {
 
     private VillageFunds() {}
 
-    record Village(String pool, Structure type, int x, int z) {}
+    /** legacyPool is the chunk-based ID that earlier builds gave this bell. */
+    record Village(String pool, String legacyPool, Structure type, int x, int z) {}
 
     static Village find(Block bell) {
         var world = bell.getWorld();
@@ -37,7 +38,10 @@ final class VillageFunds {
                             centerX=bell.getX();
                             centerZ=bell.getZ();
                         }
-                        return new Village(id(world.getUID(),x,z),structure.getStructure(),centerX,centerZ);
+                        // The structure's own corner is the same for every bell in it, wherever the bell stands.
+                        var whole = structure.getBoundingBox();
+                        String pool = id(world.getUID(),(int)Math.floor(whole.getMinX())>>4,(int)Math.floor(whole.getMinZ())>>4);
+                        return new Village(pool,id(world.getUID(),x,z),structure.getStructure(),centerX,centerZ);
                     }
                 }
             }
