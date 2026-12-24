@@ -36,7 +36,7 @@ orders:
     # Картку без жодного внеску через стільки годин замінює інша, якщо фонд може її оплатити. 0 вимикає.
     stale-hours: 6
     # Цільові запаси впливають на пріоритет. Що менша частка заповнення, то вищий пріоритет.
-    # Курси: колода = 3, пшениця = 2, бруківка = 1; нагорода на чверть дорожча за здане.
+    # Курси: колода = 3, пшениця = 2, бруківка = 1.
     # Щоб фонд через це не спорожнів, кожне відоме село й спільний фонд мають добовий дохід.
     income:
       period-hours: 24
@@ -55,7 +55,7 @@ orders:
         target: OAK_LOG
         goal: 16
         reward: COBBLESTONE
-        amount: 60
+        amount: 48
         hours: 48
       wheat-for-logs:
         title: Пшениця для громади
@@ -63,7 +63,7 @@ orders:
         target: WHEAT
         goal: 24
         reward: OAK_LOG
-        amount: 20
+        amount: 16
         hours: 48
       stone-for-wheat:
         title: Бруківка для громади
@@ -71,7 +71,7 @@ orders:
         target: COBBLESTONE
         goal: 32
         reward: WHEAT
-        amount: 20
+        amount: 16
         hours: 48
 
 # Координати прикладні. Змініть їх перед публікацією маршрутів.
@@ -85,7 +85,7 @@ templates:
     amount: 16
     hours: 168
   tools:
-    title: Виготовити кам’яні кирки
+    title: Постачання кам’яних кирок
     kind: CRAFT
     target: STONE_PICKAXE
     goal: 8

@@ -108,6 +108,14 @@ final class Templates {
             if (base != null) catalog.putAll(load(base));
         }
         if (rotation != null && rotation.isSet("templates")) catalog.putAll(load(rotation));
+        // Update only the exact stock rates from the previous bundled config.
+        if (atRate(catalog.get("logs-for-stone"),"OAK_LOG",16,"COBBLESTONE",60)
+                && atRate(catalog.get("wheat-for-logs"),"WHEAT",24,"OAK_LOG",20)
+                && atRate(catalog.get("stone-for-wheat"),"COBBLESTONE",32,"WHEAT",20)) {
+            catalog.compute("logs-for-stone",(id,s)->withReward(s,48));
+            catalog.compute("wheat-for-logs",(id,s)->withReward(s,16));
+            catalog.compute("stone-for-wheat",(id,s)->withReward(s,16));
+        }
         if (stock != null) for (String id : stock.getKeys(false)) {
             var spec = catalog.get(id);
             int target = stock.getInt(id);
@@ -119,6 +127,15 @@ final class Templates {
         return new OrderRotation(pool, slots, List.copyOf(candidates),
             income(configuredSection(config,defaults,path+"income")),
             Math.max(0,config.getInt(path+"stale-hours",6))*3600L);
+    }
+
+    private static boolean atRate(Spec spec,String item,int goal,String reward,int amount) {
+        return spec!=null && spec.kind()==Spec.Kind.SUPPLY && spec.target().equals(item)
+            && spec.goal()==goal && spec.reward().equals(reward) && spec.amount()==amount;
+    }
+
+    private static Spec withReward(Spec s,int amount) {
+        return new Spec(s.title(),s.kind(),s.target(),s.origin(),s.destination(),s.goal(),s.reward(),amount,s.hours());
     }
 
     static OrderStore.Rules reputation(ConfigurationSection config) {
