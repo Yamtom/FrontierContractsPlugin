@@ -1,3 +1,43 @@
+orders:
+  # Присідання + взаємодія з дзвоном відкриває дошку.
+  village-bells: true
+  # Одноразовий запас розпізнаного села під час першого відкриття дошки.
+  village-starter-stock: true
+  rotation:
+    enabled: true
+    pool: system
+    slots: 2
+    # Цільові запаси впливають на пріоритет. Що менша частка заповнення, то вищий пріоритет.
+    stock-goals:
+      logs-for-stone: 128
+      wheat-for-logs: 64
+      stone-for-wheat: 128
+    templates:
+      logs-for-stone:
+        title: Дубові колоди для громади
+        kind: SUPPLY
+        target: OAK_LOG
+        goal: 32
+        reward: COBBLESTONE
+        amount: 32
+        hours: 48
+      wheat-for-logs:
+        title: Пшениця для громади
+        kind: SUPPLY
+        target: WHEAT
+        goal: 16
+        reward: OAK_LOG
+        amount: 32
+        hours: 48
+      stone-for-wheat:
+        title: Бруківка для громади
+        kind: SUPPLY
+        target: COBBLESTONE
+        goal: 32
+        reward: WHEAT
+        amount: 16
+        hours: 48
+
 # Координати прикладні. Змініть їх перед публікацією маршрутів.
 templates:
   wood:

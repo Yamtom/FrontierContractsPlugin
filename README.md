@@ -1,6 +1,6 @@
 # Charters & Commerce
 
-**Charters Orders v0.1** реалізує шість типів замовлень як окремий плагін Paper. Збірка з кореня: `gradlew.bat -p charters-and-commerce clean build`. [Встановлення, фонди та команди](charters-and-commerce/README.md).
+**Charters & Commerce v0.1** — один плагін Paper. Його перший модуль **Orders** реалізує шість типів замовлень. Для збірки виконайте `gradlew.bat -p charters-and-commerce clean build`. [Встановлення, фонди та команди](charters-and-commerce/README.md).
 
 1. [Майстер-план самостійного плагіна](docs/PLUGIN-DEVELOPMENT-MASTER-PLAN.md)
 2. [План переходу з FrontierContracts](docs/preproduction/plan.uk.md)

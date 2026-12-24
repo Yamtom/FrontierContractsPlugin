@@ -31,6 +31,10 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE INDEX IF NOT EXISTS contributions ON ledger(order_id,actor)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo(order_id INTEGER REFERENCES orders,actor TEXT,n INTEGER CHECK(n>0),PRIMARY KEY(order_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS transfers(actor TEXT PRIMARY KEY,token TEXT UNIQUE,item TEXT,delta INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS rotating_orders(order_id INTEGER PRIMARY KEY REFERENCES orders, pool TEXT NOT NULL, template TEXT NOT NULL)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS rotation_history ON rotating_orders(pool,template,order_id)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS settlement_funds(pool TEXT PRIMARY KEY)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_starter_grants(pool TEXT PRIMARY KEY REFERENCES settlement_funds)");
             s.execute("PRAGMA user_version=1");
         }
     }
@@ -78,12 +82,63 @@ final class OrderStore implements AutoCloseable {
         positive(n);
         require(update("UPDATE balance SET n=n-? WHERE owner=? AND item=? AND n>=?",n,owner,item,n)==1,"На рахунку бракує предметів.");
     }
+    record Balance(String item, long quantity) {}
+    List<Balance> wallet(String owner) throws SQLException {
+        return query("SELECT item,n FROM balance WHERE owner=? AND n>0 ORDER BY item",
+            r -> new Balance(r.getString(1), r.getLong(2)), owner);
+    }
     List<String> balances(String owner) throws SQLException {
-        return query("SELECT item,n FROM balance WHERE owner=? AND n>0 ORDER BY item",r -> r.getString(1)+" × "+r.getLong(2),owner);
+        return wallet(owner).stream().map(b -> b.item()+" × "+b.quantity()).toList();
+    }
+    long quantity(String owner, String item) throws SQLException {
+        return number("SELECT coalesce(sum(n),0) FROM balance WHERE owner=? AND item=?", owner,item);
+    }
+    long activeRotationCount(String pool) throws SQLException {
+        return number("""
+            SELECT count(*) FROM rotating_orders r JOIN orders o ON r.order_id=o.id
+            WHERE r.pool=? AND o.state='OPEN'
+            """,pool);
+    }
+    long lastRotationOrder(String pool,String template) throws SQLException {
+        return number("SELECT coalesce(max(order_id),0) FROM rotating_orders WHERE pool=? AND template=?",pool,template);
+    }
+    void publishRotating(String pool,String template,Spec spec) throws SQLException {
+        long id=publish(pool,spec);
+        update("INSERT INTO rotating_orders VALUES(?,?,?)",id,pool,template);
+    }
+    int available(Order o, String actor, boolean pickup) throws SQLException {
+        long remaining = o.spec.goal() - o.done;
+        if (pickup) {
+            remaining -= number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",o.id);
+        } else if (o.spec.kind() == Spec.Kind.DELIVER) {
+            return (int)Math.min(remaining, number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",o.id,actor));
+        }
+        long owned = number("SELECT coalesce(sum(n),0) FROM balance WHERE owner=? AND item=?",actor,o.spec.itemKey());
+        return (int)Math.min(remaining, owned);
     }
     static String fund(String pool) { return "fund/"+pool; }
+    void registerSettlement(String pool) throws SQLException {
+        update("INSERT OR IGNORE INTO settlement_funds VALUES(?)",pool);
+    }
+    boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
+        if (starter.isEmpty() || update("INSERT OR IGNORE INTO village_starter_grants VALUES(?)",pool)==0) return false;
+        for (var entry:starter.entrySet()) seed(pool,entry.getKey(),entry.getValue());
+        return true;
+    }
+    List<String> fundedSettlements() throws SQLException {
+        return query("""
+            SELECT pool FROM settlement_funds s
+            WHERE EXISTS (SELECT 1 FROM balance b WHERE b.owner='fund/'||s.pool AND b.n>0)
+            ORDER BY pool
+            """,r -> r.getString(1));
+    }
     void fund(String actor,String pool,String item,int n) throws SQLException {
         debit(actor,item,n);
+        credit(fund(pool),item,n);
+    }
+    void seed(String pool,String item,int n) throws SQLException {
+        require(pool.matches("[a-z0-9_-]{1,48}"),"Некоректний ID фонду.");
+        positive(n);
         credit(fund(pool),item,n);
     }
     Transfer pending(String actor) throws SQLException {
@@ -115,6 +170,10 @@ final class OrderStore implements AutoCloseable {
     }
     List<Order> board(int page) throws SQLException {
         return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),27L*page);
+    }
+    List<Order> board(int page, String pool) throws SQLException {
+        if (pool == null || pool.isEmpty()) return board(page);
+        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),pool,27L*page);
     }
     Order order(long id) throws SQLException {
         var list=query("SELECT * FROM orders WHERE id=?",this::row,id);

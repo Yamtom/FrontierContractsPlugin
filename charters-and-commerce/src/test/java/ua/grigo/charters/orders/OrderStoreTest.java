@@ -117,4 +117,138 @@ class OrderStoreTest {
         db.transaction(()->{db.resolve(withdrawn,true);db.resolve(withdrawn,true);return null;});
         assertEquals(List.of("IRON × 2"),db.balances("A"));
     }
+
+    @Test void rotationReusesPlayerSuppliesAfterRestartAndPartialExpiry() throws Exception {
+        var logs = new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",32,"COBBLESTONE",32,1);
+        var wheat = new Spec("Wheat",Spec.Kind.SUPPLY,"WHEAT","","",16,"OAK_LOG",32,1);
+        var stone = new Spec("Stone",Spec.Kind.SUPPLY,"COBBLESTONE","","",32,"WHEAT",16,1);
+        var rotation = new OrderRotation("system",2,List.of(
+            new OrderRotation.Candidate("logs",logs,128),
+            new OrderRotation.Candidate("wheat",wheat,64),
+            new OrderRotation.Candidate("stone",stone,128)));
+
+        db.transaction(()->{rotation.refill(db);return null;});
+        assertTrue(db.board(0).isEmpty());
+        deposit("admin","COBBLESTONE",32);
+        db.transaction(()->{db.fund("admin","system","COBBLESTONE",32);rotation.refill(db);return null;});
+        var order = db.board(0).getFirst();
+        assertEquals(logs, order.spec());
+        reopen(start);
+        db.transaction(()->{rotation.refill(db);return null;});
+        assertEquals(List.of(order),db.board(0));
+
+        deposit("lumberjack","OAK_LOG",16);
+        progress(order.id(),"lumberjack",Spec.Kind.SUPPLY,16);
+        reopen(start.plusSeconds(3600));
+        db.transaction(()->{db.expire();rotation.refill(db);return null;});
+        assertEquals(List.of("COBBLESTONE × 16"),db.balances("lumberjack"));
+        var refreshed = db.board(0);
+        assertEquals(2,refreshed.size());
+        var wheatOrder = refreshed.stream().filter(o->o.spec().itemKey().equals("WHEAT")).findFirst().orElseThrow();
+        assertEquals(8,wheatOrder.spec().goal());
+        assertEquals(16,wheatOrder.spec().amount());
+        deposit("farmer","WHEAT",8);
+        progress(wheatOrder.id(),"farmer",Spec.Kind.SUPPLY,8);
+        db.transaction(()->{rotation.refill(db);return null;});
+        var stoneOrder = db.board(0).stream().filter(o->o.spec().itemKey().equals("COBBLESTONE")).findFirst().orElseThrow();
+        assertEquals(16,stoneOrder.spec().goal());
+        deposit("miner","COBBLESTONE",16);
+        progress(stoneOrder.id(),"miner",Spec.Kind.SUPPLY,16);
+        assertEquals(List.of("WHEAT × 8"),db.balances("miner"));
+        assertEquals(List.of("COBBLESTONE × 16"),db.balances("fund/system"));
+    }
+
+    @Test void boardFiltersByPoolWhenSpecified() throws Exception {
+        deposit("admin","IRON",32);
+        db.transaction(()->{
+            db.fund("admin","village","IRON",16);
+            db.fund("admin","system","IRON",16);
+            db.publish("village",new Spec("Village",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"IRON",16,1));
+            db.publish("system",new Spec("System",Spec.Kind.SUPPLY,"COBBLESTONE","","",16,"IRON",16,1));
+            return null;
+        });
+        assertEquals(2,db.board(0,null).size());
+        assertEquals(2,db.board(0,"").size());
+        var village=db.board(0,"village");
+        assertEquals(1,village.size());
+        assertEquals("village",village.getFirst().pool());
+        var system=db.board(0,"system");
+        assertEquals(1,system.size());
+        assertEquals("system",system.getFirst().pool());
+        assertTrue(db.board(0,"other").isEmpty());
+    }
+
+    @Test void seedCreditsPoolAndFeedsRotation() throws Exception {
+        var logs = new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",32,"COBBLESTONE",32,1);
+        var rotation = new OrderRotation("system",1,List.of(new OrderRotation.Candidate("logs",logs,128)));
+        assertThrows(IllegalArgumentException.class,()->db.transaction(()->{db.seed("Bad Pool","COBBLESTONE",1);return null;}));
+        assertThrows(IllegalArgumentException.class,()->db.transaction(()->{db.seed("system","COBBLESTONE",0);return null;}));
+        db.transaction(()->{
+            db.seed("system","COBBLESTONE",32);
+            rotation.refill(db);
+            return null;
+        });
+        assertEquals(1,db.board(0,"system").size());
+        assertEquals("system",db.board(0,"system").getFirst().pool());
+        assertTrue(db.balances("fund/system").isEmpty());
+    }
+
+    @Test void settlementRotationUsesLocalStockAndKeepsBoardsSeparate() throws Exception {
+        var logs = new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",32,"COBBLESTONE",32,1);
+        var stone = new Spec("Stone",Spec.Kind.SUPPLY,"COBBLESTONE","","",32,"OAK_LOG",32,1);
+        var rotation = new OrderRotation("system",1,List.of(
+            new OrderRotation.Candidate("logs",logs,64),new OrderRotation.Candidate("stone",stone,64)));
+        deposit("A","COBBLESTONE",64);
+        deposit("B","OAK_LOG",64);
+        db.transaction(()->{
+            db.registerSettlement("plains");
+            db.registerSettlement("taiga");
+            db.registerSettlement("empty");
+            db.fund("A","plains","COBBLESTONE",64);
+            db.fund("B","taiga","OAK_LOG",64);
+            rotation.refillSettlements(db);
+            return null;
+        });
+        var plains=db.board(0,"plains").getFirst();
+        var taiga=db.board(0,"taiga").getFirst();
+        assertEquals(logs,plains.spec());
+        assertEquals(stone,taiga.spec());
+        assertTrue(db.board(0,"empty").isEmpty());
+        assertTrue(db.board(0,"system").isEmpty());
+        deposit("B","OAK_LOG",32);
+        progress(plains.id(),"B",Spec.Kind.SUPPLY,32);
+        reopen(start);
+        db.transaction(()->{rotation.refillSettlements(db);return null;});
+        assertEquals(List.of(taiga),db.board(0,"taiga"));
+        assertEquals(stone,db.board(0,"plains").getFirst().spec());
+        assertEquals(List.of("COBBLESTONE × 32"),db.balances("fund/plains"));
+    }
+
+    @Test void starterGrantIsAtomicAndSurvivesRepeatedVisitsAndRestart() throws Exception {
+        var stock=java.util.Map.of("WHEAT",16,"OAK_LOG",4);
+        var template=new Spec("Stone",Spec.Kind.SUPPLY,"COBBLESTONE","","",32,"WHEAT",16,1);
+        var rotation=new OrderRotation("system",2,List.of(new OrderRotation.Candidate("stone",template,128)));
+        db.transaction(()->{db.registerSettlement("plains");return null;});
+        assertThrows(IllegalStateException.class,()->db.transaction(()->{
+            assertTrue(db.grantVillageStock("plains",stock));
+            rotation.refillPool(db,"plains");
+            throw new IllegalStateException("rollback");
+        }));
+        assertTrue(db.balances("fund/plains").isEmpty());
+        db.transaction(()->{
+            assertTrue(db.grantVillageStock("plains",stock));
+            rotation.refillPool(db,"plains");
+            assertFalse(db.grantVillageStock("plains",stock));
+            return null;
+        });
+        var order=db.board(0,"plains").getFirst();
+        reopen(start);
+        db.transaction(()->{
+            assertFalse(db.grantVillageStock("plains",java.util.Map.of("COBBLESTONE",32)));
+            return null;
+        });
+        assertEquals(List.of(order),db.board(0,"plains"));
+        assertEquals(List.of("OAK_LOG × 4"),db.balances("fund/plains"));
+    }
+
 }

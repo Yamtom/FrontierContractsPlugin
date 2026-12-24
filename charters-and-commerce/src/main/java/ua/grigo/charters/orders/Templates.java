@@ -79,4 +79,38 @@ final class Templates {
         }
         return result;
     }
+    static OrderRotation rotation(ConfigurationSection config, Map<String, Spec> templates) {
+        if (!config.getBoolean("orders.rotation.enabled", true)) return new OrderRotation("", 0, List.of());
+        String path = "orders.rotation.";
+        String pool = config.getString(path+"pool", "system");
+        int slots = config.getInt(path+"slots", 2);
+        if (!pool.matches("[a-z0-9_-]{1,48}") || slots < 1 || slots > 27) {
+            throw new IllegalArgumentException("Перевірте фонд і кількість місць orders.rotation (1–27).");
+        }
+        List<OrderRotation.Candidate> candidates = new ArrayList<>();
+        var defaults = config.getRoot().getDefaults();
+        var stock = configuredSection(config,defaults,path+"stock-goals");
+        var catalog = new HashMap<>(templates);
+        var rotation = configuredSection(config,defaults,"orders.rotation");
+        if (defaults != null) {
+            var base = defaults.getConfigurationSection("orders.rotation");
+            if (base != null) catalog.putAll(load(base));
+        }
+        if (rotation != null && rotation.isSet("templates")) catalog.putAll(load(rotation));
+        if (stock != null) for (String id : stock.getKeys(false)) {
+            var spec = catalog.get(id);
+            int target = stock.getInt(id);
+            if (spec == null || !spec.itemSubmission() || target < 1 || spec.reward().equals(spec.itemKey())) {
+                throw new IllegalArgumentException("Некоректний шаблон у ротації Orders: "+id);
+            }
+            candidates.add(new OrderRotation.Candidate(id, spec, target));
+        }
+        return new OrderRotation(pool, slots, List.copyOf(candidates));
+    }
+
+    private static ConfigurationSection configuredSection(ConfigurationSection config, ConfigurationSection defaults, String path) {
+        if (config.isSet(path)) return config.getConfigurationSection(path);
+        return defaults == null ? null : defaults.getConfigurationSection(path);
+    }
+
 }

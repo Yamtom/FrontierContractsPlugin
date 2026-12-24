@@ -17,7 +17,7 @@ dependencies {
 }
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 jar {
-    archiveBaseName = 'ChartersOrders'
+    archiveBaseName = 'ChartersAndCommerce'
     from { configurations.embedded.collect { zipTree(it) } }
     exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class', 'META-INF/versions/**/module-info.class'
 }
