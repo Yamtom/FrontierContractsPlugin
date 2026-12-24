@@ -10,12 +10,12 @@ import org.bukkit.entity.*;
 import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
 import org.bukkit.inventory.*;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
-import io.papermc.paper.event.inventory.ItemCraftedEvent;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
@@ -39,6 +39,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private final Set<UUID> transfers=new HashSet<>();
     private final Set<UUID> failedSaves=new HashSet<>();
     private final Set<UUID> surveying=new HashSet<>();
+    private final Map<UUID,Location> surveyStart=new HashMap<>();
     private final Map<Location,String> bellPools=new HashMap<>();
     private NamespacedKey receipt, selected, boardKey, boardPoolKey;
 
@@ -48,6 +49,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
         Class.forName("org.sqlite.JDBC");
         store=new OrderStore(plugin.getDataFolder().toPath().resolve("orders.db"),Clock.systemUTC());
         store.rules(Templates.reputation(plugin.getConfig()));
+        store.delivery(plugin.getConfig().getInt("orders.delivery.minutes"),
+            Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
         store.transaction(this::refreshOrders);
         // These keys also occur in playerdata and signs created by the first preview.
         receipt=NamespacedKey.fromString("chartersorders:inventory_receipt");
@@ -59,6 +62,11 @@ public final class OrdersModule implements Listener, CommandExecutor {
         for(Player p:Bukkit.getOnlinePlayers()) restore(p);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             submit(this::refreshOrders,unused->{},this::logFailure);
+            submit(store::expireCargo,loads->loads.forEach(load->{
+                var owner=Bukkit.getPlayer(UUID.fromString(load.actor()));
+                if (owner!=null) owner.sendMessage(Component.text("Строк перевезення минув. Вантаж повернуто на «Мій рахунок»: ")
+                    .append(itemCount(Templates.material(load.item()),load.n())));
+            }),this::logFailure);
             for(var p:Bukkit.getOnlinePlayers()) {survey(p);deliverNotices(p);}
         },20,20*5);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
@@ -265,6 +273,9 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private void select(Player p, OrderStore.Order order) {
         var before=tracking.put(p.getUniqueId(),order);
         if (before==null || before.id()!=order.id()) {
+            surveyStart.put(p.getUniqueId(),p.getLocation());
+            if (order.spec().kind()==Spec.Kind.EXPLORE)
+                p.sendMessage("Дослідження зарахується щонайменше за "+plugin.getConfig().getInt("orders.explore.min-distance")+" блоків звідси.");
             String instead=before!=null && open(before) ? " замість #"+before.id() : "";
             p.sendMessage("Тепер зараховується #"+order.id()+" "+order.spec().title()+instead+".");
         }
@@ -294,6 +305,10 @@ public final class OrdersModule implements Listener, CommandExecutor {
         var uuid=p.getUniqueId();var o=tracking.get(uuid);
         if(o==null || !open(o) || o.spec().kind()!=Spec.Kind.EXPLORE || surveying.contains(uuid))return;
         var s=o.spec();var loc=p.getLocation();
+        // A visit counts only after a walk from where the order was taken.
+        var from=surveyStart.computeIfAbsent(uuid,key->loc);
+        int walk=plugin.getConfig().getInt("orders.explore.min-distance");
+        if(from.getWorld().equals(loc.getWorld()) && from.distanceSquared(loc)<(double)walk*walk)return;
         boolean matches=s.destination().isEmpty()?loc.getBlock().getBiome().getKey().toString().equals(s.target()):
             Templates.Point.read(s.destination()).contains(loc);
         if(!matches)return;
@@ -303,7 +318,31 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if(p.isOnline() && given.amount()>0)announce(p,given);
         },e->{surveying.remove(uuid);if(e instanceof IllegalArgumentException)tracking.remove(uuid,o);else report(p,e);});
     }
-    @EventHandler public void craft(ItemCraftedEvent e){activity(e.getPlayer(),Spec.Kind.CRAFT,e.getCraftedItem().getType().name(),e.getCraftedItem().getAmount());}
+    /** Cargo is at risk on the road: dying spills it where the carrier fell. */
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void death(PlayerDeathEvent e){
+        var p=e.getEntity();var where=p.getLocation();String actor=actor(p);
+        submit(()->store.takeCargo(actor,false),loads->{
+            if (loads.isEmpty()) return;
+            for (var load:loads) {
+                var item=Templates.material(load.item());
+                for (int left=load.n();left>0;left-=item.getMaxStackSize())
+                    where.getWorld().dropItemNaturally(where,new ItemStack(item,Math.min(left,item.getMaxStackSize())));
+            }
+            p.sendMessage("Вантаж розсипався там, де ти загинув.");
+        },this::logFailure);
+    }
+    /** A shortcut ends the haul; the goods go back to the account. */
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void teleport(PlayerTeleportEvent e){
+        var cause=e.getCause();
+        if (cause!=PlayerTeleportEvent.TeleportCause.COMMAND && cause!=PlayerTeleportEvent.TeleportCause.PLUGIN
+                && cause!=PlayerTeleportEvent.TeleportCause.ENDER_PEARL) return;
+        // Sitting and similar plugins teleport a few blocks.
+        if (e.getFrom().getWorld().equals(e.getTo().getWorld()) && e.getFrom().distanceSquared(e.getTo())<32*32) return;
+        var p=e.getPlayer();String actor=actor(p);
+        submit(()->store.takeCargo(actor,true),loads->{
+            if (!loads.isEmpty()) p.sendMessage("Перевезення перервано телепортацією. Вантаж повернуто на «Мій рахунок».");
+        },this::logFailure);
+    }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void hunt(EntityDeathEvent e){
         var p=e.getEntity().getKiller();if(p!=null)activity(p,Spec.Kind.HUNT,e.getEntityType().name(),1);
     }
@@ -327,7 +366,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     }
     @EventHandler public void join(PlayerJoinEvent e){restore(e.getPlayer());}
     @EventHandler public void quit(PlayerQuitEvent e){
-        var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);
+        var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);
     }
 
     private List<Component> describe(OrderStore.Order o) {
@@ -374,7 +413,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private static void guide(CommandSender player) {
         player.sendMessage("1. Натисни табличку дошки або, якщо ввімкнено доступ через дзвони, присядь і натисни сільський дзвін. Обери картку замовлення.");
         player.sendMessage("2. Для постачання візьми ресурс у головну руку, присядь і двічі натисни на дошку або дзвін: увесь стак (не більше залишку) зарахується.");
-        player.sendMessage("3. Нагорода за вашу частку одразу потрапляє на «Мій рахунок». Крафт, дослідження, полювання та улов зараховуються за дію, якщо картка не просить здати предмети.");
+        player.sendMessage("3. Нагорода за вашу частку одразу потрапляє на «Мій рахунок». Виготовлене здають так само. Дослідження, полювання та улов зараховуються за дію, якщо картка не просить здати предмети.");
         player.sendMessage("4. Для доставки скористайся «Завантажити» на початку маршруту й «Здати» в кінці. На точці меню відкривається також присіданням і натисканням на блок порожньою рукою.");
         player.sendMessage("5. Щоб забрати зароблене, відкрий на дошці «Мій рахунок», обери предмет і підтвердь кількість.");
     }

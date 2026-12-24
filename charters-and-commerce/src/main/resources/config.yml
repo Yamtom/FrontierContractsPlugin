@@ -12,6 +12,11 @@ orders:
       - {name: Знайомий, items: 64, gift: 2}
       - {name: Друг, items: 256, gift: 5}
       - {name: Шанований, items: 640, gift: 12}
+  delivery:
+    minutes: 30            # після цього вантаж повертається на рахунок; 0 вимикає строк
+    max-load-percent: 50   # скільки від замовлення може везти один гравець
+  explore:
+    min-distance: 128      # скільки блоків треба пройти від місця вибору картки
   rotation:
     enabled: true
     pool: system
@@ -90,9 +95,9 @@ templates:
     kind: EXPLORE
     biome: minecraft:plains
     # Для цілі за координатами замініть biome на to (як у haul).
-    goal: 1
+    goal: 3              # кожен гравець зараховується один раз
     reward: EMERALD
-    amount: 1
+    amount: 3
     hours: 24
   patrol:
     title: Полювання на зомбі

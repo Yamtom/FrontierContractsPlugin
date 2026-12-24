@@ -70,8 +70,9 @@ class OrderStoreTest {
     @Test void completedActionsCapAtGoalAndPayRoundedShares() throws Exception {
         for(var kind:List.of(Spec.Kind.CRAFT,Spec.Kind.HUNT,Spec.Kind.FISH)) {
             String target="TARGET";long id=order(kind,target,3,5);
+            if (kind==Spec.Kind.CRAFT) {deposit("A"+kind,target,1);deposit("B"+kind,target,2);}
             progress(id,"A"+kind,kind,1);
-            assertEquals(2,progress(id,"B"+kind,kind,9));
+            assertEquals(2,progress(id,"B"+kind,kind,kind==Spec.Kind.CRAFT?2:9));
             assertEquals(List.of("IRON × 2"),db.balances("A"+kind));
             assertEquals(List.of("IRON × 3"),db.balances("B"+kind));
         }
@@ -332,5 +333,21 @@ class OrderStoreTest {
         db.rules(new OrderStore.Rules(10,5,List.of(new OrderStore.Rank("Friend",8,2)),"EMERALD"));
         assertEquals(List.of("EMERALD × 2","IRON × 15","WOOD × 25"),db.balances("A"));
         assertEquals("Friend",db.standing("village","A").rank().name());
+    }
+
+    @Test void cargoIsCappedExpiresAndCanBeTakenOffTheRoad() throws Exception {
+        db.delivery(30,50);
+        long id=order(Spec.Kind.DELIVER,"STONE",64,8);
+        deposit("A","STONE",64);
+        assertThrows(IllegalArgumentException.class,()->db.transaction(()->{db.pickup(id,"A",33);return null;}));
+        db.transaction(()->{db.pickup(id,"A",32);return null;});
+        reopen(start.plusSeconds(1800));
+        db.delivery(30,50);
+        assertEquals(1,db.transaction(db::expireCargo).size());
+        assertEquals(List.of("STONE × 64"),db.balances("A"));
+        db.transaction(()->{db.pickup(id,"A",32);return null;});
+        assertEquals(32,db.transaction(()->db.takeCargo("A",false)).getFirst().n());
+        assertEquals(List.of("STONE × 32"),db.balances("A"));
+        assertTrue(db.transaction(()->db.takeCargo("A",true)).isEmpty());
     }
 }
