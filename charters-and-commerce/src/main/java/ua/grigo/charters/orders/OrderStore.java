@@ -248,6 +248,9 @@ final class OrderStore implements AutoCloseable {
     boolean isSpecial(long id) throws SQLException {
         return number("SELECT count(*) FROM personal WHERE order_id=? AND special=1",id)>0;
     }
+    long specialCount(String pool,String owner) throws SQLException {
+        return number("SELECT count(*) FROM personal WHERE pool=? AND owner=? AND special=1",pool,owner);
+    }
     /** True if a request of this kind is open or was made less than every seconds ago. */
     boolean askedRecently(String pool,String owner,boolean special,long every) throws SQLException {
         return number("""

@@ -163,10 +163,25 @@ final class Templates {
         var bonus = config.getIntegerList(path+"bonus-percent");
         if (hours < 1 || specialHours < 1 || sizes.isEmpty() || bonus.isEmpty())
             throw new IllegalArgumentException("Перевірте orders.personal: години, sizes і bonus-percent.");
+        var rawItems = config.getMapList(path + "special.items");
+        if (rawItems.isEmpty() && config.getRoot() != null && config.getRoot().getDefaults() != null) {
+            rawItems = config.getRoot().getDefaults().getMapList(path + "special.items");
+        }
+        var specialItems = new ArrayList<OrderRotation.SpecialItem>();
+        for (var entry : rawItems) {
+            String title = String.valueOf(entry.get("title")).trim();
+            String target = material(String.valueOf(entry.get("target"))).name();
+            if (!(entry.get("goal") instanceof Integer goal) || goal < 1 || title.isEmpty()) {
+                throw new IllegalArgumentException("Перевірте orders.personal.special.items: " + title);
+            }
+            specialItems.add(new OrderRotation.SpecialItem(title, target, goal));
+        }
         return new OrderRotation.Personal(hours*3600L, sizes, bonus,
             config.getInt(path+"special.min-rank"), specialHours*3600L,
             material(config.getString(path+"special.reward", "DIAMOND")).name(),
-            config.getIntegerList(path+"special.amounts"),Math.clamp(config.getInt(path+"reserve-percent",40),0,100));
+            config.getIntegerList(path+"special.amounts"),
+            Math.clamp(config.getInt(path+"reserve-percent",40),0,100),
+            List.copyOf(specialItems));
     }
 
     private static OrderRotation.Income income(ConfigurationSection section) {

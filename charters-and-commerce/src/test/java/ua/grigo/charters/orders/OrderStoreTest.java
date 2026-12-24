@@ -364,46 +364,56 @@ class OrderStoreTest {
 
     @Test void personalRequestsAreHiddenFromOthersAndSpecialOnesPayExtra() throws Exception {
         var rules=new OrderStore.Rules(0,0,List.of(new OrderStore.Rank("Known",8,0),new OrderStore.Rank("Friend",16,0)),"EMERALD");
-        var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",60,48);
+        var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",44,48);
         var rotation=new OrderRotation("system",1,List.of(new OrderRotation.Candidate("logs",logs,128)));
-        var personal=new OrderRotation.Personal(86400,List.of(8,16),List.of(10,20),2,259200,"DIAMOND",List.of(0,2),40);
+        var specialItems=List.of(new OrderRotation.SpecialItem("Залізо для майстерні","IRON_INGOT",16));
+        var personal=new OrderRotation.Personal(86400,List.of(8,16),List.of(5,10),2,604800,"DIAMOND",List.of(0,1),40,specialItems);
         db.rules(rules);
-        db.transaction(()->{db.seed("village","COBBLESTONE",200);return null;});
-        assertTrue(rotation.personalOffers(db,"village","A",personal).isEmpty());
-        assertTrue(db.personal("village","A").isEmpty(),"a stranger gets nothing");
+        db.transaction(()->{db.seed("v-village","COBBLESTONE",200);return null;});
+        assertTrue(rotation.personalOffers(db,"system","A",personal).isEmpty(),"system never offers personal quests");
+        assertTrue(rotation.personalOffers(db,"village","A",personal).isEmpty(),"non v-* pool never offers personal quests");
+        assertTrue(rotation.personalOffers(db,"v-village","A",personal).isEmpty());
+        assertTrue(db.personal("v-village","A").isEmpty(),"a stranger gets nothing");
 
-        long id=order(Spec.Kind.SUPPLY,"WOOD",16,16);
+        deposit("admin","IRON",16);
+        long id=db.transaction(()->{
+            db.fund("admin","v-village","IRON",16);
+            return db.publish("v-village",new Spec("Test",Spec.Kind.SUPPLY,"WOOD","","",16,"IRON",16,1));
+        });
         deposit("A","WOOD",16);
         progress(id,"A",Spec.Kind.SUPPLY,16);
-        var offers=rotation.personalOffers(db,"village","A",personal);
+        assertTrue(rotation.personalOffers(db,"system","A",personal).isEmpty());
+        var offers=rotation.personalOffers(db,"v-village","A",personal);
         assertEquals(2,offers.size());
-        assertTrue(db.personal("village","A").isEmpty());
-        assertEquals(200,db.quantity(OrderStore.fund("village"),"COBBLESTONE"));
+        assertEquals("IRON_INGOT",offers.get(1).spec().itemKey(),"special request must not use cobblestone");
+        assertEquals(16,offers.get(1).spec().goal());
+        assertEquals(1,offers.get(1).spec().amount());
+        assertTrue(db.personal("v-village","A").isEmpty());
+        assertEquals(200,db.quantity(OrderStore.fund("v-village"),"COBBLESTONE"));
         db.transaction(()->{
-            for(var offer:offers) assertNotNull(rotation.acceptPersonal(db,"village","A",personal,offer));
-            assertNull(rotation.acceptPersonal(db,"village","A",personal,offers.getFirst()));
-            assertEquals(8,db.personalBudget("village","COBBLESTONE",40));
+            for(var offer:offers) assertNotNull(rotation.acceptPersonal(db,"v-village","A",personal,offer));
+            assertNull(rotation.acceptPersonal(db,"v-village","A",personal,offers.getFirst()));
+            assertEquals(32,db.personalBudget("v-village","COBBLESTONE",40));
             return null;
         });
-        var own=db.personal("village","A");
+        var own=db.personal("v-village","A");
         assertEquals(2,own.size());
-        assertTrue(db.board(0,"village").isEmpty());
+        assertTrue(db.board(0,"v-village").isEmpty());
         var ordinary=own.get(0);var special=own.get(1);
         assertEquals(16,ordinary.spec().goal());
-        assertEquals(72,ordinary.spec().amount());
-        assertEquals(List.of("COBBLESTONE × 128","WOOD × 16"),db.balances("fund/village"));
-        deposit("B","OAK_LOG",16);
+        assertEquals(48,ordinary.spec().amount());
+        assertEquals(List.of("COBBLESTONE × 152","WOOD × 16"),db.balances("fund/v-village"));
+        deposit("B","IRON_INGOT",16);
         assertThrows(IllegalArgumentException.class,()->progress(special.id(),"B",Spec.Kind.SUPPLY,16));
 
-        deposit("A","OAK_LOG",8);
-        long before=db.reputation("village","A");
-        progress(special.id(),"A",Spec.Kind.SUPPLY,8);
-        assertEquals(before+16,db.reputation("village","A"));
-        db.transaction(()->{db.cancel(special.id());return null;});
+        deposit("A","IRON_INGOT",16);
+        long before=db.reputation("v-village","A");
+        progress(special.id(),"A",Spec.Kind.SUPPLY,16);
+        assertEquals(before+32,db.reputation("v-village","A"));
         assertEquals(List.of("DIAMOND × 1","IRON × 16"),db.balances("A"));
-        assertEquals(List.of("COBBLESTONE × 128","OAK_LOG × 8","WOOD × 16"),db.balances("fund/village"));
-        assertTrue(rotation.personalOffers(db,"village","A",personal).isEmpty());
-        assertEquals(1,db.personal("village","A").size(),"the special one waits three days");
+        assertEquals(List.of("COBBLESTONE × 152","IRON_INGOT × 16","WOOD × 16"),db.balances("fund/v-village"));
+        assertTrue(rotation.personalOffers(db,"v-village","A",personal).isEmpty());
+        assertEquals(List.of(ordinary),db.personal("v-village","A"));
     }
 
     @Test void quickHandInQuoteChangesWithStockAndMatchesClosingRounding() throws Exception {

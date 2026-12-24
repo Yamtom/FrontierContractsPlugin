@@ -12,18 +12,30 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
     /** What a settlement produces on its own, once per period and only up to the cap. */
     record Income(long periodSeconds, Map<String,Stock> items) {}
     record Stock(int amount, int cap) {}
+    record SpecialItem(String title, String target, int goal) {}
     /** Lists are indexed by rank, the first entry for the first rank; a short list repeats its last entry. */
     record Personal(long everySeconds, List<Integer> sizes, List<Integer> bonusPercent,
                     int specialRank, long specialEverySeconds, String specialReward, List<Integer> specialAmounts,
-                    int reservePercent) {
-        static final Personal NONE = new Personal(0,List.of(),List.of(),0,0,"",List.of(),0);
+                    int reservePercent, List<SpecialItem> specialItems) {
+        Personal(long everySeconds, List<Integer> sizes, List<Integer> bonusPercent,
+                 int specialRank, long specialEverySeconds, String specialReward, List<Integer> specialAmounts,
+                 int reservePercent) {
+            this(everySeconds, sizes, bonusPercent, specialRank, specialEverySeconds, specialReward, specialAmounts,
+                reservePercent, List.of());
+        }
+        static final Personal NONE = new Personal(0,List.of(),List.of(),0,0,"",List.of(),0,List.of());
         private static int at(List<Integer> list,int rank) { return list.get(Math.min(rank,list.size())-1); }
+    }
+
+    static boolean isVillagePool(String pool) {
+        return pool != null && pool.startsWith("v-");
     }
 
     record Offer(boolean special, Spec spec) {}
 
     /** Quotes only. Viewing a board leaves balances and cooldowns alone. */
     List<Offer> personalOffers(OrderStore store,String pool,String actor,Personal rules) throws SQLException {
+        if (!isVillagePool(pool)) return List.of();
         int rank = store.rankIndex(pool,actor);
         if (rank < 1 || rules.sizes().isEmpty() || candidates.isEmpty()) return List.of();
         var offers=new ArrayList<Offer>(2);
@@ -47,9 +59,17 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
         if (rank < rules.specialRank() || rules.specialAmounts().isEmpty()) return offers;
         int amount = Personal.at(rules.specialAmounts(),rank);
         if (amount < 1 || store.askedRecently(pool,actor,true,rules.specialEverySeconds())) return offers;
-        var spec = wanted.getFirst().spec();
-        offers.add(new Offer(true,new Spec("Прохання старости: "+spec.title(),spec.kind(),spec.target(),
-            spec.origin(),spec.destination(),size,rules.specialReward(),amount,hours)));
+        if (!rules.specialItems().isEmpty()) {
+            long count = store.specialCount(pool, actor);
+            var item = rules.specialItems().get((int) Math.floorMod(count, rules.specialItems().size()));
+            int scale = Math.max(1, rank - rules.specialRank() + 1);
+            offers.add(new Offer(true, new Spec("Прохання старости: " + item.title(), Spec.Kind.SUPPLY,
+                item.target(), "", "", item.goal() * scale, rules.specialReward(), amount, hours)));
+        } else {
+            var spec = wanted.getFirst().spec();
+            offers.add(new Offer(true,new Spec("Прохання старости: "+spec.title(),spec.kind(),spec.target(),
+                spec.origin(),spec.destination(),size,rules.specialReward(),amount,hours)));
+        }
         return offers;
     }
 

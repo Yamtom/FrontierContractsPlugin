@@ -19,11 +19,17 @@ orders:
     sizes: [32, 64, 128]
     bonus-percent: [5, 10, 15]     # лише коли запас цільового предмета становить до 25% від цілі
     reserve-percent: 40           # ліміт особистих резервів для кожного матеріалу винагороди
-    special:                       # «Прохання старости»: подвійна репутація, нагорода понад фонд
+    special:                       # «Прохання старости»: подвійна репутація, нагорода понад фонд (лише в селах v-*)
       min-rank: 2
-      every-hours: 72
+      every-hours: 168
       reward: DIAMOND
-      amounts: [0, 2, 4]
+      amounts: [0, 1, 2]
+      items:
+        - {title: Залізо для майстерні, target: IRON_INGOT, goal: 16}
+        - {title: Ліхтарі для вулиць, target: LANTERN, goal: 12}
+        - {title: Книжкові полиці для архіву, target: BOOKSHELF, goal: 8}
+        - {title: Хліб для комори, target: BREAD, goal: 48}
+        - {title: Цегла для печі, target: BRICKS, goal: 32}
   delivery:
     minutes: 30            # після цього вантаж повертається на рахунок; 0 вимикає строк
     max-load-percent: 50   # ліміт лише для доставки, відкритої попередньою версією
