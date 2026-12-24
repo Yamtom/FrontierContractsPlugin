@@ -485,7 +485,7 @@ class OrderStoreTest {
         progress(fish, "A", Spec.Kind.FISH, 10);
         progress(explore, "A", Spec.Kind.EXPLORE, 1);
         assertEquals(20, db.allowance("village", "A"), "activity orders must not spend item allowance");
-        assertEquals(21, db.reputation("village", "A"), "reputation still counts all accepted contributions");
+        assertEquals(82, db.reputation("village", "A"), "weighted reputation: 10*3 + 10*2 + 1*32 = 82");
         deposit("A", "OAK_LOG", 5);
         progress(supply, "A", Spec.Kind.SUPPLY, 5);
         assertEquals(15, db.allowance("village", "A"));
@@ -520,5 +520,40 @@ class OrderStoreTest {
         assertFalse(OrderStore.hasWalkedEnough("adventure", 0, 64, 0, "adventure_nether", 500, 64, 500, 128));
         assertFalse(OrderStore.hasWalkedEnough("adventure", 0, 64, 0, "adventure", 100, 64, 0, 128));
         assertTrue(OrderStore.hasWalkedEnough("adventure", 0, 64, 0, "adventure", 128, 64, 0, 128));
+    }
+
+    @Test void reputationWeightsRewardActivitiesAndDiscourageCobbleFarming() throws Exception {
+        long cobble = order(Spec.Kind.SUPPLY, "COBBLESTONE", 32, 8);
+        long logs = order(Spec.Kind.SUPPLY, "OAK_LOG", 16, 8);
+        long craft = order(Spec.Kind.CRAFT, "STONE_PICKAXE", 8, 8);
+        long explore = order(Spec.Kind.EXPLORE, "minecraft:plains", 2, 2);
+        long hunt = order(Spec.Kind.HUNT, "ZOMBIE", 12, 8);
+        long fish = order(Spec.Kind.FISH, "COD", 16, 8);
+        long deliver = order(Spec.Kind.DELIVER, "STONE", 10, 8);
+
+        deposit("A", "COBBLESTONE", 32);
+        progress(cobble, "A", Spec.Kind.SUPPLY, 32);
+        assertEquals(16, db.reputation("village", "A"));
+
+        deposit("A", "OAK_LOG", 16);
+        progress(logs, "A", Spec.Kind.SUPPLY, 16);
+        assertEquals(32, db.reputation("village", "A"));
+
+        deposit("A", "STONE_PICKAXE", 8);
+        progress(craft, "A", Spec.Kind.CRAFT, 8);
+        assertEquals(64, db.reputation("village", "A"));
+
+        progress(explore, "A", Spec.Kind.EXPLORE, 1);
+        assertEquals(96, db.reputation("village", "A"));
+
+        progress(hunt, "A", Spec.Kind.HUNT, 12);
+        assertEquals(132, db.reputation("village", "A"));
+
+        progress(fish, "A", Spec.Kind.FISH, 16);
+        assertEquals(164, db.reputation("village", "A"));
+
+        db.transaction(() -> { db.pickup(deliver, "A", 10); return null; });
+        progress(deliver, "A", Spec.Kind.DELIVER, 10);
+        assertEquals(184, db.reputation("village", "A"));
     }
 }

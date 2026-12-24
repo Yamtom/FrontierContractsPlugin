@@ -832,7 +832,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private static List<Component> standingLines(OrderStore.Standing s) {
         var lines=new ArrayList<Component>();
         lines.add(line("Твоя репутація тут: "+(s.rank()==null?"Чужинець":s.rank().name()),NamedTextColor.WHITE));
-        lines.add(line("Прийнято від тебе: "+s.items(),NamedTextColor.GRAY));
+        lines.add(line("Очки репутації: "+s.items(),NamedTextColor.GRAY));
         if (s.next()!=null) lines.add(line("До рангу «"+s.next().name()+"»: "+(s.next().items()-s.items()),NamedTextColor.GRAY));
         if (s.today()!=Integer.MAX_VALUE) lines.add(line("Сьогодні ще можна здати: "+s.today(),NamedTextColor.GOLD));
         return lines;

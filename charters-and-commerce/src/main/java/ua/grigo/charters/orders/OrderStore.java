@@ -22,9 +22,25 @@ final class OrderStore implements AutoCloseable {
     record Standing(long items,Rank rank,Rank next,int today) {}
     private Rules rules=Rules.NONE;
     void rules(Rules value) { rules=value; }
-    /** Everything ever accepted from this player by one settlement. */
+    /** Weighted reputation earned by this player at one settlement. */
     long reputation(String pool,String actor) throws SQLException {
-        return number("SELECT coalesce(sum(l.n*(1+coalesce(p.special,0))),0) FROM ledger l LEFT JOIN personal p ON p.order_id=l.order_id WHERE l.settlement_id=? AND l.actor=?",pool,actor);
+        return number("""
+            SELECT coalesce(sum(
+                (CASE
+                    WHEN o.kind='EXPLORE' THEN l.n * 32
+                    WHEN o.kind='CRAFT' THEN l.n * 4
+                    WHEN o.kind='HUNT' THEN l.n * 3
+                    WHEN o.kind='FISH' THEN l.n * 2
+                    WHEN o.kind='DELIVER' THEN l.n * 2
+                    WHEN o.target='COBBLESTONE' THEN max(1, l.n / 2)
+                    ELSE l.n
+                END) * (1 + coalesce(p.special, 0))
+            ), 0)
+            FROM ledger l
+            JOIN orders o ON o.id = l.order_id
+            LEFT JOIN personal p ON p.order_id = l.order_id
+            WHERE l.settlement_id=? AND l.actor=?
+            """, pool, actor);
     }
     /** Items this player may still hand in here during the rolling day. */
     int allowance(String pool,String actor) throws SQLException {
