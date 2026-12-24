@@ -74,8 +74,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             submit(this::refreshOrders,unused->{},this::logFailure);
             submit(store::expireCargo,loads->loads.forEach(load->{
-                var owner=Bukkit.getPlayer(UUID.fromString(load.actor()));
-                if (owner!=null) owner.sendMessage(Component.text("Строк перевезення минув. Вантаж повернуто на «Мій рахунок»: ")
+                var uuid=UUID.fromString(load.actor());
+                carried.remove(uuid);
+                var owner=Bukkit.getPlayer(uuid);
+                if (owner!=null) owner.sendMessage(Component.text(load.village()
+                    ? "Строк перевезення минув. Вантаж знову доступний на старті: "
+                    : "Строк перевезення минув. Вантаж повернуто на «Мій рахунок»: ")
                     .append(itemCount(Templates.material(load.item()),load.n())));
             }),this::logFailure);
             for(var p:Bukkit.getOnlinePlayers()) {survey(p);deliverNotices(p);}
@@ -458,14 +462,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String actor=actor(p);
         run(p,()->{
             var current=store.order(order.id());
-            if (!open(current)) return new int[]{0,0};
-            return new int[]{store.loadable(current,actor),store.available(current,actor,true)};
+            if (!open(current)) return new int[]{0,0,0};
+            return new int[]{store.loadable(current,actor),store.available(current,actor,true),store.deliveryMode(current.id())};
         },room->{
             if (!p.isOnline()) return;
             if (room[0]<1) {p.sendMessage("Більше вантажити нема куди.");return;}
             var hand=p.getInventory().getItemInMainHand();
             int missing=room[0]-room[1];
-            if (missing>0 && hand.isSimilar(new ItemStack(item))) {
+            if (room[2]==0 && missing>0 && hand.isSimilar(new ItemStack(item))) {
                 try {transfer(p,item,Math.min(hand.getAmount(),missing),()->pickupAll(p,order));}
                 catch (IllegalArgumentException error) {report(p,error);}
             } else pickupAll(p,order);
@@ -479,7 +483,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             return n;
         },n->{
             var item=Templates.material(order.spec().itemKey());
-            if (n<1) p.sendMessage(Component.text("Візьми в руку: ").append(itemName(item)));
+            if (n<1) p.sendMessage("Зараз немає доступного вантажу.");
             else {
                 carried.put(p.getUniqueId(),n);
                 p.sendMessage(Component.text("Завантажено: ").append(itemCount(item,n)));
@@ -572,11 +576,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         submit(()->store.takeCargo(actor,false),loads->{
             if (loads.isEmpty()) return;
             for (var load:loads) {
+                if (load.village()) continue;
                 var item=Templates.material(load.item());
                 for (int left=load.n();left>0;left-=item.getMaxStackSize())
                     where.getWorld().dropItemNaturally(where,new ItemStack(item,Math.min(left,item.getMaxStackSize())));
             }
-            p.sendMessage("Вантаж розсипався там, де ти загинув.");
+            if (loads.stream().anyMatch(OrderStore.Load::village)) p.sendMessage("Сільський вантаж знову доступний на старті.");
+            if (loads.stream().anyMatch(load->!load.village())) p.sendMessage("Власний вантаж розсипався там, де ти загинув.");
         },this::logFailure);
     }
     /** A shortcut ends the haul; the goods go back to the account. */
@@ -623,6 +629,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private List<Component> describe(OrderStore.Order o) {
         var s=o.spec();var lines=new ArrayList<Component>();
         lines.add(line(s.title(),NamedTextColor.WHITE));
+        if (s.kind()==Spec.Kind.CRAFT) lines.add(line("Постачання виробів",NamedTextColor.GRAY));
+        if (s.team()) lines.add(line("Командна доставка · щонайменше двоє",NamedTextColor.AQUA));
         var target=targetName(s);
         var progress=line(o.done()+"/"+s.goal(),NamedTextColor.GRAY);
         lines.add(target==null?progress:progress.append(Component.text(" · ")).append(target));

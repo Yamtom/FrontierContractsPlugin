@@ -86,7 +86,7 @@ final class Templates {
                 }
             }
             result.put(id,new Spec(required(s,"title"),kind,target,origin,destination,s.getInt("goal"),
-                material(required(s,"reward")).name(),s.getInt("amount"),s.getInt("hours")));
+                material(required(s,"reward")).name(),s.getInt("amount"),s.getInt("hours"),s.getBoolean("team",false)));
         }
         return result;
     }

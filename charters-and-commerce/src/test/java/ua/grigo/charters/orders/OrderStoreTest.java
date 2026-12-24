@@ -26,6 +26,7 @@ class OrderStoreTest {
         deposit("admin","IRON",amount);
         return db.transaction(()->{
             db.fund("admin","village","IRON",amount);
+            if (kind==Spec.Kind.DELIVER) db.seed("village",target,goal);
             return db.publish("village",new Spec("Test",kind,target,"","",goal,"IRON",amount,1));
         });
     }
@@ -56,7 +57,6 @@ class OrderStoreTest {
     }
     @Test void expiryAtExactDeadlineRefundsPoolAndUndeliveredCargo() throws Exception {
         long id=order(Spec.Kind.DELIVER,"STONE",64,8);
-        deposit("A","STONE",64);
         db.transaction(()->{db.pickup(id,"A",64);return null;});
         assertThrows(IllegalArgumentException.class,()->progress(id,"B",Spec.Kind.DELIVER,1));
         progress(id,"A",Spec.Kind.DELIVER,16);
@@ -64,8 +64,8 @@ class OrderStoreTest {
         assertThrows(IllegalArgumentException.class,()->progress(id,"A",Spec.Kind.DELIVER,1));
         db.transaction(()->{db.expire();db.expire();return null;});
         assertEquals("EXPIRED",db.order(id).state());
-        assertEquals(List.of("IRON × 2","STONE × 48"),db.balances("A"));
-        assertEquals(List.of("IRON × 6","STONE × 16"),db.balances("fund/village"));
+        assertEquals(List.of("IRON × 2"),db.balances("A"));
+        assertEquals(List.of("IRON × 6","STONE × 64"),db.balances("fund/village"));
     }
     @Test void completedActionsCapAtGoalAndPayRoundedShares() throws Exception {
         for(var kind:List.of(Spec.Kind.CRAFT,Spec.Kind.HUNT,Spec.Kind.FISH)) {
@@ -337,18 +337,29 @@ class OrderStoreTest {
 
     @Test void cargoIsCappedExpiresAndCanBeTakenOffTheRoad() throws Exception {
         db.delivery(30,50);
-        long id=order(Spec.Kind.DELIVER,"STONE",64,8);
-        deposit("A","STONE",64);
+        long id=db.transaction(()->{
+            db.seed("village","STONE",64);
+            db.seed("village","IRON",8);
+            return db.publish("village",new Spec("Team",Spec.Kind.DELIVER,"STONE","","",64,"IRON",8,1,true));
+        });
         assertThrows(IllegalArgumentException.class,()->db.transaction(()->{db.pickup(id,"A",33);return null;}));
         db.transaction(()->{db.pickup(id,"A",32);return null;});
         reopen(start.plusSeconds(1800));
         db.delivery(30,50);
         assertEquals(1,db.transaction(db::expireCargo).size());
-        assertEquals(List.of("STONE × 64"),db.balances("A"));
+        assertTrue(db.balances("A").isEmpty());
         db.transaction(()->{db.pickup(id,"A",32);return null;});
         assertEquals(32,db.transaction(()->db.takeCargo("A",false)).getFirst().n());
-        assertEquals(List.of("STONE × 32"),db.balances("A"));
+        assertTrue(db.balances("A").isEmpty());
         assertTrue(db.transaction(()->db.takeCargo("A",true)).isEmpty());
+        db.transaction(()->{db.pickup(id,"A",32);return null;});
+        progress(id,"A",Spec.Kind.DELIVER,32);
+        assertThrows(IllegalArgumentException.class,()->db.transaction(()->{db.pickup(id,"A",1);return null;}));
+        db.transaction(()->{db.pickup(id,"B",32);return null;});
+        progress(id,"B",Spec.Kind.DELIVER,32);
+        assertEquals(List.of("IRON × 4"),db.balances("A"));
+        assertEquals(List.of("IRON × 4"),db.balances("B"));
+        assertEquals(List.of("STONE × 64"),db.balances("fund/village"));
     }
 
     @Test void personalRequestsAreHiddenFromOthersAndSpecialOnesPayExtra() throws Exception {

@@ -25,7 +25,7 @@ orders:
       amounts: [0, 2, 4]
   delivery:
     minutes: 30            # після цього вантаж повертається на рахунок; 0 вимикає строк
-    max-load-percent: 50   # скільки від замовлення може везти один гравець
+    max-load-percent: 50   # ліміт лише для доставки, відкритої попередньою версією
   explore:
     min-distance: 128      # скільки блоків треба пройти від місця вибору картки
   rotation:
@@ -94,6 +94,7 @@ templates:
   haul:
     title: Доставити камінь
     kind: DELIVER
+    team: false # true — для виконання маршруту потрібно щонайменше двоє
     target: STONE
     from: {world: world, x: 0, y: 64, z: 0, radius: 8}
     to: {world: world, x: 100, y: 64, z: 0, radius: 8}

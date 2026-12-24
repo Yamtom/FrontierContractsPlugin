@@ -51,12 +51,14 @@ final class OrderStore implements AutoCloseable {
     private int cargoMinutes=0, cargoPercent=100;
     /** minutes 0 keeps cargo until the order closes; percent 100 lets one player load everything. */
     void delivery(int minutes,int percent) { cargoMinutes=minutes; cargoPercent=percent; }
-    record Load(String actor,String item,int n) {}
+    record Load(String actor,String item,int n,boolean village) {}
     /** Takes this player's cargo off the road; returned to the account or handed back to the caller to drop. */
     List<Load> takeCargo(String actor,boolean toAccount) throws SQLException {
-        var loads=query("SELECT c.actor,o.target,sum(c.n) FROM cargo c JOIN orders o ON c.order_id=o.id WHERE c.actor=? GROUP BY c.actor,o.target",
-            r->new Load(r.getString(1),r.getString(2),r.getInt(3)),actor);
-        if (toAccount) for (var load:loads) credit(load.actor,load.item,load.n);
+        var loads=query("""
+            SELECT c.actor,o.target,c.n,d.order_id IS NOT NULL FROM cargo c JOIN orders o ON c.order_id=o.id
+            LEFT JOIN village_delivery d ON d.order_id=o.id WHERE c.actor=?
+            """,r->new Load(r.getString(1),r.getString(2),r.getInt(3),r.getBoolean(4)),actor);
+        if (toAccount) for (var load:loads) if (!load.village) credit(load.actor,load.item,load.n);
         update("DELETE FROM cargo WHERE actor=?",actor);
         update("DELETE FROM cargo_deadline WHERE actor=?",actor);
         return loads;
@@ -64,13 +66,14 @@ final class OrderStore implements AutoCloseable {
     /** Returns overdue cargo to its owners, which frees that part of the order for others. */
     List<Load> expireCargo() throws SQLException {
         var loads=query("""
-            SELECT c.actor,o.target,c.n,c.order_id FROM cargo c JOIN orders o ON c.order_id=o.id
-            JOIN cargo_deadline d ON d.order_id=c.order_id AND d.actor=c.actor WHERE d.until<=?
-            """,r->new Object[]{new Load(r.getString(1),r.getString(2),r.getInt(3)),r.getLong(4)},now());
+            SELECT c.actor,o.target,c.n,c.order_id,v.order_id IS NOT NULL FROM cargo c JOIN orders o ON c.order_id=o.id
+            JOIN cargo_deadline d ON d.order_id=c.order_id AND d.actor=c.actor
+            LEFT JOIN village_delivery v ON v.order_id=o.id WHERE d.until<=?
+            """,r->new Object[]{new Load(r.getString(1),r.getString(2),r.getInt(3),r.getBoolean(5)),r.getLong(4)},now());
         var result=new ArrayList<Load>();
         for (var row:loads) {
             var load=(Load)row[0];
-            credit(load.actor,load.item,load.n);
+            if (!load.village) credit(load.actor,load.item,load.n);
             update("DELETE FROM cargo WHERE order_id=? AND actor=?",row[1],load.actor);
             update("DELETE FROM cargo_deadline WHERE order_id=? AND actor=?",row[1],load.actor);
             result.add(load);
@@ -79,7 +82,10 @@ final class OrderStore implements AutoCloseable {
     }
     /** How much more this player may load for one order. */
     private long loadRoom(Order o,String actor) throws SQLException {
-        long cap=((long)o.spec.goal()*cargoPercent+99)/100;
+        long mode=deliveryMode(o.id);
+        long cap=mode==2 ? Math.min(o.spec.goal()-1,(o.spec.goal()+1L)/2)
+            : mode==1 ? o.spec.goal() : ((long)o.spec.goal()*cargoPercent+99)/100;
+        if (mode==2) cap-=contributed(o.id,actor);
         return Math.max(0,cap-number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",o.id,actor));
     }
     OrderStore(Path file, Clock clock) throws SQLException {
@@ -90,7 +96,7 @@ final class OrderStore implements AutoCloseable {
             s.execute("PRAGMA synchronous=FULL");
             s.execute("PRAGMA foreign_keys=ON");
             try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
-                if (version.next() && version.getInt(1) > 2) throw new SQLException("Unsupported orders database version");
+            if (version.next() && version.getInt(1) > 3) throw new SQLException("Unsupported orders database version");
             }
             s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,title TEXT,kind TEXT,target TEXT,origin TEXT,destination TEXT,goal INTEGER,reward TEXT,amount INTEGER,hours INTEGER,pool TEXT,ends INTEGER,done INTEGER DEFAULT 0,state TEXT DEFAULT 'OPEN')");
@@ -107,9 +113,10 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,order_id INTEGER REFERENCES orders,reward INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_income(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo_deadline(order_id INTEGER,actor TEXT,until INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_delivery(order_id INTEGER PRIMARY KEY REFERENCES orders,mode INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS personal(order_id INTEGER PRIMARY KEY REFERENCES orders,owner TEXT NOT NULL,pool TEXT NOT NULL,special INTEGER NOT NULL,created INTEGER NOT NULL)");
             // Version 2: rewards are paid while an order is open, so a build that pays only at closing must not open this file.
-            s.execute("PRAGMA user_version=2");
+            s.execute("PRAGMA user_version=3");
         }
     }
     public void close() throws SQLException { db.close(); }
@@ -217,6 +224,7 @@ final class OrderStore implements AutoCloseable {
         long remaining = o.spec.goal() - o.done;
         if (pickup) {
             remaining = loadable(o,actor);
+            if (deliveryMode(o.id)>0) return (int)remaining;
         } else if (o.spec.kind() == Spec.Kind.DELIVER) {
             remaining = Math.min(remaining, allowance(o.pool,actor));
             return (int)Math.min(remaining, number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",o.id,actor));
@@ -325,7 +333,14 @@ final class OrderStore implements AutoCloseable {
     long publish(String pool,Spec s) throws SQLException {
         require(pool.matches("[a-z0-9_-]{1,48}"),"Некоректний ID фонду.");
         debit(fund(pool),s.reward(),s.amount());
-        return insert(pool,s);
+        if (s.kind()==Spec.Kind.DELIVER) debit(fund(pool),s.itemKey(),s.goal());
+        long id=insert(pool,s);
+        if (s.kind()==Spec.Kind.DELIVER)
+            update("INSERT INTO village_delivery VALUES(?,?)",id,s.team()?2:1);
+        return id;
+    }
+    int deliveryMode(long id) throws SQLException {
+        return (int)number("SELECT coalesce(max(mode),0) FROM village_delivery WHERE order_id=?",id);
     }
     private long insert(String pool,Spec s) throws SQLException {
         update("INSERT INTO orders(title,kind,target,origin,destination,goal,reward,amount,hours,pool,ends) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -334,7 +349,8 @@ final class OrderStore implements AutoCloseable {
     }
     private Order row(ResultSet r) throws SQLException {
         return new Order(r.getLong("id"),new Spec(r.getString("title"),Spec.Kind.valueOf(r.getString("kind")),r.getString("target"),
-            r.getString("origin"),r.getString("destination"),r.getInt("goal"),r.getString("reward"),r.getInt("amount"),r.getInt("hours")),
+            r.getString("origin"),r.getString("destination"),r.getInt("goal"),r.getString("reward"),r.getInt("amount"),r.getInt("hours"),
+            r.getString("kind").equals("DELIVER") && deliveryMode(r.getLong("id"))==2),
             r.getString("pool"),r.getLong("ends"),r.getInt("done"),r.getString("state"));
     }
     List<Order> board(int page) throws SQLException {
@@ -360,8 +376,8 @@ final class OrderStore implements AutoCloseable {
         require(o.spec.kind()==Spec.Kind.DELIVER,"Потрібне замовлення доставки.");
         long assigned=number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",id);
         require(n<=o.spec.goal()-o.done-assigned,"Цю кількість уже розподілено.");
-        require(n<=loadRoom(o,actor),"Замало місця в накладній: один перевізник бере не більше "+cargoPercent+"% замовлення.");
-        debit(actor,o.spec.target(),n);
+        require(n<=loadRoom(o,actor),"Перевищено ліміт вантажу на цього перевізника.");
+        if (deliveryMode(id)==0) debit(actor,o.spec.target(),n);
         // The clock starts with the first load and is not reset by adding to it.
         if (cargoMinutes>0) update("INSERT OR IGNORE INTO cargo_deadline VALUES(?,?,?)",id,actor,now()+cargoMinutes*60L);
         update("INSERT INTO cargo VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",id,actor,n);
@@ -410,7 +426,8 @@ final class OrderStore implements AutoCloseable {
             int allowed=allowance(o.pool,actor);
             require(n<=allowed,allowed==0 ? "Сьогодні це поселення більше від тебе не прийме. Повернися пізніше."
                 : "Сьогодні тут можна здати ще "+allowed+".");
-            require(n>=least,"Замало для нагороди: потрібно щонайменше "+least+".");
+            if (kind!=Spec.Kind.DELIVER || deliveryMode(id)==0)
+                require(n>=least,"Замало для нагороди: потрібно щонайменше "+least+".");
         }
         if (o.spec.itemSubmission()) {
             require(n==requested,"Оновіть кількість за залишком.");
@@ -466,8 +483,9 @@ final class OrderStore implements AutoCloseable {
             update("INSERT INTO notices(actor,order_id,reward) VALUES(?,?,?)",s.actor,o.id,paid(o.id,s.actor));
         }
         // Nothing was reserved for a special request, so nothing goes back.
-        if (!isSpecial(o.id)) credit(fund(o.pool),o.spec.reward(),amount-earned);
-        for (var cargo:query("SELECT actor,n FROM cargo WHERE order_id=?",r->new Share(r.getString(1),r.getLong(2)),o.id))
+        if (!isSpecial(o.id)) credit(fund(o.pool),o.spec.reward(),o.spec.amount()-earned);
+        if (deliveryMode(o.id)>0) credit(fund(o.pool),o.spec.target(),o.spec.goal()-o.done);
+        else for (var cargo:query("SELECT actor,n FROM cargo WHERE order_id=?",r->new Share(r.getString(1),r.getLong(2)),o.id))
             credit(cargo.actor,o.spec.target(),cargo.units);
         update("DELETE FROM cargo WHERE order_id=?",o.id);
         update("DELETE FROM cargo_deadline WHERE order_id=?",o.id);
