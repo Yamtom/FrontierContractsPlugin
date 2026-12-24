@@ -366,15 +366,25 @@ class OrderStoreTest {
         var rules=new OrderStore.Rules(0,0,List.of(new OrderStore.Rank("Known",8,0),new OrderStore.Rank("Friend",16,0)),"EMERALD");
         var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",60,48);
         var rotation=new OrderRotation("system",1,List.of(new OrderRotation.Candidate("logs",logs,128)));
-        var personal=new OrderRotation.Personal(86400,List.of(8,16),List.of(10,20),2,259200,"DIAMOND",List.of(0,2));
+        var personal=new OrderRotation.Personal(86400,List.of(8,16),List.of(10,20),2,259200,"DIAMOND",List.of(0,2),40);
         db.rules(rules);
-        db.transaction(()->{db.seed("village","COBBLESTONE",200);rotation.offerPersonal(db,"village","A",personal);return null;});
+        db.transaction(()->{db.seed("village","COBBLESTONE",200);return null;});
+        assertTrue(rotation.personalOffers(db,"village","A",personal).isEmpty());
         assertTrue(db.personal("village","A").isEmpty(),"a stranger gets nothing");
 
         long id=order(Spec.Kind.SUPPLY,"WOOD",16,16);
         deposit("A","WOOD",16);
         progress(id,"A",Spec.Kind.SUPPLY,16);
-        db.transaction(()->{rotation.offerPersonal(db,"village","A",personal);rotation.offerPersonal(db,"village","A",personal);return null;});
+        var offers=rotation.personalOffers(db,"village","A",personal);
+        assertEquals(2,offers.size());
+        assertTrue(db.personal("village","A").isEmpty());
+        assertEquals(200,db.quantity(OrderStore.fund("village"),"COBBLESTONE"));
+        db.transaction(()->{
+            for(var offer:offers) assertNotNull(rotation.acceptPersonal(db,"village","A",personal,offer));
+            assertNull(rotation.acceptPersonal(db,"village","A",personal,offers.getFirst()));
+            assertEquals(8,db.personalBudget("village","COBBLESTONE",40));
+            return null;
+        });
         var own=db.personal("village","A");
         assertEquals(2,own.size());
         assertTrue(db.board(0,"village").isEmpty());
@@ -392,7 +402,7 @@ class OrderStoreTest {
         db.transaction(()->{db.cancel(special.id());return null;});
         assertEquals(List.of("DIAMOND × 1","IRON × 16"),db.balances("A"));
         assertEquals(List.of("COBBLESTONE × 128","OAK_LOG × 8","WOOD × 16"),db.balances("fund/village"));
-        db.transaction(()->{rotation.offerPersonal(db,"village","A",personal);return null;});
+        assertTrue(rotation.personalOffers(db,"village","A",personal).isEmpty());
         assertEquals(1,db.personal("village","A").size(),"the special one waits three days");
     }
 

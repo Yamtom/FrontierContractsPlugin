@@ -14,15 +14,19 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
     record Stock(int amount, int cap) {}
     /** Lists are indexed by rank, the first entry for the first rank; a short list repeats its last entry. */
     record Personal(long everySeconds, List<Integer> sizes, List<Integer> bonusPercent,
-                    int specialRank, long specialEverySeconds, String specialReward, List<Integer> specialAmounts) {
-        static final Personal NONE = new Personal(0,List.of(),List.of(),0,0,"",List.of());
+                    int specialRank, long specialEverySeconds, String specialReward, List<Integer> specialAmounts,
+                    int reservePercent) {
+        static final Personal NONE = new Personal(0,List.of(),List.of(),0,0,"",List.of(),0);
         private static int at(List<Integer> list,int rank) { return list.get(Math.min(rank,list.size())-1); }
     }
 
-    /** Makes the requests this player is due in one settlement: an ordinary one and, later, a special one. */
-    void offerPersonal(OrderStore store,String pool,String actor,Personal rules) throws SQLException {
+    record Offer(boolean special, Spec spec) {}
+
+    /** Quotes only. Viewing a board leaves balances and cooldowns alone. */
+    List<Offer> personalOffers(OrderStore store,String pool,String actor,Personal rules) throws SQLException {
         int rank = store.rankIndex(pool,actor);
-        if (rank < 1 || rules.sizes().isEmpty() || candidates.isEmpty()) return;
+        if (rank < 1 || rules.sizes().isEmpty() || candidates.isEmpty()) return List.of();
+        var offers=new ArrayList<Offer>(2);
         int hours = (int)Math.max(1,rules.everySeconds()/3600);
         int size = Personal.at(rules.sizes(),rank);
         var wanted = new ArrayList<>(candidates);
@@ -30,22 +34,28 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
         for (var c : candidates) shortage.put(c.id(), 1.0 - (double)store.quantity(OrderStore.fund(pool),c.spec().itemKey()) / c.desiredStock());
         wanted.sort(Comparator.<Candidate>comparingDouble(c -> shortage.get(c.id())).reversed().thenComparing(Candidate::id));
         if (!store.askedRecently(pool,actor,false,rules.everySeconds())) {
-            int bonus = Personal.at(rules.bonusPercent(),rank);
             offer: for (int goal = size; goal >= 8; goal /= 2) for (var c : wanted) {
                 var spec = c.spec();
+                int bonus = shortage.get(c.id())>=0.75 ? Personal.at(rules.bonusPercent(),rank) : 0;
                 int amount = (int)((long)goal*spec.amount()*(100+bonus)/(spec.goal()*100L));
-                if (amount < 1 || amount > store.quantity(OrderStore.fund(pool),spec.reward())) continue;
-                store.publishPersonal(pool,actor,false,new Spec("Особисте: "+spec.title(),spec.kind(),spec.target(),
-                    spec.origin(),spec.destination(),goal,spec.reward(),amount,hours));
+                if (amount < 1 || amount > store.personalBudget(pool,spec.reward(),rules.reservePercent())) continue;
+                offers.add(new Offer(false,new Spec("Особисте: "+spec.title(),spec.kind(),spec.target(),
+                    spec.origin(),spec.destination(),goal,spec.reward(),amount,hours)));
                 break offer;
             }
         }
-        if (rank < rules.specialRank() || rules.specialAmounts().isEmpty()) return;
+        if (rank < rules.specialRank() || rules.specialAmounts().isEmpty()) return offers;
         int amount = Personal.at(rules.specialAmounts(),rank);
-        if (amount < 1 || store.askedRecently(pool,actor,true,rules.specialEverySeconds())) return;
+        if (amount < 1 || store.askedRecently(pool,actor,true,rules.specialEverySeconds())) return offers;
         var spec = wanted.getFirst().spec();
-        store.publishPersonal(pool,actor,true,new Spec("Прохання старости: "+spec.title(),spec.kind(),spec.target(),
-            spec.origin(),spec.destination(),size,rules.specialReward(),amount,hours));
+        offers.add(new Offer(true,new Spec("Прохання старости: "+spec.title(),spec.kind(),spec.target(),
+            spec.origin(),spec.destination(),size,rules.specialReward(),amount,hours)));
+        return offers;
+    }
+
+    Long acceptPersonal(OrderStore store,String pool,String actor,Personal rules,Offer offer) throws SQLException {
+        if (!personalOffers(store,pool,actor,rules).contains(offer)) return null;
+        return store.publishPersonal(pool,actor,offer.special(),offer.spec());
     }
     OrderRotation(String pool, int slots, List<Candidate> candidates) {
         this(pool,slots,candidates,new Income(0,Map.of()),0);

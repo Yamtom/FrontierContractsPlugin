@@ -226,9 +226,19 @@ final class OrderStore implements AutoCloseable {
             """,pool,owner,special?1:0,now()-every)>0;
     }
     /** A special reward is a bonus on top of the fund; an ordinary one is reserved from it. */
-    void publishPersonal(String pool,String owner,boolean special,Spec spec) throws SQLException {
+    long personalBudget(String pool,String item,int percent) throws SQLException {
+        long free=quantity(fund(pool),item);
+        long reserved=number("""
+            SELECT coalesce(sum(o.amount-coalesce((SELECT sum(n) FROM payouts WHERE order_id=o.id),0)),0)
+            FROM orders o JOIN personal p ON p.order_id=o.id
+            WHERE o.pool=? AND o.reward=? AND o.state='OPEN' AND p.special=0
+            """,pool,item);
+        return Math.max(0,(free+reserved)*percent/100-reserved);
+    }
+    long publishPersonal(String pool,String owner,boolean special,Spec spec) throws SQLException {
         long id=special?insert(pool,spec):publish(pool,spec);
         update("INSERT INTO personal VALUES(?,?,?,?,?)",id,owner,pool,special?1:0,now());
+        return id;
     }
     void publishRotating(String pool,String template,Spec spec) throws SQLException {
         long id=publish(pool,spec);

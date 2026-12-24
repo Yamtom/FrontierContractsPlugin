@@ -761,11 +761,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             : filterPool.equals(sharedPool()) ? "Спільні замовлення · " + (page+1)
             : filterPool.startsWith("v-") ? "Сільські замовлення · " + (page+1) : "Замовлення (" + filterPool + ") · " + (page+1);
         String viewer=actor(p);
-        run(p, () -> {
-            if (filterPool!=null) rotation.offerPersonal(store,filterPool,viewer,personal);
+        runRead(p, () -> {
             return new BoardView(store.board(page, filterPool),
                 filterPool==null?null:store.standing(filterPool,viewer),
-                filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer));
+                filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer),
+                filterPool==null?List.of():rotation.personalOffers(store,filterPool,viewer,personal));
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
@@ -785,6 +785,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 lines.add(line(special?"Тільки для тебе, репутація подвійна":"Тільки для тебе",NamedTextColor.LIGHT_PURPLE));
                 menu.button(special?34:28,special?Material.NETHER_STAR:Material.NAME_TAG,lines,()->details(p,order.id(),filterPool));
             }
+            for (var offer:view.offers()) {
+                var spec=offer.spec();
+                var lines=List.of(label(Component.text(spec.title())),
+                    itemCount(Templates.material(spec.itemKey()),spec.goal()),
+                    rewardText("Нагорода: ",spec.amount(),spec),
+                    line("Пропозиція · ще не прийнято",NamedTextColor.LIGHT_PURPLE));
+                menu.button(offer.special()?34:28,offer.special()?Material.NETHER_STAR:Material.NAME_TAG,lines,
+                    ()->personalOffer(p,filterPool,offer));
+            }
             if (view.standing()!=null) menu.button(29,Material.EMERALD,standingLines(view.standing()),null);
             menu.button(32,Material.BOOK,"Як грати",List.of("Коротка інструкція"),()->{p.closeInventory();guide(p);});
             if (filterPool!=null) menu.button(31,Material.BARREL,"Запаси й пожертви",
@@ -793,7 +802,27 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
 
-    private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own) {}
+    private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
+                             List<OrderRotation.Offer> offers) {}
+
+    private void personalOffer(Player p,String pool,OrderRotation.Offer offer) {
+        var menu=new OrdersMenu("Особиста пропозиція",27);
+        var spec=offer.spec();
+        menu.button(4,Material.PAPER,List.of(label(Component.text(spec.title())),
+            itemCount(Templates.material(spec.itemKey()),spec.goal()),rewardText("Нагорода: ",spec.amount(),spec),
+            line("Строк після прийняття: "+spec.hours()+" год",NamedTextColor.GRAY)),null);
+        menu.button(18,Material.ARROW,"До дошки",List.of(),()->list(p,0,pool));
+        menu.button(22,Material.LIME_DYE,"Прийняти",List.of("Замовлення стане доступним лише тобі"),()->{
+            p.closeInventory();
+            String owner=actor(p);
+            run(p,()->rotation.acceptPersonal(store,pool,owner,personal,offer),id->{
+                if (!p.isOnline()) return;
+                if (id==null) {p.sendMessage("Пропозиція змінилася. Переглянь дошку ще раз.");list(p,0,pool);}
+                else details(p,id,pool);
+            });
+        });
+        menu.open(p);
+    }
     /** The player's own requests first, then the shared cards. */
     private List<OrderStore.Order> visible(String pool,String viewer) throws java.sql.SQLException {
         var result=new ArrayList<>(store.personal(pool,viewer));

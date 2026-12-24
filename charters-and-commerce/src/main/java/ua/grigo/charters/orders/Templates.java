@@ -146,7 +146,7 @@ final class Templates {
         return new OrderRotation.Personal(hours*3600L, sizes, bonus,
             config.getInt(path+"special.min-rank"), specialHours*3600L,
             material(config.getString(path+"special.reward", "DIAMOND")).name(),
-            config.getIntegerList(path+"special.amounts"));
+            config.getIntegerList(path+"special.amounts"),Math.clamp(config.getInt(path+"reserve-percent",40),0,100));
     }
 
     private static OrderRotation.Income income(ConfigurationSection section) {
