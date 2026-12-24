@@ -3,6 +3,7 @@ package ua.grigo.charters.orders;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +12,41 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
     /** What a settlement produces on its own, once per period and only up to the cap. */
     record Income(long periodSeconds, Map<String,Stock> items) {}
     record Stock(int amount, int cap) {}
+    /** Lists are indexed by rank, the first entry for the first rank; a short list repeats its last entry. */
+    record Personal(long everySeconds, List<Integer> sizes, List<Integer> bonusPercent,
+                    int specialRank, long specialEverySeconds, String specialReward, List<Integer> specialAmounts) {
+        static final Personal NONE = new Personal(0,List.of(),List.of(),0,0,"",List.of());
+        private static int at(List<Integer> list,int rank) { return list.get(Math.min(rank,list.size())-1); }
+    }
+
+    /** Makes the requests this player is due in one settlement: an ordinary one and, later, a special one. */
+    void offerPersonal(OrderStore store,String pool,String actor,Personal rules) throws SQLException {
+        int rank = store.rankIndex(pool,actor);
+        if (rank < 1 || rules.sizes().isEmpty() || candidates.isEmpty()) return;
+        int hours = (int)Math.max(1,rules.everySeconds()/3600);
+        int size = Personal.at(rules.sizes(),rank);
+        var wanted = new ArrayList<>(candidates);
+        var shortage = new HashMap<String,Double>();
+        for (var c : candidates) shortage.put(c.id(), 1.0 - (double)store.quantity(OrderStore.fund(pool),c.spec().itemKey()) / c.desiredStock());
+        wanted.sort(Comparator.<Candidate>comparingDouble(c -> shortage.get(c.id())).reversed().thenComparing(Candidate::id));
+        if (!store.askedRecently(pool,actor,false,rules.everySeconds())) {
+            int bonus = Personal.at(rules.bonusPercent(),rank);
+            offer: for (int goal = size; goal >= 8; goal /= 2) for (var c : wanted) {
+                var spec = c.spec();
+                int amount = (int)((long)goal*spec.amount()*(100+bonus)/(spec.goal()*100L));
+                if (amount < 1 || amount > store.quantity(OrderStore.fund(pool),spec.reward())) continue;
+                store.publishPersonal(pool,actor,false,new Spec("Особисте: "+spec.title(),spec.kind(),spec.target(),
+                    spec.origin(),spec.destination(),goal,spec.reward(),amount,hours));
+                break offer;
+            }
+        }
+        if (rank < rules.specialRank() || rules.specialAmounts().isEmpty()) return;
+        int amount = Personal.at(rules.specialAmounts(),rank);
+        if (amount < 1 || store.askedRecently(pool,actor,true,rules.specialEverySeconds())) return;
+        var spec = wanted.getFirst().spec();
+        store.publishPersonal(pool,actor,true,new Spec("Прохання старости: "+spec.title(),spec.kind(),spec.target(),
+            spec.origin(),spec.destination(),size,rules.specialReward(),amount,hours));
+    }
     OrderRotation(String pool, int slots, List<Candidate> candidates) {
         this(pool,slots,candidates,new Income(0,Map.of()),0);
     }

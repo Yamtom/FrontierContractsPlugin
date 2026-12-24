@@ -35,6 +35,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     private OrderStore store;
     private Map<String,Spec> templates;
     private OrderRotation rotation;
+    private OrderRotation.Personal personal;
     private final Map<UUID,OrderStore.Order> tracking=new HashMap<>();
     private final Set<UUID> transfers=new HashSet<>();
     private final Set<UUID> failedSaves=new HashSet<>();
@@ -46,6 +47,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
         rotation=Templates.rotation(plugin.getConfig(),templates);
+        personal=Templates.personal(plugin.getConfig());
         Class.forName("org.sqlite.JDBC");
         store=new OrderStore(plugin.getDataFolder().toPath().resolve("orders.db"),Clock.systemUTC());
         store.rules(Templates.reputation(plugin.getConfig()));
@@ -424,8 +426,12 @@ public final class OrdersModule implements Listener, CommandExecutor {
             : filterPool.equals(sharedPool()) ? "Спільні замовлення · " + (page+1)
             : filterPool.startsWith("v-") ? "Сільські замовлення · " + (page+1) : "Замовлення (" + filterPool + ") · " + (page+1);
         String viewer=actor(p);
-        run(p, () -> new BoardView(store.board(page, filterPool),
-                filterPool==null?null:store.standing(filterPool,viewer)), view -> {
+        run(p, () -> {
+            if (filterPool!=null) rotation.offerPersonal(store,filterPool,viewer,personal);
+            return new BoardView(store.board(page, filterPool),
+                filterPool==null?null:store.standing(filterPool,viewer),
+                filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer));
+        }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
             var menu = new OrdersMenu(title, 36);
@@ -439,6 +445,13 @@ public final class OrdersModule implements Listener, CommandExecutor {
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->list(p,page-1,filterPool));
             if (rows.size()>27) menu.button(35,Material.ARROW,"Далі",List.of(),()->list(p,page+1,filterPool));
             menu.button(30,Material.CHEST,"Мій рахунок",List.of("Отримати нагороду або внесені предмети"),()->wallet(p,0,filterPool));
+            for (var order:view.own()) {
+                boolean special=order.spec().title().startsWith("Прохання старости");
+                var lines=describe(order);
+                lines.add(line(special?"Тільки для тебе, репутація подвійна":"Тільки для тебе",NamedTextColor.LIGHT_PURPLE));
+                lines.add(line("Натисни, щоб обрати",NamedTextColor.YELLOW));
+                menu.button(special?34:28,special?Material.NETHER_STAR:Material.NAME_TAG,lines,()->details(p,order.id(),filterPool));
+            }
             if (view.standing()!=null) menu.button(29,Material.EMERALD,standingLines(view.standing()),null);
             menu.button(32,Material.BOOK,"Як грати",List.of("Коротка інструкція"),()->{p.closeInventory();guide(p);});
             if (filterPool!=null) menu.button(31,Material.BARREL,"Запаси й пожертви",
@@ -447,7 +460,13 @@ public final class OrdersModule implements Listener, CommandExecutor {
         });
     }
 
-    private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing) {}
+    private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own) {}
+    /** The player's own requests first, then the shared cards. */
+    private List<OrderStore.Order> visible(String pool,String viewer) throws java.sql.SQLException {
+        var result=new ArrayList<>(store.personal(pool,viewer));
+        result.addAll(store.board(0,pool));
+        return result;
+    }
     private static List<Component> standingLines(OrderStore.Standing s) {
         var lines=new ArrayList<Component>();
         lines.add(line("Твоя репутація тут: "+(s.rank()==null?"Чужинець":s.rank().name()),NamedTextColor.WHITE));
@@ -519,7 +538,7 @@ public final class OrdersModule implements Listener, CommandExecutor {
         run(p,()->{
             store.registerSettlement(pool);
             if (store.grantVillageStock(pool,starterStock)) rotation.refillPool(store,pool);
-            var wanted=store.board(0,pool).stream()
+            var wanted=visible(pool,viewer).stream()
                 .filter(o->o.spec().itemSubmission() && o.spec().itemKey().equals(type.name())).toList();
             return new Matches(wanted,store.allowance(pool,viewer));
         },found->{
@@ -602,7 +621,8 @@ public final class OrdersModule implements Listener, CommandExecutor {
             pool=sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
         } else return;
         String local=pool==null?sharedPool():pool;
-        run(p,()->store.board(0,local),rows->{
+        String viewer=actor(p);
+        run(p,()->visible(local,viewer),rows->{
             if (!p.isOnline()) return;
             if (rows.isEmpty()) {p.sendActionBar(Component.text("Замовлень поки немає. Присядь і натисни, щоб відкрити дошку."));return;}
             Component text=Component.empty();

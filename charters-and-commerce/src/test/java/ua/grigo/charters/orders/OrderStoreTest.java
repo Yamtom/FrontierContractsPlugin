@@ -350,4 +350,38 @@ class OrderStoreTest {
         assertEquals(List.of("STONE × 32"),db.balances("A"));
         assertTrue(db.transaction(()->db.takeCargo("A",true)).isEmpty());
     }
+
+    @Test void personalRequestsAreHiddenFromOthersAndSpecialOnesPayExtra() throws Exception {
+        var rules=new OrderStore.Rules(0,0,List.of(new OrderStore.Rank("Known",8,0),new OrderStore.Rank("Friend",16,0)),"EMERALD");
+        var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",60,48);
+        var rotation=new OrderRotation("system",1,List.of(new OrderRotation.Candidate("logs",logs,128)));
+        var personal=new OrderRotation.Personal(86400,List.of(8,16),List.of(10,20),2,259200,"DIAMOND",List.of(0,2));
+        db.rules(rules);
+        db.transaction(()->{db.seed("village","COBBLESTONE",200);rotation.offerPersonal(db,"village","A",personal);return null;});
+        assertTrue(db.personal("village","A").isEmpty(),"a stranger gets nothing");
+
+        long id=order(Spec.Kind.SUPPLY,"WOOD",16,16);
+        deposit("A","WOOD",16);
+        progress(id,"A",Spec.Kind.SUPPLY,16);
+        db.transaction(()->{rotation.offerPersonal(db,"village","A",personal);rotation.offerPersonal(db,"village","A",personal);return null;});
+        var own=db.personal("village","A");
+        assertEquals(2,own.size());
+        assertTrue(db.board(0,"village").isEmpty());
+        var ordinary=own.get(0);var special=own.get(1);
+        assertEquals(16,ordinary.spec().goal());
+        assertEquals(72,ordinary.spec().amount());
+        assertEquals(List.of("COBBLESTONE × 128","WOOD × 16"),db.balances("fund/village"));
+        deposit("B","OAK_LOG",16);
+        assertThrows(IllegalArgumentException.class,()->progress(special.id(),"B",Spec.Kind.SUPPLY,16));
+
+        deposit("A","OAK_LOG",8);
+        long before=db.reputation("village","A");
+        progress(special.id(),"A",Spec.Kind.SUPPLY,8);
+        assertEquals(before+16,db.reputation("village","A"));
+        db.transaction(()->{db.cancel(special.id());return null;});
+        assertEquals(List.of("DIAMOND × 1","IRON × 16"),db.balances("A"));
+        assertEquals(List.of("COBBLESTONE × 128","OAK_LOG × 8","WOOD × 16"),db.balances("fund/village"));
+        db.transaction(()->{rotation.offerPersonal(db,"village","A",personal);return null;});
+        assertEquals(1,db.personal("village","A").size(),"the special one waits three days");
+    }
 }

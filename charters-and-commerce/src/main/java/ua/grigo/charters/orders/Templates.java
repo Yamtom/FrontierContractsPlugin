@@ -124,6 +124,20 @@ final class Templates {
             material(config.getString("orders.reputation.gift-item", "EMERALD")).name());
     }
 
+    static OrderRotation.Personal personal(ConfigurationSection config) {
+        String path = "orders.personal.";
+        if (!config.getBoolean(path+"enabled")) return OrderRotation.Personal.NONE;
+        int hours = config.getInt(path+"hours"), specialHours = config.getInt(path+"special.every-hours");
+        var sizes = config.getIntegerList(path+"sizes");
+        var bonus = config.getIntegerList(path+"bonus-percent");
+        if (hours < 1 || specialHours < 1 || sizes.isEmpty() || bonus.isEmpty())
+            throw new IllegalArgumentException("Перевірте orders.personal: години, sizes і bonus-percent.");
+        return new OrderRotation.Personal(hours*3600L, sizes, bonus,
+            config.getInt(path+"special.min-rank"), specialHours*3600L,
+            material(config.getString(path+"special.reward", "DIAMOND")).name(),
+            config.getIntegerList(path+"special.amounts"));
+    }
+
     private static OrderRotation.Income income(ConfigurationSection section) {
         var items = new HashMap<String,OrderRotation.Stock>();
         if (section == null) return new OrderRotation.Income(0, Map.of());

@@ -24,7 +24,7 @@ final class OrderStore implements AutoCloseable {
     void rules(Rules value) { rules=value; }
     /** Everything ever accepted from this player by one settlement. */
     long reputation(String pool,String actor) throws SQLException {
-        return number("SELECT coalesce(sum(n),0) FROM ledger WHERE settlement_id=? AND actor=?",pool,actor);
+        return number("SELECT coalesce(sum(l.n*(1+coalesce(p.special,0))),0) FROM ledger l LEFT JOIN personal p ON p.order_id=l.order_id WHERE l.settlement_id=? AND l.actor=?",pool,actor);
     }
     /** Items this player may still hand in here during the rolling day. */
     int allowance(String pool,String actor) throws SQLException {
@@ -33,6 +33,11 @@ final class OrderStore implements AutoCloseable {
         long ranked=rules.ranks().stream().filter(r->r.items()<=total).count();
         long used=number("SELECT coalesce(sum(n),0) FROM ledger WHERE settlement_id=? AND actor=? AND utc>?",pool,actor,now()-86400);
         return (int)Math.clamp(rules.dailyLimit()+ranked*rules.limitPerRank()-used,0,Integer.MAX_VALUE);
+    }
+    /** 0 for a stranger, then 1 for the first rank and so on. */
+    int rankIndex(String pool,String actor) throws SQLException {
+        long total=reputation(pool,actor);
+        return (int)rules.ranks().stream().filter(r->r.items()<=total).count();
     }
     Standing standing(String pool,String actor) throws SQLException {
         long total=reputation(pool,actor);
@@ -102,6 +107,7 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,order_id INTEGER REFERENCES orders,reward INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_income(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo_deadline(order_id INTEGER,actor TEXT,until INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS personal(order_id INTEGER PRIMARY KEY REFERENCES orders,owner TEXT NOT NULL,pool TEXT NOT NULL,special INTEGER NOT NULL,created INTEGER NOT NULL)");
             // Version 2: rewards are paid while an order is open, so a build that pays only at closing must not open this file.
             s.execute("PRAGMA user_version=2");
         }
@@ -178,6 +184,28 @@ final class OrderStore implements AutoCloseable {
             ORDER BY o.id
             """,this::row,pool,now(),now()-age);
     }
+    /** This player's own open requests in one settlement, the ordinary one first. */
+    List<Order> personal(String pool,String owner) throws SQLException {
+        return query("""
+            SELECT o.* FROM personal p JOIN orders o ON p.order_id=o.id
+            WHERE p.pool=? AND p.owner=? AND o.state='OPEN' AND o.ends>? ORDER BY p.special,o.id
+            """,this::row,pool,owner,now());
+    }
+    boolean isSpecial(long id) throws SQLException {
+        return number("SELECT count(*) FROM personal WHERE order_id=? AND special=1",id)>0;
+    }
+    /** True if a request of this kind is open or was made less than every seconds ago. */
+    boolean askedRecently(String pool,String owner,boolean special,long every) throws SQLException {
+        return number("""
+            SELECT count(*) FROM personal p JOIN orders o ON p.order_id=o.id
+            WHERE p.pool=? AND p.owner=? AND p.special=? AND (o.state='OPEN' OR p.created>?)
+            """,pool,owner,special?1:0,now()-every)>0;
+    }
+    /** A special reward is a bonus on top of the fund; an ordinary one is reserved from it. */
+    void publishPersonal(String pool,String owner,boolean special,Spec spec) throws SQLException {
+        long id=special?insert(pool,spec):publish(pool,spec);
+        update("INSERT INTO personal VALUES(?,?,?,?,?)",id,owner,pool,special?1:0,now());
+    }
     void publishRotating(String pool,String template,Spec spec) throws SQLException {
         long id=publish(pool,spec);
         update("INSERT INTO rotating_orders VALUES(?,?,?)",id,pool,template);
@@ -252,6 +280,9 @@ final class OrderStore implements AutoCloseable {
     long publish(String pool,Spec s) throws SQLException {
         require(pool.matches("[a-z0-9_-]{1,48}"),"Некоректний ID фонду.");
         debit(fund(pool),s.reward(),s.amount());
+        return insert(pool,s);
+    }
+    private long insert(String pool,Spec s) throws SQLException {
         update("INSERT INTO orders(title,kind,target,origin,destination,goal,reward,amount,hours,pool,ends) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             s.title(),s.kind().name(),s.target(),s.origin(),s.destination(),s.goal(),s.reward(),s.amount(),s.hours(),pool,now()+s.hours()*3600L);
         return number("SELECT last_insert_rowid()");
@@ -262,11 +293,11 @@ final class OrderStore implements AutoCloseable {
             r.getString("pool"),r.getLong("ends"),r.getInt("done"),r.getString("state"));
     }
     List<Order> board(int page) throws SQLException {
-        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),27L*page);
+        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND id NOT IN (SELECT order_id FROM personal) ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),27L*page);
     }
     List<Order> board(int page, String pool) throws SQLException {
         if (pool == null || pool.isEmpty()) return board(page);
-        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),pool,27L*page);
+        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id NOT IN (SELECT order_id FROM personal) ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),pool,27L*page);
     }
     Order order(long id) throws SQLException {
         var list=query("SELECT * FROM orders WHERE id=?",this::row,id);
@@ -323,6 +354,7 @@ final class OrderStore implements AutoCloseable {
         positive(requested);
         var o=open(id);
         require(o.spec.kind()==kind,"Тип замовлення змінився.");
+        require(number("SELECT count(*) FROM personal WHERE order_id=? AND owner<>?",id,actor)==0,"Це прохання звернене до іншого гравця.");
         int n=Math.min(requested,o.spec.goal()-o.done);
         // Only items are refused: a kill, a craft or a visit costs the player nothing extra.
         if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
@@ -349,6 +381,7 @@ final class OrderStore implements AutoCloseable {
             }
             default -> { }
         }
+        long reputationBefore=reputation(o.pool,actor);
         update("INSERT INTO ledger(order_id,actor,settlement_id,item,n,utc) VALUES(?,?,?,?,?,?)",id,actor,o.pool,o.spec.itemKey(),n,now());
         if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) credit(fund(o.pool),o.spec.itemKey(),n);
         update("UPDATE orders SET done=done+? WHERE id=?",n,id);
@@ -356,7 +389,7 @@ final class OrderStore implements AutoCloseable {
         long total=reputation(o.pool,actor);
         for (var rank:rules.ranks()) {
             // Reputation only grows, so each threshold is crossed exactly once.
-            if (total-n<rank.items() && rank.items()<=total) credit(actor,rules.giftItem(),rank.gift());
+            if (reputationBefore<rank.items() && rank.items()<=total) credit(actor,rules.giftItem(),rank.gift());
         }
         if (o.done+n==o.spec.goal()) closeOrder(order(id),"COMPLETED");
         return n;
@@ -384,7 +417,8 @@ final class OrderStore implements AutoCloseable {
             pay(o,s.actor,due.get(s.actor));
             update("INSERT INTO notices(actor,order_id,reward) VALUES(?,?,?)",s.actor,o.id,paid(o.id,s.actor));
         }
-        credit(fund(o.pool),o.spec.reward(),amount-earned);
+        // Nothing was reserved for a special request, so nothing goes back.
+        if (!isSpecial(o.id)) credit(fund(o.pool),o.spec.reward(),amount-earned);
         for (var cargo:query("SELECT actor,n FROM cargo WHERE order_id=?",r->new Share(r.getString(1),r.getLong(2)),o.id))
             credit(cargo.actor,o.spec.target(),cargo.units);
         update("DELETE FROM cargo WHERE order_id=?",o.id);
