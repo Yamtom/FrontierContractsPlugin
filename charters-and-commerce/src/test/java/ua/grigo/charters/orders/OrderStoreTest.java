@@ -584,4 +584,11 @@ class OrderStoreTest {
         progress(deliver, "A", Spec.Kind.DELIVER, 10);
         assertEquals(184, db.reputation("village", "A"));
     }
+
+    @Test void villageLabelDecodesDistinctCompassNames() {
+        assertEquals("Село · Центр", OrderStore.villageLabel("v-ee50ffb0845742d5bffce18ef7650f98_-6_-6"));
+        assertEquals("Село · Зх (-830, 80)", OrderStore.villageLabel("v-ee50ffb0845742d5bffce18ef7650f98_-1j_2"));
+        assertEquals("Село · Пн (-50, -180)", OrderStore.villageLabel("v-ee50ffb0845742d5bffce18ef7650f98_-6_-e"));
+        assertEquals("Сільські замовлення", OrderStore.villageLabel("v-bad"));
+    }
 }

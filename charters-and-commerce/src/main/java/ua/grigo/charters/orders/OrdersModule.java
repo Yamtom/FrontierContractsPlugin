@@ -761,11 +761,17 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         player.sendMessage("Нагорода: дошка → «Мій рахунок».");
     }
 
+    private String boardTitle(String filterPool, int page) {
+        if (filterPool == null || filterPool.isEmpty()) return "Замовлення · " + (page + 1);
+        if (filterPool.equals(sharedPool())) return "Спільні замовлення · " + (page + 1);
+        String custom = plugin.getConfig().getString("orders.village-names." + filterPool);
+        if (custom != null && !custom.isBlank()) return custom.trim() + " · " + (page + 1);
+        if (filterPool.startsWith("v-")) return OrderStore.villageLabel(filterPool) + " · " + (page + 1);
+        return "Замовлення (" + filterPool + ") · " + (page + 1);
+    }
+
     private void list(Player p, int page, String filterPool) {
-        String title = (filterPool == null || filterPool.isEmpty())
-            ? "Замовлення · " + (page+1)
-            : filterPool.equals(sharedPool()) ? "Спільні замовлення · " + (page+1)
-            : filterPool.startsWith("v-") ? "Сільські замовлення · " + (page+1) : "Замовлення (" + filterPool + ") · " + (page+1);
+        String title = boardTitle(filterPool, page);
         String viewer=actor(p);
         runRead(p, () -> {
             return new BoardView(store.board(page, filterPool),

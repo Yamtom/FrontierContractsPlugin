@@ -301,6 +301,26 @@ final class OrderStore implements AutoCloseable {
         return (int)number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",id,actor);
     }
     static String fund(String pool) { return "fund/"+pool; }
+    /** Human-readable Ukrainian label derived from a village pool ID ({@code v-<hex>_<x36>_<z36>}). */
+    static String villageLabel(String pool) {
+        if (pool == null || !pool.startsWith("v-")) return "Сільські замовлення";
+        String[] parts = pool.split("_");
+        if (parts.length != 3) return "Сільські замовлення";
+        try {
+            int chunkX = Integer.parseInt(parts[1], 36);
+            int chunkZ = Integer.parseInt(parts[2], 36);
+            int ax = chunkX * 16 + 48;
+            int az = chunkZ * 16 + 48;
+            if (Math.hypot(ax, az) <= 120) return "Село · Центр";
+            int rx = (int) Math.round(ax / 10.0) * 10;
+            int rz = (int) Math.round(az / 10.0) * 10;
+            String[] dirs = {"Пн", "Пн-Сх", "Сх", "Пд-Сх", "Пд", "Пд-Зх", "Зх", "Пн-Зх"};
+            int idx = Math.floorMod((int) Math.round(Math.toDegrees(Math.atan2(ax, -az)) / 45.0), 8);
+            return "Село · " + dirs[idx] + " (" + rx + ", " + rz + ")";
+        } catch (NumberFormatException ignored) {
+            return "Сільські замовлення";
+        }
+    }
     void registerSettlement(String pool) throws SQLException {
         update("INSERT OR IGNORE INTO settlement_funds VALUES(?)",pool);
     }
