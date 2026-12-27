@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.sql.*;
 import java.time.*;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -590,5 +591,60 @@ class OrderStoreTest {
         assertEquals("Село · Зх (-830, 80)", OrderStore.villageLabel("v-ee50ffb0845742d5bffce18ef7650f98_-1j_2"));
         assertEquals("Село · Пн (-50, -180)", OrderStore.villageLabel("v-ee50ffb0845742d5bffce18ef7650f98_-6_-e"));
         assertEquals("Сільські замовлення", OrderStore.villageLabel("v-bad"));
+    }
+
+    private static VillageLife life(List<VillageLife.Mood> seasons) {
+        var raid=new VillageLife.Mood("Raid","walls",Map.of("COBBLESTONE",200));
+        return new VillageLife(86400,seasons,0,List.of(),raid,3600,75,150,80,50,Map.of("OAK_LOG","logs"));
+    }
+    private static OrderRotation living(VillageLife life,OrderRotation.Candidate... candidates) {
+        return new OrderRotation("system",1,List.of(candidates),new OrderRotation.Income(0,Map.of()),0,life);
+    }
+
+    @Test void urgentNeedGrowsTheBatchWithoutImprovingTheRate() throws Exception {
+        var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",44,48);
+        var rotation=living(life(List.of()),new OrderRotation.Candidate("logs",logs,128));
+        db.transaction(()->{db.seed("system","COBBLESTONE",200);rotation.refill(db);return null;});
+        var card=db.board(0).getFirst();
+        assertEquals(24,card.spec().goal());
+        assertEquals(66,card.spec().amount());
+        assertEquals(24,card.spec().hours());
+        assertEquals(new OrderStore.Story("logs",true),db.stories(List.of(card)).get(card.id()));
+    }
+
+    @Test void aFilledStoreLowersThePriceAndASeasonRaisesItAgain() throws Exception {
+        var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",44,48);
+        var candidate=new OrderRotation.Candidate("logs",logs,128);
+        db.transaction(()->{db.seed("system","COBBLESTONE",200);db.seed("system","OAK_LOG",128);return null;});
+        db.transaction(()->{living(life(List.of()),candidate).refill(db);return null;});
+        var full=db.board(0).getFirst();
+        assertEquals(35,full.spec().amount());
+        db.transaction(()->{db.cancel(full.id());return null;});
+        var winter=new VillageLife.Mood("Winter","frost",Map.of("OAK_LOG",800));
+        db.transaction(()->{living(life(List.of(winter)),candidate).refill(db);return null;});
+        var cold=db.board(0).getFirst();
+        assertEquals(66,cold.spec().amount());
+        assertEquals("frost",db.stories(List.of(cold)).get(cold.id()).line());
+    }
+
+    @Test void raidReplacesUntouchedCardsAndPassesWithTime() throws Exception {
+        var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"WHEAT",16,48);
+        var stone=new Spec("Stone",Spec.Kind.SUPPLY,"COBBLESTONE","","",16,"WHEAT",16,48);
+        var rotation=living(life(List.of()),new OrderRotation.Candidate("logs",logs,64),
+            new OrderRotation.Candidate("stone",stone,64));
+        db.transaction(()->{db.seed("system","WHEAT",100);db.seed("system","COBBLESTONE",32);rotation.refill(db);return null;});
+        assertEquals("OAK_LOG",db.board(0).getFirst().spec().target());
+        db.transaction(()->{db.seed("system","OAK_LOG",32);rotation.afterRaid(db,"system");return null;});
+        assertEquals("COBBLESTONE",db.board(0).getFirst().spec().target());
+        assertTrue(db.raided("system"));
+        reopen(start.plusSeconds(3600));
+        assertFalse(db.raided("system"));
+    }
+
+    @Test void surplusIsUsedUpButNeverBelowDemand() throws Exception {
+        db.transaction(()->{db.seed("system","WHEAT",100);db.consume("system","WHEAT",64,50);return null;});
+        assertEquals(82,db.quantity(OrderStore.fund("system"),"WHEAT"));
+        db.transaction(()->{db.consume("system","WHEAT",200,50);return null;});
+        assertEquals(82,db.quantity(OrderStore.fund("system"),"WHEAT"));
     }
 }

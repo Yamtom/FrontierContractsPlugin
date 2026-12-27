@@ -13,6 +13,7 @@ import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
+import org.bukkit.event.raid.RaidFinishEvent;
 import org.bukkit.inventory.*;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -704,11 +705,36 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if(s.destination().isEmpty()?dest.getBlock().getBiome().getKey().toString().equals(s.target()):Templates.Point.read(s.destination()).contains(dest))
             main(()->{if(p.isOnline())survey(p);});
     }
+    /** A village that fought off a raid, or lost to it, has other needs for a while. */
+    @EventHandler(priority=EventPriority.MONITOR) public void raidOver(RaidFinishEvent e){
+        var at=e.getRaid().getLocation();
+        var village=VillageFunds.around(at.getBlock());
+        if (village==null) return;
+        var raid=rotation.life().raid();
+        submit(()->{
+            // Only villages whose board has been opened have a fund to talk about.
+            if (!store.settlements().contains(village.pool())) return false;
+            rotation.afterRaid(store,village.pool());
+            return true;
+        },known->{
+            if (!known || raid==null || raid.line().isEmpty()) return;
+            for (var p:e.getWinners()) p.sendMessage(Component.text("Староста: «"+raid.line()+"»",NamedTextColor.GOLD));
+        },this::logFailure);
+    }
     @EventHandler public void join(PlayerJoinEvent e){restore(e.getPlayer());}
     @EventHandler public void quit(PlayerQuitEvent e){
         var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);walked.remove(id);carried.remove(id);
     }
 
+    private record Card(OrderStore.Order order,OrderStore.Story story) {}
+    /** The card with the elder's words under its title. */
+    private List<Component> describe(OrderStore.Order o,OrderStore.Story story) {
+        var lines=describe(o);
+        if (story==null) return lines;
+        if (story.urgent()) lines.add(1,line("Нагальна потреба",NamedTextColor.RED));
+        if (!story.line().isEmpty()) lines.add(1,line("«"+story.line()+"»",NamedTextColor.GRAY));
+        return lines;
+    }
     private List<Component> describe(OrderStore.Order o) {
         var s=o.spec();var lines=new ArrayList<Component>();
         lines.add(line(s.title(),NamedTextColor.WHITE));
@@ -776,18 +802,23 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String title = boardTitle(filterPool, page);
         String viewer=actor(p);
         runRead(p, () -> {
-            return new BoardView(store.board(page, filterPool),
+            var cards=store.board(page, filterPool);
+            return new BoardView(cards,
                 filterPool==null?null:store.standing(filterPool,viewer),
                 filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer),
-                filterPool==null?List.of():rotation.personalOffers(store,filterPool,viewer,personal));
+                filterPool==null?List.of():rotation.personalOffers(store,filterPool,viewer,personal),
+                store.stories(cards),
+                filterPool==null?List.<VillageLife.Mood>of():rotation.moods(store,filterPool));
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
             var menu = new OrdersMenu(title, 36);
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
-                var lines = describe(order);
-                menu.button(i, Material.PAPER, lines, () -> details(p,order.id(),filterPool));
+                var story = view.stories().get(order.id());
+                var lines = describe(order,story);
+                menu.button(i, story!=null && story.urgent() ? Material.WRITABLE_BOOK : Material.PAPER, lines,
+                    () -> details(p,order.id(),filterPool));
             }
             if (rows.isEmpty()) menu.button(13, Material.MAP, "Відкритих замовлень немає", List.of("Вже зароблені предмети доступні на рахунку."), null);
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->list(p,page-1,filterPool));
@@ -809,15 +840,28 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     ()->personalOffer(p,filterPool,offer));
             }
             if (view.standing()!=null) menu.button(29,Material.EMERALD,standingLines(view.standing()),null);
+            if (!view.moods().isEmpty()) menu.button(33,Material.BELL,newsLines(view.moods()),null);
             menu.button(32,Material.BOOK,"Як грати",List.of("Коротка інструкція"),()->{p.closeInventory();guide(p);});
             if (filterPool!=null) menu.button(31,Material.BARREL,"Запаси й пожертви",
                 List.of("Подарунок селу без нагороди","Замовлення здають у картці"),()->settlementFund(p,filterPool,0));
             menu.open(p);
+            p.playSound(p.getLocation(),Sound.ITEM_BOOK_PAGE_TURN,0.8f,1f);
         });
     }
 
     private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
-                             List<OrderRotation.Offer> offers) {}
+                             List<OrderRotation.Offer> offers,Map<Long,OrderStore.Story> stories,
+                             List<VillageLife.Mood> moods) {}
+
+    private static List<Component> newsLines(List<VillageLife.Mood> moods) {
+        var lines=new ArrayList<Component>();
+        lines.add(line("Вісті села",NamedTextColor.WHITE));
+        for (var mood:moods) {
+            lines.add(line(mood.name(),NamedTextColor.GOLD));
+            if (!mood.line().isEmpty()) lines.add(line("«"+mood.line()+"»",NamedTextColor.GRAY));
+        }
+        return lines;
+    }
 
     private void personalOffer(Player p,String pool,OrderRotation.Offer offer) {
         var menu=new OrdersMenu("Особиста пропозиція",27);
@@ -1093,11 +1137,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
 
     private void details(Player p, long id, String backPool) {
-        runRead(p, () -> store.order(id), order -> {
+        runRead(p, () -> {
+            var found=store.order(id);
+            return new Card(found,store.stories(List.of(found)).get(id));
+        }, card -> {
+            var order=card.order();
             if (!p.isOnline()) return;
             if (!open(order)) { p.sendMessage("Замовлення закрите."); list(p,0,backPool); return; }
             var menu = new OrdersMenu("Замовлення #" + id,27);
-            menu.button(4,Material.PAPER,describe(order),null);
+            menu.button(4,Material.PAPER,describe(order,card.story()),null);
             if (order.spec().kind()==Spec.Kind.DELIVER) {
                 boolean start=at(p,order.spec().origin()), end=at(p,order.spec().destination());
                 menu.button(13,end?Material.BARREL:start?Material.MINECART:Material.COMPASS,

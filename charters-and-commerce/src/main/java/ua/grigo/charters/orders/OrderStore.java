@@ -145,12 +145,34 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo_deadline(order_id INTEGER,actor TEXT,until INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_delivery(order_id INTEGER PRIMARY KEY REFERENCES orders,mode INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS personal(order_id INTEGER PRIMARY KEY REFERENCES orders,owner TEXT NOT NULL,pool TEXT NOT NULL,special INTEGER NOT NULL,created INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS order_story(order_id INTEGER PRIMARY KEY REFERENCES orders,line TEXT NOT NULL,urgent INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_raid(pool TEXT PRIMARY KEY,until INTEGER NOT NULL)");
             // Version 2: rewards are paid while an order is open, so a build that pays only at closing must not open this file.
             s.execute("PRAGMA user_version=3");
         }
     }
     public void close() throws SQLException { db.close(); }
     private long now() { return clock.instant().getEpochSecond(); }
+    long time() { return now(); }
+    /** Why the settlement asks, as it was when the card went up. */
+    record Story(String line,boolean urgent) {}
+    Map<Long,Story> stories(List<Order> orders) throws SQLException {
+        var result=new HashMap<Long,Story>();
+        for (var o:orders) for (var story:query("SELECT line,urgent FROM order_story WHERE order_id=?",
+                r->new Story(r.getString(1),r.getInt(2)==1),o.id)) result.put(o.id,story);
+        return result;
+    }
+    void raid(String pool,long seconds) throws SQLException {
+        update("INSERT INTO village_raid VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET until=excluded.until",pool,now()+seconds);
+    }
+    boolean raided(String pool) throws SQLException {
+        return number("SELECT count(*) FROM village_raid WHERE pool=? AND until>?",pool,now())>0;
+    }
+    /** Removes part of the free stock above demand; open reserves are already outside the fund. */
+    void consume(String pool,String item,int demand,int percent) throws SQLException {
+        long used=Math.max(0,quantity(fund(pool),item)-demand)*percent/100;
+        if (used>0) update("UPDATE balance SET n=n-? WHERE owner=? AND item=?",used,fund(pool),item);
+    }
 
     <T> T read(Work<T> work) throws SQLException {
         return work.run();
@@ -273,9 +295,11 @@ final class OrderStore implements AutoCloseable {
         update("INSERT INTO personal VALUES(?,?,?,?,?)",id,owner,pool,special?1:0,now());
         return id;
     }
-    void publishRotating(String pool,String template,Spec spec) throws SQLException {
+    void publishRotating(String pool,String template,Spec spec,VillageLife.Need need) throws SQLException {
         long id=publish(pool,spec);
         update("INSERT INTO rotating_orders VALUES(?,?,?)",id,pool,template);
+        if (!need.line().isEmpty() || need.urgent())
+            update("INSERT INTO order_story VALUES(?,?,?)",id,need.line(),need.urgent()?1:0);
     }
     int available(Order o, String actor, boolean pickup) throws SQLException {
         long remaining = o.spec.goal() - o.done;
@@ -337,6 +361,8 @@ final class OrderStore implements AutoCloseable {
         update("INSERT OR IGNORE INTO village_starter_grants SELECT ? FROM village_starter_grants WHERE pool=?",pool,old);
         update("DELETE FROM village_starter_grants WHERE pool=?",old);
         update("DELETE FROM village_income WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_raid SELECT ?,until FROM village_raid WHERE pool=?",pool,old);
+        update("DELETE FROM village_raid WHERE pool=?",old);
         update("DELETE FROM settlement_funds WHERE pool=?",old);
     }
     boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
@@ -367,15 +393,16 @@ final class OrderStore implements AutoCloseable {
         return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? ORDER BY id", this::row, now(), pool);
     }
     /** Missed periods do not pile up; a pool seen for the first time starts its first period now. */
-    void income(String pool,OrderRotation.Income income) throws SQLException {
+    boolean income(String pool,OrderRotation.Income income) throws SQLException {
         var last=query("SELECT last FROM village_income WHERE pool=?",r -> r.getLong(1),pool);
-        if (!last.isEmpty() && now()-last.getFirst()<income.periodSeconds()) return;
+        if (!last.isEmpty() && now()-last.getFirst()<income.periodSeconds()) return false;
         if (!last.isEmpty()) for (var entry:income.items().entrySet()) {
             var stock=entry.getValue();
             long room=stock.cap()-quantity(fund(pool),entry.getKey());
             if (room>0) credit(fund(pool),entry.getKey(),Math.min(room,stock.amount()));
         }
         update("INSERT INTO village_income VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,now());
+        return !last.isEmpty();
     }
     List<String> fundedSettlements() throws SQLException {
         return query("""

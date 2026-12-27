@@ -8,7 +8,20 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
-record OrderRotation(String pool, int slots, List<Candidate> candidates, Income income, long staleSeconds) {
+record OrderRotation(String pool, int slots, List<Candidate> candidates, Income income, long staleSeconds,
+                     VillageLife life) {
+    OrderRotation(String pool,int slots,List<Candidate> candidates,Income income,long staleSeconds) {
+        this(pool,slots,candidates,income,staleSeconds,VillageLife.NONE);
+    }
+    /** What this settlement is living through right now. */
+    List<VillageLife.Mood> moods(OrderStore store,String pool) throws SQLException {
+        if (!life.enabled()) return List.of();
+        return life.moods(pool,store.time(),store.raided(pool));
+    }
+    private static double shortage(OrderStore store,String pool,List<VillageLife.Mood> moods,Candidate c) throws SQLException {
+        long stock = store.quantity(OrderStore.fund(pool),c.spec().itemKey());
+        return 1.0 - (double)stock / VillageLife.demand(moods,c.spec().itemKey(),c.desiredStock());
+    }
     /** What a settlement produces on its own, once per period and only up to the cap. */
     record Income(long periodSeconds, Map<String,Stock> items) {}
     record Stock(int amount, int cap) {}
@@ -43,7 +56,8 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
         int size = Personal.at(rules.sizes(),rank);
         var wanted = new ArrayList<>(candidates);
         var shortage = new HashMap<String,Double>();
-        for (var c : candidates) shortage.put(c.id(), 1.0 - (double)store.quantity(OrderStore.fund(pool),c.spec().itemKey()) / c.desiredStock());
+        var moods = moods(store,pool);
+        for (var c : candidates) shortage.put(c.id(), shortage(store,pool,moods,c));
         wanted.sort(Comparator.<Candidate>comparingDouble(c -> shortage.get(c.id())).reversed().thenComparing(Candidate::id));
         if (!store.askedRecently(pool,actor,false,rules.everySeconds())) {
             offer: for (int goal = size; goal >= 8; goal /= 2) for (var c : wanted) {
@@ -88,11 +102,21 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
         if (!income.items().isEmpty()) {
             var pools = new LinkedHashSet<>(store.settlements());
             pools.add(pool);
-            for (String each : pools) store.income(each,income);
+            for (String each : pools) if (store.income(each,income)) consume(store,each);
         }
         refill(store);
         for (String settlement : store.fundedSettlements()) {
             if (!settlement.equals(pool)) refillPool(store,settlement);
+        }
+    }
+
+    /** Once per income period a settlement uses up part of what it holds above its demand. */
+    private void consume(OrderStore store,String pool) throws SQLException {
+        if (!life.enabled() || life.surplusUsePercent() <= 0) return;
+        var moods = moods(store,pool);
+        for (var c : candidates) {
+            var item = c.spec().itemKey();
+            store.consume(pool,item,VillageLife.demand(moods,item,c.desiredStock()),life.surplusUsePercent());
         }
     }
 
@@ -106,22 +130,22 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
         replaceStale(store,pool);
         long free = slots - store.activeRotationCount(pool);
         if (free <= 0) return;
+        var moods = moods(store,pool);
         List<Ranked> ranked = new ArrayList<>();
         for (var candidate : candidates) {
             long last = store.lastRotationOrder(pool, candidate.id());
             if (last != 0 && store.order(last).state().equals("OPEN")) continue;
-            long stock = store.quantity(OrderStore.fund(pool), candidate.spec().itemKey());
-            double shortage = 1.0 - (double)stock / candidate.desiredStock();
-            ranked.add(new Ranked(candidate, shortage, last));
+            ranked.add(new Ranked(candidate, shortage(store,pool,moods,candidate), last));
         }
         ranked.sort(ORDER);
         for (var entry : ranked) {
             var candidate = entry.candidate();
             var spec = candidate.spec();
             long budget = store.quantity(OrderStore.fund(pool), spec.reward());
-            var affordable = affordableBatch(spec,budget);
+            var need = life.need(moods,spec.itemKey(),entry.shortage());
+            var affordable = shape(spec,need,budget);
             if (affordable == null) continue;
-            store.publishRotating(pool, candidate.id(), affordable);
+            store.publishRotating(pool, candidate.id(), affordable, need);
             if (--free == 0) break;
         }
     }
@@ -133,12 +157,12 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
     private void replaceStale(OrderStore store,String pool) throws SQLException {
         if (staleSeconds <= 0) return;
         for (var stale : store.untouchedRotation(pool,staleSeconds)) {
+            var moods = moods(store,pool);
             List<Ranked> others = new ArrayList<>();
             for (var candidate : candidates) {
                 long last = store.lastRotationOrder(pool, candidate.id());
                 if (last != 0 && store.order(last).state().equals("OPEN")) continue;
-                long stock = store.quantity(OrderStore.fund(pool), candidate.spec().itemKey());
-                others.add(new Ranked(candidate, 1.0 - (double)stock / candidate.desiredStock(), last));
+                others.add(new Ranked(candidate, shortage(store,pool,moods,candidate), last));
             }
             others.sort(ORDER);
             for (var other : others) {
@@ -146,13 +170,37 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
                 long budget = store.quantity(OrderStore.fund(pool), spec.reward());
                 // Closing the stale card returns its reserve first.
                 if (spec.reward().equals(stale.spec().reward())) budget += stale.spec().amount();
-                var affordable = affordableBatch(spec,budget);
+                var need = life.need(moods,spec.itemKey(),other.shortage());
+                var affordable = shape(spec,need,budget);
                 if (affordable == null) continue;
                 store.cancel(stale.id());
-                store.publishRotating(pool, other.candidate().id(), affordable);
+                store.publishRotating(pool, other.candidate().id(), affordable, need);
                 break;
             }
         }
+    }
+
+    /** After a raid the untouched cards are withdrawn so the settlement can ask for what it needs now. */
+    void afterRaid(OrderStore store,String pool) throws SQLException {
+        if (!life.enabled() || life.raid() == null) return;
+        store.raid(pool,life.raidSeconds());
+        for (var untouched : store.untouchedRotation(pool,0)) store.cancel(untouched.id());
+        refillPool(store,pool);
+    }
+
+    /** Batch and deadline follow urgency; the price is applied last so it can only round down. */
+    private static Spec shape(Spec base,VillageLife.Need need,long budget) {
+        int percent = need.goalPercent();
+        var scaled = new Spec(base.title(),base.kind(),base.target(),base.origin(),base.destination(),
+            (int)Math.max(1,(long)base.goal()*percent/100),base.reward(),
+            (int)Math.max(1,(long)base.amount()*percent/100),
+            (int)Math.max(1,(long)base.hours()*need.hoursPercent()/100));
+        // Scaling must not improve the rate.
+        if ((long)scaled.amount()*base.goal() > (long)base.amount()*scaled.goal()) scaled = base;
+        var batch = affordableBatch(scaled,budget);
+        if (batch == null || need.pricePercent() >= 100) return batch;
+        return new Spec(batch.title(),batch.kind(),batch.target(),batch.origin(),batch.destination(),batch.goal(),
+            batch.reward(),(int)Math.max(1,(long)batch.amount()*need.pricePercent()/100),batch.hours());
     }
 
     private static Spec affordableBatch(Spec spec, long budget) {

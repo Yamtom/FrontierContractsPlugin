@@ -129,7 +129,47 @@ final class Templates {
         }
         return new OrderRotation(pool, slots, List.copyOf(candidates),
             income(configuredSection(config,defaults,path+"income")),
-            Math.max(0,config.getInt(path+"stale-hours",6))*3600L);
+            Math.max(0,config.getInt(path+"stale-hours",6))*3600L,
+            life(configuredSection(config,defaults,"orders.life")));
+    }
+
+    static VillageLife life(ConfigurationSection s) {
+        if (s == null || !s.getBoolean("enabled")) return VillageLife.NONE;
+        int seasonDays = s.getInt("season-days",7), eventHours = s.getInt("event-hours",12);
+        int raidHours = s.getInt("raid.hours",48), urgent = s.getInt("urgent-shortage-percent",75);
+        int batch = s.getInt("urgent-batch-percent",150), floor = s.getInt("price-floor-percent",80);
+        int surplus = s.getInt("surplus-use-percent",25);
+        if (seasonDays < 1 || eventHours < 1 || raidHours < 1 || urgent < 0 || urgent > 100
+                || batch < 100 || batch > 400 || floor < 1 || floor > 100 || surplus < 0 || surplus > 100)
+            throw new IllegalArgumentException("Перевірте числа в orders.life.");
+        var raidSection = s.getConfigurationSection("raid");
+        var raid = raidSection == null ? null : mood(raidSection.getValues(false));
+        var reasons = new HashMap<String,String>();
+        var lines = s.getConfigurationSection("reasons");
+        if (lines != null) for (String item : lines.getKeys(false))
+            reasons.put(material(item).name(), lines.getString(item,""));
+        return new VillageLife(seasonDays*86400L, moods(s,"seasons"), eventHours*3600L, moods(s,"events"), raid,
+            raidHours*3600L, urgent, batch, floor, surplus, Map.copyOf(reasons));
+    }
+
+    private static List<VillageLife.Mood> moods(ConfigurationSection s,String key) {
+        return s.getMapList(key).stream().map(Templates::mood).toList();
+    }
+
+    private static VillageLife.Mood mood(Map<?,?> entry) {
+        var name = entry.get("name") instanceof String text ? text.trim() : "";
+        if (name.isEmpty()) throw new IllegalArgumentException("Обставина в orders.life без name.");
+        var need = new HashMap<String,Integer>();
+        Object raw = entry.get("need");
+        Map<?,?> items = raw instanceof ConfigurationSection section ? section.getValues(false)
+            : raw instanceof Map<?,?> map ? map : Map.of();
+        for (var item : items.entrySet()) {
+            if (!(item.getValue() instanceof Integer percent) || percent < 10 || percent > 1000)
+                throw new IllegalArgumentException("need у «"+name+"»: відсоток від 10 до 1000.");
+            need.put(material(String.valueOf(item.getKey())).name(), percent);
+        }
+        var line = entry.get("line") instanceof String text ? text.trim() : "";
+        return new VillageLife.Mood(name, line, Map.copyOf(need));
     }
 
     private static boolean atRate(Spec spec,String item,int goal,String reward,int amount) {

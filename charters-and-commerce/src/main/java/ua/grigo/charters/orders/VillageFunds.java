@@ -19,7 +19,12 @@ final class VillageFunds {
     /** legacyPool is the chunk-based ID that earlier builds gave this bell. */
     record Village(String pool, String legacyPool, Structure type, int x, int z) {}
 
-    static Village find(Block bell) {
+    static Village find(Block bell) { return find(bell,false); }
+
+    /** Anywhere within the village's outline, streets and yards included, such as a raid's centre. */
+    static Village around(Block block) { return find(block,true); }
+
+    private static Village find(Block bell,boolean outline) {
         var world = bell.getWorld();
         int chunkX = bell.getX() >> 4;
         int chunkZ = bell.getZ() >> 4;
@@ -31,7 +36,8 @@ final class VillageFunds {
                 if (!world.isChunkLoaded(x,z)) continue;
                 for (var structure : world.getChunkAt(x,z).getStructures()) {
                     if (!VANILLA_VILLAGES.contains(structure.getStructure())) continue;
-                    if (structure.getPieces().stream().anyMatch(piece -> piece.getBoundingBox().contains(position))) {
+                    if (outline ? structure.getBoundingBox().contains(position)
+                            : structure.getPieces().stream().anyMatch(piece -> piece.getBoundingBox().contains(position))) {
                         var center = structure.getPieces().iterator().next().getBoundingBox().getCenter();
                         int centerX=center.getBlockX(), centerZ=center.getBlockZ();
                         if (!world.isChunkLoaded(centerX>>4,centerZ>>4)) {
