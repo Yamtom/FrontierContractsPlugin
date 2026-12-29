@@ -73,6 +73,27 @@ class OrderStoreTest {
     int progress(long id,String actor,Spec.Kind kind,int n) throws Exception {
         return db.transaction(()->db.contribute(id,actor,kind,n));
     }
+    @Test void myOrdersShowMyWorkButNeverAnotherPlayersPersonalRequest() throws Exception {
+        long started=order(Spec.Kind.SUPPLY,"WOOD",8,8);
+        long tracked=order(Spec.Kind.SUPPLY,"STONE",8,8);
+        long cargo=order(Spec.Kind.DELIVER,"STONE",8,8);
+        long unopened=order(Spec.Kind.SUPPLY,"STONE",8,8);
+        var personal=db.transaction(()->{
+            var spec=new Spec("Personal",Spec.Kind.SUPPLY,"STONE","","",8,"IRON",1,2);
+            return List.of(db.publishPersonal("v-other","A",true,spec),db.publishPersonal("v-other","B",true,spec));
+        });
+        deposit("A","WOOD",1);
+        progress(started,"A",Spec.Kind.SUPPLY,1);
+        db.transaction(()->{db.pickup(cargo,"A",1);return null;});
+        reopen(start);
+        assertEquals(List.of(tracked,started,cargo,personal.getFirst()),
+            db.playerOrders("A",tracked,0).stream().map(OrderStore.Order::id).toList());
+        assertEquals(List.of(personal.getLast()),db.playerOrders("B",personal.getFirst(),0)
+            .stream().map(OrderStore.Order::id).toList());
+        assertFalse(db.playerOrders("A",tracked,0).stream().anyMatch(o->o.id()==unopened));
+        reopen(start.plusSeconds(3600));
+        assertEquals(List.of(personal.getFirst()),db.playerOrders("A",tracked,0).stream().map(OrderStore.Order::id).toList());
+    }
     @Test void supplyConservesReserveAndRecordsSettlement() throws Exception {
         long id=order(Spec.Kind.SUPPLY,"WOOD",128,16);
         assertTrue(db.balances("fund/village").isEmpty());

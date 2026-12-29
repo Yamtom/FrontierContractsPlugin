@@ -8,6 +8,7 @@ import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.generator.structure.Structure;
+import org.bukkit.util.BoundingBox;
 
 final class VillageFunds {
     private static final Set<Structure> VANILLA_VILLAGES = Set.of(
@@ -17,7 +18,7 @@ final class VillageFunds {
     private VillageFunds() {}
 
     /** legacyPool is the chunk-based ID that earlier builds gave this bell. */
-    record Village(String pool, String legacyPool, Structure type, int x, int z) {}
+    record Village(String pool, String legacyPool, Structure type, int x, int z, BoundingBox bounds) {}
 
     static VillageTrade trade(Village village) {
         var type=village.type();
@@ -51,7 +52,7 @@ final class VillageFunds {
                         // The structure's own corner is the same for every bell in it, wherever the bell stands.
                         var whole = structure.getBoundingBox();
                         String pool = id(world.getUID(),(int)Math.floor(whole.getMinX())>>4,(int)Math.floor(whole.getMinZ())>>4);
-                        var village=new Village(pool,id(world.getUID(),x,z),structure.getStructure(),centerX,centerZ);
+                        var village=new Village(pool,id(world.getUID(),x,z),structure.getStructure(),centerX,centerZ,whole);
                         if (structure.getPieces().stream().anyMatch(piece -> piece.getBoundingBox().contains(position))) return village;
                         // Some generated bells lie outside the piece boxes but inside the village.
                         if (fallback==null) fallback=village;

@@ -51,6 +51,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private final Set<UUID> walked=new HashSet<>();
     private record CachedPool(String pool, long untilMs) {}
     private final Map<Location,CachedPool> bellPools=new HashMap<>();
+    private record MerchantBoard(String pool,Location position) {}
+    private final Map<UUID,MerchantBoard> merchantBoards=new HashMap<>();
     private volatile List<String> knownPools=List.of("system");
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
@@ -957,6 +959,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     @EventHandler public void join(PlayerJoinEvent e){restore(e.getPlayer());}
     @EventHandler public void quit(PlayerQuitEvent e){
+        merchantBoards.remove(e.getPlayer().getUniqueId());
         var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);walked.remove(id);carried.remove(id);
     }
 
@@ -1045,7 +1048,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (!p.isOnline()) return;
             var rows=view.rows();
             boolean books=view.settlement() && services.scriptorium()!=null, goods=view.settlement() && !services.goods().isEmpty();
-            var menu = new OrdersMenu(title, books || goods || !view.moods().isEmpty() || view.building()!=null ? 45 : 36);
+            var menu = new OrdersMenu(title,45);
+            menu.button(36,Material.WRITABLE_BOOK,"Мої замовлення",
+                List.of("Прийняті, розпочаті й відстежувані замовлення"),()->playerOrders(p,0,filterPool));
+            var merchantBoard=merchantBoards.get(p.getUniqueId());
+            if (merchantBoard!=null && merchantBoard.pool().equals(filterPool)) {
+                menu.button(38,Material.EMERALD,"Торговці села",List.of("Імена, пропозиції та координати"),
+                    ()->VillageMerchants.open(p,merchantBoard.position(),filterPool,()->list(p,page,filterPool)));
+            }
             if (!view.moods().isEmpty()) menu.button(37,Material.BELL,newsLines(view.moods()),null);
             if (view.building()!=null) menu.button(43,Material.BRICKS,buildingLines(view.building()),()->building(p,filterPool));
             if (books) menu.button(39,Material.LECTERN,"Каталог / Скрипторій",
@@ -1527,6 +1537,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     /** Sneaking with a wanted item hands the stack in at once; anything else opens the board. */
     private void useBoard(Player p,Block board,String boundPool,Map<String,Integer> starterStock) {
         String pool=boundPool==null?sharedPool():boundPool;
+        if (pool.startsWith("v-")) merchantBoards.put(p.getUniqueId(),new MerchantBoard(pool,board.getLocation()));
+        else merchantBoards.remove(p.getUniqueId());
         var hand=p.getInventory().getItemInMainHand();
         var type=hand.getType();
         if (!p.isSneaking() || type.isAir() || !hand.isSimilar(new ItemStack(type))) {
@@ -1730,10 +1742,42 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
 
     private record PreviewView(List<OrderStore.Order> rows,OrderRotation.Workshop workshop) {}
 
+    private void playerOrders(Player player,int page,String boardPool) {
+        Long selectedId=player.getPersistentDataContainer().get(selected,PersistentDataType.LONG);
+        long tracked=selectedId==null?0:selectedId;
+        String owner=actor(player);
+        runRead(player,()->store.playerOrders(owner,tracked,page),rows->{
+            if (!player.isOnline()) return;
+            if (rows.isEmpty() && page>0) {
+                playerOrders(player,page-1,boardPool);
+                return;
+            }
+            var menu=new OrdersMenu("Мої замовлення · "+(page+1),36);
+            for (int slot=0;slot<Math.min(27,rows.size());slot++) {
+                var order=rows.get(slot);
+                var lines=describe(order);
+                lines.add(line(poolDisplayName(order.pool()),NamedTextColor.GRAY));
+                if (order.id()==tracked) lines.add(line("Відстежується",NamedTextColor.AQUA));
+                menu.button(slot,Material.PAPER,lines,()->details(player,order.id(),boardPool,
+                    "До моїх замовлень",()->playerOrders(player,page,boardPool)));
+            }
+            if (rows.isEmpty()) menu.button(13,Material.MAP,"Активних замовлень немає",
+                List.of("Прийми особисте прохання або почни виконувати замовлення з дошки."),null);
+            if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->playerOrders(player,page-1,boardPool));
+            menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(player,0,boardPool));
+            if (rows.size()>27) menu.button(35,Material.ARROW,"Далі",List.of(),()->playerOrders(player,page+1,boardPool));
+            menu.open(player);
+        });
+    }
+
     private void details(Player p, long id, String backPool) {
+        details(p,id,backPool,"До дошки",()->list(p,0,backPool));
+    }
+
+    private void details(Player p,long id,String backPool,String backLabel,Runnable back) {
         runRead(p, () -> store.order(id), order -> {
             if (!p.isOnline()) return;
-            if (!open(order)) { p.sendMessage("Замовлення закрите."); list(p,0,backPool); return; }
+            if (!open(order)) { p.sendMessage("Замовлення закрите."); back.run(); return; }
             var menu = new OrdersMenu("Замовлення #" + id,27);
             menu.button(4,Material.PAPER,describe(order),null);
             if (order.spec().kind()==Spec.Kind.DELIVER) {
@@ -1760,7 +1804,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         ()->{p.closeInventory();select(p,order);survey(p);});
                 }
             }
-            menu.button(22,Material.OAK_SIGN,"До дошки",List.of("Повернутися до списку замовлень"),()->list(p,0,backPool));
+            menu.button(22,Material.OAK_SIGN,backLabel,List.of(),back);
             menu.button(26,Material.CHEST,"Мій рахунок",List.of("Забрати нагороди або внесені предмети"),()->wallet(p,0,backPool));
             menu.open(p);
             survey(p);

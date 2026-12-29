@@ -409,6 +409,18 @@ final class OrderStore implements AutoCloseable {
             WHERE p.pool=? AND p.owner=? AND o.state='OPEN' AND o.ends>? ORDER BY p.special,o.id
             """,this::row,pool,owner,now());
     }
+
+    List<Order> playerOrders(String actor,long tracked,int page) throws SQLException {
+        return query("""
+            SELECT o.* FROM orders o
+            LEFT JOIN personal p ON p.order_id=o.id
+            WHERE o.state='OPEN' AND o.ends>? AND (p.owner IS NULL OR p.owner=?)
+            AND (p.owner=? OR o.id=?
+                 OR EXISTS(SELECT 1 FROM ledger l WHERE l.order_id=o.id AND l.actor=?)
+                 OR EXISTS(SELECT 1 FROM cargo c WHERE c.order_id=o.id AND c.actor=?))
+            ORDER BY (o.id=?) DESC,o.ends,o.id LIMIT 28 OFFSET ?
+            """,this::row,now(),actor,actor,tracked,actor,actor,tracked,27L*page);
+    }
     boolean isSpecial(long id) throws SQLException {
         return number("SELECT count(*) FROM personal WHERE order_id=? AND special=1",id)>0;
     }
