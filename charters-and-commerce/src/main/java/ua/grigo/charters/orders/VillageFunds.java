@@ -19,11 +19,21 @@ final class VillageFunds {
     /** legacyPool is the chunk-based ID that earlier builds gave this bell. */
     record Village(String pool, String legacyPool, Structure type, int x, int z) {}
 
+    static VillageTrade trade(Village village) {
+        var type=village.type();
+        if (type==Structure.VILLAGE_DESERT) return VillageTrade.DESERT;
+        if (type==Structure.VILLAGE_SAVANNA) return VillageTrade.SAVANNA;
+        if (type==Structure.VILLAGE_SNOWY) return VillageTrade.SNOWY;
+        if (type==Structure.VILLAGE_TAIGA) return VillageTrade.TAIGA;
+        return VillageTrade.PLAINS;
+    }
+
     static Village find(Block bell) {
         var world = bell.getWorld();
         int chunkX = bell.getX() >> 4;
         int chunkZ = bell.getZ() >> 4;
         var position = bell.getLocation().add(0.5,0.5,0.5).toVector();
+        Village fallback=null;
         for (int radius=0; radius<=8; radius++) {
             for (int dx=-radius; dx<=radius; dx++) for (int dz=-radius; dz<=radius; dz++) {
                 if (Math.max(Math.abs(dx),Math.abs(dz))!=radius) continue;
@@ -31,7 +41,7 @@ final class VillageFunds {
                 if (!world.isChunkLoaded(x,z)) continue;
                 for (var structure : world.getChunkAt(x,z).getStructures()) {
                     if (!VANILLA_VILLAGES.contains(structure.getStructure())) continue;
-                    if (structure.getPieces().stream().anyMatch(piece -> piece.getBoundingBox().contains(position))) {
+                    if (structure.getBoundingBox().contains(position) && !structure.getPieces().isEmpty()) {
                         var center = structure.getPieces().iterator().next().getBoundingBox().getCenter();
                         int centerX=center.getBlockX(), centerZ=center.getBlockZ();
                         if (!world.isChunkLoaded(centerX>>4,centerZ>>4)) {
@@ -41,12 +51,15 @@ final class VillageFunds {
                         // The structure's own corner is the same for every bell in it, wherever the bell stands.
                         var whole = structure.getBoundingBox();
                         String pool = id(world.getUID(),(int)Math.floor(whole.getMinX())>>4,(int)Math.floor(whole.getMinZ())>>4);
-                        return new Village(pool,id(world.getUID(),x,z),structure.getStructure(),centerX,centerZ);
+                        var village=new Village(pool,id(world.getUID(),x,z),structure.getStructure(),centerX,centerZ);
+                        if (structure.getPieces().stream().anyMatch(piece -> piece.getBoundingBox().contains(position))) return village;
+                        // Some generated bells lie outside the piece boxes but inside the village.
+                        if (fallback==null) fallback=village;
                     }
                 }
             }
         }
-        return null;
+        return fallback;
     }
 
     static Map<String,Integer> starterStock(World world, Village village) {

@@ -1,6 +1,6 @@
 name: ChartersAndCommerce
 main: ua.grigo.charters.ChartersAndCommercePlugin
-version: 0.1.0
+version: '${pluginVersion}'
 api-version: '26.3'
 description: Charters & Commerce — замовлення з предметними фондами та спільними внесками
 commands:

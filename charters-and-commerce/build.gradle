@@ -1,7 +1,7 @@
 plugins { id 'java' }
 
 group = 'ua.grigo.charters'
-version = '0.1.0'
+version = '0.4.0'
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 repositories {
     mavenCentral()
@@ -16,6 +16,10 @@ dependencies {
     testRuntimeOnly 'org.xerial:sqlite-jdbc:3.49.1.0'
 }
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+processResources {
+    inputs.property('pluginVersion', project.version)
+    filesMatching('plugin.yml') { expand(pluginVersion: project.version) }
+}
 jar {
     archiveBaseName = 'ChartersAndCommerce'
     from { configurations.embedded.collect { zipTree(it) } }

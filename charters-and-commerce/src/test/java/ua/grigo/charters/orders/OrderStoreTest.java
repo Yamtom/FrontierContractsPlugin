@@ -9,6 +9,46 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 
 class OrderStoreTest {
+    @Test void rotationCountsIncomingStockAndKeepsTheExchangeRate() throws Exception {
+        var spec=new Spec("Wood",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",48,48);
+        var rotation=new OrderRotation("v-plains",2,List.of(new OrderRotation.Candidate("wood",spec,32)));
+        db.transaction(()->{
+            db.seed("v-plains","OAK_LOG",20);
+            db.seed("v-plains","COBBLESTONE",100);
+            db.publish("v-plains",new Spec("Manual",Spec.Kind.SUPPLY,"OAK_LOG","","",7,"COBBLESTONE",7,48));
+            rotation.refill(db);
+            return null;
+        });
+        var order=db.board(0,"v-plains").getLast();
+        assertEquals(5,order.spec().goal());
+        assertEquals(15,order.spec().amount());
+        assertEquals(32,db.projectedStock("v-plains","OAK_LOG",0));
+    }
+    @Test void villagesRequestDifferentResourcesAndKeepTheirProfileOnRestart() throws Exception {
+        var base=new Spec("Wood",Spec.Kind.SUPPLY,"OAK_LOG","","",8,"COBBLESTONE",8,1);
+        var rotation=new OrderRotation("system",2,List.of(new OrderRotation.Candidate("wood",base,64)));
+        db.transaction(()->{
+            db.seed("v-desert","COBBLESTONE",64);
+            db.seed("v-taiga","COBBLESTONE",64);
+            db.registerVillageTrade("v-desert",VillageTrade.DESERT);
+            db.registerVillageTrade("v-taiga",VillageTrade.TAIGA);
+            rotation.refillSettlements(db);
+            return null;
+        });
+        assertEquals(List.of("CACTUS","OAK_LOG"),db.board(0,"v-desert").stream().map(o->o.spec().target()).toList());
+        assertEquals(List.of("SPRUCE_LOG","OAK_LOG"),db.board(0,"v-taiga").stream().map(o->o.spec().target()).toList());
+        long desert=db.board(0,"v-desert").getFirst().id();
+        deposit("A","CACTUS",8);
+        progress(desert,"A",Spec.Kind.SUPPLY,8);
+        reopen(start);
+        db.transaction(()->{
+            assertFalse(db.registerVillageTrade("v-desert",VillageTrade.PLAINS));
+            rotation.refillSettlements(db);
+            return null;
+        });
+        assertEquals("CACTUS",db.villageCatalog("v-desert").getFirst().spec().target());
+        assertEquals(8,db.quantity(OrderStore.fund("v-desert"),"CACTUS"));
+    }
     @TempDir Path dir;
     private OrderStore db;
     private final Instant start=Instant.parse("2026-12-22T00:00:00Z");
@@ -464,6 +504,9 @@ class OrderStoreTest {
         });
         var summaries = db.poolSummaries("system");
         assertEquals(List.of("bank", "plains", "system", "village"), summaries.stream().map(OrderStore.PoolSummary::pool).toList());
+        assertEquals(List.of("bank", "plains", "system", "village"), db.poolIds("system"));
+        assertEquals(List.of("bank", "plains", "village"), db.poolIds(null));
+        assertEquals(List.of("bank", "plains", "village"), db.poolIds("plains"));
         var bank = summaries.get(0);
         assertFalse(bank.settlement());
         assertEquals(0, bank.openOrders());

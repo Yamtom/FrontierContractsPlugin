@@ -30,6 +30,51 @@ orders:
         - {title: Книжкові полиці для архіву, target: BOOKSHELF, goal: 8}
         - {title: Хліб для комори, target: BREAD, goal: 48}
         - {title: Цегла для печі, target: BRICKS, goal: 32}
+  # Послуги поселення. Гравець платить наперед, результат чекає на «Моєму рахунку». Смарагди з оплати зникають із гри.
+  # У спільному фонді послуг немає.
+  services:
+    enabled: true
+    keep-percent: 50             # громада не продає останні стільки відсотків цілі кожного запасу
+    scriptorium:
+      enabled: true
+      slots: 8                   # скільки книг із доступними копіями тримає одне поселення
+      copies-per-sample: 8       # потім потрібен новий зразок; копії зразками не бувають
+      daily-copies: 2            # на гравця в одному поселенні за 24 години
+      minutes: 30
+      emeralds: 4                # ціна копії = emeralds + emeralds-per-cost × вартість чару на ковадлі × рівень
+      emeralds-per-cost: 2
+      materials: {PAPER: 3, LEATHER: 1, LAPIS_LAZULI: 8}
+      idle-days: 7               # коли місць немає, новий зразок замінить книгу, яку стільки діб ніхто не замовляв
+      discovery-reputation: 8    # × вартість чару на ковадлі × рівень; одноразово тому, хто першим приніс цю книгу
+    goods:                       # stock — що громада бере на роботу з власного фонду; goods: {} вимикає продаж виробів
+      bread:
+        title: Хліб у дорогу
+        stock: {WHEAT: 24}
+        emeralds: 1
+        output: BREAD
+        amount: 8
+        minutes: 30
+      stone-bricks:
+        title: Кам’яна цегла від муляра
+        stock: {COBBLESTONE: 32}
+        emeralds: 1
+        output: STONE_BRICKS
+        amount: 32
+        minutes: 30
+      chests:
+        title: Скрині від столяра
+        stock: {OAK_LOG: 16}
+        emeralds: 1
+        output: CHEST
+        amount: 8
+        minutes: 30
+      iron-pickaxe:
+        title: Кирка від коваля
+        stock: {IRON_INGOT: 3, OAK_LOG: 1}
+        emeralds: 2
+        output: IRON_PICKAXE
+        amount: 1
+        minutes: 60
   delivery:
     minutes: 30            # після цього вантаж повертається на рахунок; 0 вимикає строк
     max-load-percent: 50   # ліміт лише для доставки, відкритої попередньою версією
@@ -39,6 +84,13 @@ orders:
     enabled: true
     pool: system
     slots: 2
+    # Тільки тайга. За замовчуванням 4 ялинові колоди дають 16 дощок (за 16 бруківки). Вимкнення зупиняє нові партії.
+    carpentry:
+      enabled: true
+      batch-seconds: 300
+      input-logs: 4
+      output-planks: 16
+      plank-trade-stone: 16
     # Картку без жодного внеску через стільки годин замінює інша, якщо фонд може її оплатити. 0 вимикає.
     stale-hours: 6
     # Цільові запаси впливають на пріоритет. Що менша частка заповнення, то вищий пріоритет.
@@ -50,13 +102,23 @@ orders:
         COBBLESTONE: {amount: 16, cap: 64}
         OAK_LOG: {amount: 6, cap: 32}
         WHEAT: {amount: 8, cap: 32}
+    # Раз на period-hours громада витрачає percent % цілі кожного запасу, але лишає щонайменше keep-percent % цілі.
+    # Діє в кожному фонді ротації, також у спільному. Зарезервована оплата гравців недоторканна.
+    # Без витрат село з повними запасами більше нічого не просить.
+    consumption:
+      enabled: true
+      period-hours: 24
+      percent: 25
+      keep-percent: 50
     stock-goals:
       logs-for-stone: 128
       wheat-for-logs: 64
       stone-for-wheat: 128
     templates:
+      # reason — необов’язкове пояснення потреби, один рядок до 48 символів.
       logs-for-stone:
         title: Дубові колоди для громади
+        reason: Будівельникам бракує балок для мосту
         kind: SUPPLY
         target: OAK_LOG
         goal: 16
@@ -65,6 +127,7 @@ orders:
         hours: 48
       wheat-for-logs:
         title: Пшениця для громади
+        reason: Пекар готує хліб для села
         kind: SUPPLY
         target: WHEAT
         goal: 24
@@ -73,6 +136,7 @@ orders:
         hours: 48
       stone-for-wheat:
         title: Бруківка для громади
+        reason: Муляр ремонтує сільську криницю
         kind: SUPPLY
         target: COBBLESTONE
         goal: 32
@@ -84,6 +148,7 @@ orders:
 templates:
   wood:
     title: Постачання деревини
+    reason: Майстри зводять новий амбар
     kind: SUPPLY
     target: OAK_LOG
     goal: 128
@@ -92,6 +157,7 @@ templates:
     hours: 168
   tools:
     title: Постачання кам’яних кирок
+    reason: У каменярів зносилися інструменти
     kind: CRAFT
     target: STONE_PICKAXE
     goal: 8
@@ -100,6 +166,7 @@ templates:
     hours: 48
   haul:
     title: Доставити камінь
+    reason: Каменярі чекають на вантаж біля мосту
     kind: DELIVER
     team: false # true — для виконання маршруту потрібно щонайменше двоє
     target: STONE
@@ -111,6 +178,7 @@ templates:
     hours: 72
   survey:
     title: Відвідати рівнини
+    reason: Картограф шукає місце для нових полів
     kind: EXPLORE
     biome: minecraft:plains
     # Для цілі за координатами замініть biome на to (як у haul).
@@ -120,6 +188,7 @@ templates:
     hours: 24
   patrol:
     title: Полювання на зомбі
+    reason: Варта просить захистити нічну дорогу
     kind: HUNT
     target: ZOMBIE
     goal: 12
@@ -128,6 +197,7 @@ templates:
     hours: 48
   catch:
     title: Наловити тріски
+    reason: Рибалці бракує улову для коптильні
     kind: FISH
     target: COD
     goal: 16

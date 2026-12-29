@@ -86,7 +86,8 @@ final class Templates {
                 }
             }
             result.put(id,new Spec(required(s,"title"),kind,target,origin,destination,s.getInt("goal"),
-                material(required(s,"reward")).name(),s.getInt("amount"),s.getInt("hours"),s.getBoolean("team",false)));
+                material(required(s,"reward")).name(),s.getInt("amount"),s.getInt("hours"),s.getBoolean("team",false),
+                resolveReason(root,s,id)));
         }
         return result;
     }
@@ -127,9 +128,28 @@ final class Templates {
             }
             candidates.add(new OrderRotation.Candidate(id, spec, target));
         }
+        var setup = OrderRotation.configuredCarpentry(
+            config.getBoolean(path+"carpentry.enabled",true),
+            config.getInt(path+"carpentry.batch-seconds",(int)OrderRotation.DEFAULT_CARPENTRY_SECONDS),
+            config.getInt(path+"carpentry.input-logs",OrderRotation.CARPENTRY.consumed()),
+            config.getInt(path+"carpentry.output-planks",OrderRotation.CARPENTRY.produced()),
+            config.getInt(path+"carpentry.plank-trade-stone",OrderRotation.DEFAULT_PLANK_TRADE_STONE));
         return new OrderRotation(pool, slots, List.copyOf(candidates),
             income(configuredSection(config,defaults,path+"income")),
-            Math.max(0,config.getInt(path+"stale-hours",6))*3600L);
+            Math.max(0,config.getInt(path+"stale-hours",6))*3600L,setup.seconds(),
+            upkeep(configuredSection(config,defaults,path+"consumption")),
+            setup.recipe(),setup.plankTrade());
+    }
+
+    private static String resolveReason(ConfigurationSection root,ConfigurationSection templateSection,String id) {
+        String defaultReason="";
+        if (root.getRoot()!=null && root.getRoot().getDefaults()!=null) {
+            String curPath=root.getCurrentPath();
+            String defPrefix=(curPath==null || curPath.isEmpty()) ? "templates." : curPath+".templates.";
+            defaultReason=root.getRoot().getDefaults().getString(defPrefix+id+".reason","");
+        }
+        return OrderRotation.resolveReason(templateSection.isSet("reason"),
+            templateSection.getString("reason",""),defaultReason);
     }
 
     private static boolean atRate(Spec spec,String item,int goal,String reward,int amount) {
@@ -138,7 +158,7 @@ final class Templates {
     }
 
     private static Spec withReward(Spec s,int amount) {
-        return new Spec(s.title(),s.kind(),s.target(),s.origin(),s.destination(),s.goal(),s.reward(),amount,s.hours());
+        return s.resized(s.title(),s.goal(),s.reward(),amount,s.hours());
     }
 
     static OrderStore.Rules reputation(ConfigurationSection config) {
@@ -174,7 +194,8 @@ final class Templates {
             if (!(entry.get("goal") instanceof Integer goal) || goal < 1 || title.isEmpty()) {
                 throw new IllegalArgumentException("Перевірте orders.personal.special.items: " + title);
             }
-            specialItems.add(new OrderRotation.SpecialItem(title, target, goal));
+            specialItems.add(new OrderRotation.SpecialItem(title, target, goal,
+                entry.get("reason") instanceof String reason ? reason : ""));
         }
         return new OrderRotation.Personal(hours*3600L, sizes, bonus,
             config.getInt(path+"special.min-rank"), specialHours*3600L,
@@ -195,6 +216,60 @@ final class Templates {
             items.put(material(name).name(), new OrderRotation.Stock(amount, cap));
         }
         return new OrderRotation.Income(hours*3600L, Map.copyOf(items));
+    }
+
+    private static OrderRotation.Upkeep upkeep(ConfigurationSection section) {
+        if (section == null || !section.getBoolean("enabled", true)) return OrderRotation.Upkeep.NONE;
+        int hours = section.getInt("period-hours", 24), percent = section.getInt("percent", 25), keep = section.getInt("keep-percent", 50);
+        if (hours < 1 || percent < 1 || percent > 100 || keep < 0 || keep > 99) throw new IllegalArgumentException(
+            "Перевірте orders.rotation.consumption: period-hours від 1, percent 1–100, keep-percent 0–99.");
+        return new OrderRotation.Upkeep(hours*3600L, percent, keep);
+    }
+
+    static Services services(ConfigurationSection config) {
+        var defaults = config.getRoot().getDefaults();
+        String path = "orders.services";
+        var section = configuredSection(config,defaults,path);
+        if (section == null || !section.getBoolean("enabled")) return Services.NONE;
+        int keep = between(section,"keep-percent",0,100);
+        var goods = new ArrayList<Services.Good>();
+        var list = configuredSection(config,defaults,path+".goods");
+        if (list != null) for (String id : list.getKeys(false)) {
+            var s = list.getConfigurationSection(id);
+            if (s == null) throw new IllegalArgumentException("Некоректна послуга в orders.services.goods: "+id);
+            goods.add(new Services.Good(id, required(s,"title"), items(config,defaults,path+".goods."+id+".stock"),
+                between(s,"emeralds",0,2304), material(required(s,"output")).name(), between(s,"amount",1,2304), between(s,"minutes",1,10080)*60L));
+        }
+        if (goods.size() > 18) throw new IllegalArgumentException("У orders.services.goods може бути до 18 послуг.");
+        Services.Scriptorium scriptorium = null;
+        var s = configuredSection(config,defaults,path+".scriptorium");
+        if (s != null && s.getBoolean("enabled")) scriptorium = new Services.Scriptorium(
+            between(s,"slots",1,54), between(s,"copies-per-sample",1,1000), between(s,"daily-copies",1,1000), between(s,"minutes",1,10080)*60L,
+            between(s,"emeralds",0,2304), between(s,"emeralds-per-cost",0,2304),
+            items(config,defaults,path+".scriptorium.materials"),
+            between(s,"discovery-reputation",0,10000), between(s,"idle-days",1,3650)*86400L);
+        return new Services(keep, scriptorium, List.copyOf(goods));
+    }
+
+    /** A key that is missing here and in the defaults is an error too: a forgotten price must not make the goods free. */
+    private static int between(ConfigurationSection section, String key, int least, int most) {
+        int value = section.getInt(key);
+        if (!section.isInt(key) || value < least || value > most)
+            throw new IllegalArgumentException("Перевірте "+section.getCurrentPath()+"."+key+": ціле число від "+least+" до "+most+".");
+        return value;
+    }
+
+    /** Emeralds are the fee and burn, so they cannot also be a material. */
+    private static Map<String,Integer> items(ConfigurationSection config, ConfigurationSection defaults, String path) {
+        var section = configuredSection(config,defaults,path);
+        if (section == null) throw new IllegalArgumentException("Перевірте "+path+": потрібно {ПРЕДМЕТ: кількість} або {}, якщо матеріалів немає.");
+        var items = new TreeMap<String,Integer>();
+        for (String name : section.getKeys(false)) {
+            String item = material(name).name();
+            if (item.equals(Services.EMERALD)) throw new IllegalArgumentException("Смарагди задаються окремо, а не в "+path+".");
+            items.put(item, between(section,name,1,2304));
+        }
+        return Collections.unmodifiableMap(items);
     }
 
     private static ConfigurationSection configuredSection(ConfigurationSection config, ConfigurationSection defaults, String path) {
