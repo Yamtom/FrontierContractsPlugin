@@ -133,6 +133,20 @@ final class Templates {
             life(configuredSection(config,defaults,"orders.life")));
     }
 
+    static OrderEngine.Tuning tuning(ConfigurationSection config) {
+        var defaults = config.getRoot().getDefaults();
+        var s = configuredSection(config,defaults,"orders.engine");
+        if (s == null || !s.getBoolean("enabled")) return OrderEngine.Tuning.NONE;
+        int memory = s.getInt("tempo.memory",4), step = s.getInt("tempo.step-percent",20);
+        int min = s.getInt("tempo.min-percent",60), max = s.getInt("tempo.max-percent",160);
+        int days = s.getInt("crew.window-days",3), per = s.getInt("crew.players-per-extra-card",2);
+        int slots = s.getInt("crew.max-cards",4);
+        if (memory < 0 || step < 0 || min < 10 || min > 100 || max < 100 || max > 400
+                || days < 1 || per < 0 || slots < 1 || slots > 27)
+            throw new IllegalArgumentException("Перевірте числа в orders.engine.");
+        return new OrderEngine.Tuning(memory,step,min,max,days*86400L,per,slots);
+    }
+
     static VillageLife life(ConfigurationSection s) {
         if (s == null || !s.getBoolean("enabled")) return VillageLife.NONE;
         int seasonDays = s.getInt("season-days",7), eventHours = s.getInt("event-hours",12);

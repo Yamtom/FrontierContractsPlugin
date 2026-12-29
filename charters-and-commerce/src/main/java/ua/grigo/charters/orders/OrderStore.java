@@ -154,6 +154,21 @@ final class OrderStore implements AutoCloseable {
     public void close() throws SQLException { db.close(); }
     private long now() { return clock.instant().getEpochSecond(); }
     long time() { return now(); }
+    record Outcome(boolean completed,int done) {}
+    /** How the latest finished cards of one kind ended here, newest first. */
+    List<Outcome> outcomes(String pool,String template,int limit) throws SQLException {
+        return query("""
+            SELECT o.state,o.done FROM rotating_orders r JOIN orders o ON r.order_id=o.id
+            WHERE r.pool=? AND r.template=? AND o.state<>'OPEN' ORDER BY o.id DESC LIMIT ?
+            """,r->new Outcome(r.getString(1).equals("COMPLETED"),r.getInt(2)),pool,template,limit);
+    }
+    void forgetRotation(long orderId) throws SQLException {
+        update("DELETE FROM rotating_orders WHERE order_id=?",orderId);
+    }
+    /** Players who have contributed to this settlement lately. */
+    long workers(String pool,long seconds) throws SQLException {
+        return number("SELECT count(DISTINCT actor) FROM ledger WHERE settlement_id=? AND utc>?",pool,now()-seconds);
+    }
     /** Why the settlement asks, as it was when the card went up. */
     record Story(String line,boolean urgent) {}
     Map<Long,Story> stories(List<Order> orders) throws SQLException {
