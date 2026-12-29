@@ -3,6 +3,8 @@ package ua.grigo.charters.orders;
 import java.sql.*;
 import java.util.*;
 import java.time.Clock;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /** All calls belong to one database executor. Amounts are integer item counts. */
@@ -1144,18 +1146,24 @@ final class OrderStore implements AutoCloseable {
             r->new PlaytestRow(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at"))).stream().findFirst().orElse(null);
         return round==null ? null : playtestByRow(round.id,round.variant,round.from);
     }
-    /** A specific round by ID, or null if no such round exists. */
-    Playtest playtest(long roundId) throws SQLException {
-        var round=query("SELECT * FROM playtest_rounds WHERE round_id=?",
-            r->new PlaytestRow(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at")),roundId).stream().findFirst().orElse(null);
-        return round==null ? null : playtestByRow(round.id,round.variant,round.from);
-    }
-    /** Every recorded playtest round, oldest first. */
+    /** Every round, oldest first, except those a new start cut short: both would claim the same hand-ins. */
     List<Playtest> playtests() throws SQLException {
-        var rows=query("SELECT * FROM playtest_rounds ORDER BY round_id",
-            r->new PlaytestRow(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at")));
+        var rows=query("""
+            SELECT * FROM playtest_rounds r WHERE NOT EXISTS (SELECT 1 FROM playtest_rounds later
+                WHERE later.round_id>r.round_id AND later.started_at<r.started_at+?) ORDER BY round_id
+            """,r->new PlaytestRow(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at")),Playtest.SECONDS);
         var result=new ArrayList<Playtest>(rows.size());
         for (var r:rows) result.add(playtestByRow(r.id,r.variant,r.from));
+        return result;
+    }
+    /** Rounds of finished sessions, whose databases the host keeps in this folder: every session starts from a fresh one. */
+    static List<Playtest> playtests(Path folder,Clock clock) throws SQLException {
+        var result=new ArrayList<Playtest>();
+        if (!Files.isDirectory(folder)) return result;
+        List<Path> files;
+        try (var all=Files.list(folder)) {files=all.filter(file->file.toString().endsWith(".db")).sorted().toList();}
+        catch (IOException e) {throw new SQLException("Не вдалося прочитати "+folder,e);}
+        for (var file:files) try (var session=new OrderStore(file,clock)) {result.addAll(session.playtests());}
         return result;
     }
     private Playtest playtestByRow(long id,String variant,long from) throws SQLException {
@@ -1192,6 +1200,7 @@ final class OrderStore implements AutoCloseable {
             """;
         return new Playtest(id,variant,Math.max(0,now()-from),testers,since(from,pair+"""
             SELECT coalesce(min(l.utc),0) FROM pair l JOIN pair e ON e.settlement_id=l.settlement_id AND e.item<>l.item AND e.id<l.id
+            JOIN village_trade t ON t.pool=l.settlement_id AND t.profile='TAIGA'
             """,id,from,to),
             number(pair+"""
                 SELECT count(*) FROM workshop_batches WHERE pool IN (SELECT settlement_id FROM pair) AND started_at BETWEEN ? AND ?

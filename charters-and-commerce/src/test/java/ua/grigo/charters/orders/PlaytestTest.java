@@ -201,27 +201,50 @@ class PlaytestTest {
         after(30); give("p3",tB2,2);
         after(20); give("p4",tB2,2);
         after(300); give("p3",tB2,16);
+        assertEquals(1,Playtest.summarize(db.playtests()).b().rounds(),"a running round is not a result yet");
+        after(600);
 
         db.close();
         open();
-        assertNull(db.playtest(99));
-        assertEquals("A",db.playtest(1).variant());
-        assertEquals("B",db.playtest(2).variant());
-        assertEquals("A",db.playtest(3).variant());
-        assertEquals("B",db.playtest(4).variant());
+        assertEquals(List.of("A","B","A","B"),db.playtests().stream().map(Playtest::variant).toList());
 
         var summary = Playtest.summarize(db.playtests());
         assertEquals(4,summary.rounds().size());
         assertEquals(2,summary.a().rounds());
         assertEquals(1,summary.a().secondMaterialRounds());
         assertEquals(0.5,summary.a().p());
-        assertEquals(40,summary.a().medianFirstHandIn()); // [20, 40, 60] -> 40
+        assertEquals(50,summary.a().medianFirstHandIn()); // [20, 40, 60, never] -> (40+60)/2
+        assertTrue(summary.a().line().contains("(здали 3 з 4)"),summary.a().line());
         assertEquals(2,summary.b().rounds());
         assertEquals(2,summary.b().secondMaterialRounds());
         assertEquals(1.0,summary.b().p());
         assertEquals(30,summary.b().medianFirstHandIn()); // [10, 30, 30, 50] -> (30+30)/2 = 30
         assertTrue(summary.verdict().contains("P_B >= P_A"));
         assertTrue(summary.b().line().contains("P=2/2 (100%)"));
+    }
+
+    @Test void sessionsOnFreshDatabasesAddUpInTheSummary() throws Exception {
+        var kept=dir.resolve("playtests");
+        assertEquals(List.of(),OrderStore.playtests(kept,time));
+        java.nio.file.Files.createDirectory(kept);
+        for (String variant:List.of("A","B")) {
+            assertFalse(start(variant),"each session has its own database");
+            after(10); give("z",TAIGA,4);
+            after(1000);
+            db.close();
+            java.nio.file.Files.move(dir.resolve("orders.db"),kept.resolve(variant+".db"));
+            open();
+        }
+        var rounds=OrderStore.playtests(kept,time);
+        assertEquals(List.of("A","B"),rounds.stream().map(Playtest::variant).toList());
+        assertEquals(List.of(1L,1L),rounds.stream().map(Playtest::id).toList());
+        assertEquals(1,Playtest.session(rounds,0));
+        assertEquals(2,Playtest.session(rounds,1),"the pair already knows the board");
+        var summary=Playtest.summarize(rounds);
+        assertEquals(1,summary.a().rounds());
+        assertEquals(1,summary.b().rounds());
+        assertEquals(1,summary.b().handedIn());
+        assertTrue(db.playtests().isEmpty());
     }
 
     @Test void summaryVerdictRequiresTwoPairsPerVariantAndHandlesEmptyFirstHandIns() {
@@ -240,8 +263,33 @@ class PlaytestTest {
         assertTrue(partial.verdict().contains("A=1, B=1"));
 
         var lower = Playtest.summarize(List.of(rA1,rA2,rB1,rB2));
-        assertEquals(15,lower.a().medianFirstHandIn());
+        assertTrue(lower.a().line().contains("медіана T1=>900 с (здали 1 з 2)"),lower.a().line());
         assertEquals(30,lower.b().medianFirstHandIn());
         assertTrue(lower.verdict().contains("P_B < P_A"));
+
+        var again = Playtest.summarize(List.of(rA2,rB1,rA2,rB1));
+        assertTrue(again.verdict().contains("A=1, B=1"),"one pair playing twice is still one pair");
+        assertTrue(again.a().line().contains("пар=1 · P=2/2"),again.a().line());
+    }
+
+    @Test void aRoundReplacedByANewStartIsNotAResult() throws Exception {
+        assertFalse(start("A"));
+        after(60); start("A");
+        after(20); give("z",TAIGA,4);
+        after(899);
+        assertEquals(List.of(2L),db.playtests().stream().map(Playtest::id).toList());
+        after(1); start("B");
+        assertEquals(List.of(2L,3L),db.playtests().stream().map(Playtest::id).toList(),"a round that ran its time stays");
+    }
+
+    @Test void aSecondMaterialForTheNeighbourIsNotAReturnToTheWorkshop() throws Exception {
+        assertFalse(start("B"));
+        after(10); give("z",TAIGA,4);
+        after(60); give("z",DESERT,8);
+        after(20); assertEquals(STONE,db.board(0,DESERT).getFirst().spec().target());
+        give("b",DESERT,8);
+        assertEquals(-1,db.playtest().other());
+        after(300); give("b",TAIGA,16);
+        assertEquals(390,db.playtest().other());
     }
 }

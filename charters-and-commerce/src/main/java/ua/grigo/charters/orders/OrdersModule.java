@@ -24,6 +24,7 @@ import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import java.time.*;
+import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
@@ -509,8 +510,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             }
         });
     }
-    private void showPlaytestRound(CommandSender s, Playtest round) {
-        s.sendMessage(Component.text("Раунд #"+round.id()+" · варіант "+round.variant()+" · "
+    /** Finished rounds of this session and of the earlier ones, numbered as the summary shows them. */
+    private Playtest.Summary playtestSummary() throws SQLException {
+        var rounds=OrderStore.playtests(plugin.getDataFolder().toPath().resolve("playtests"),Clock.systemUTC());
+        rounds.addAll(store.playtests());
+        return Playtest.summarize(rounds);
+    }
+    private void showPlaytestRound(CommandSender s,String title,Playtest round) {
+        s.sendMessage(Component.text(title+" · варіант "+round.variant()+" · "
             +(round.over()?"завершено":"триває, минуло "+round.elapsed()+" с з "+Playtest.SECONDS),NamedTextColor.GOLD));
         for (var tester:round.testers()) {
             String row=tester.row(round.variant());
@@ -518,7 +525,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 .hoverEvent(HoverEvent.showText(Component.text("Натисни, щоб скопіювати рядок таблиці"))));
         }
         s.sendMessage(Component.text("Дошка / перша здача / закриття · повернення / новий внесок · виконаних потреб / сіл, час у секундах",NamedTextColor.DARK_GRAY));
-        s.sendMessage(Component.text("Другий матеріал в одному селі: "+(round.other()<0?"ні":"так, "+round.other()+" с")
+        s.sendMessage(Component.text("Другий матеріал у тайговому селі: "+(round.other()<0?"ні":"так, "+round.other()+" с")
             +" · партій: "+round.batches()+(round.ready()<0?"":", перша готова на "+round.ready()+" с"),NamedTextColor.AQUA));
     }
     /** Measures a round of docs/ORDER-ALPHA-PLAYTEST.uk.md. The testers are told nothing, so as not to prompt them. */
@@ -527,36 +534,36 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (args.length==1) {
             runRead(s,store::playtest,round->{
                 if (round==null) {s.sendMessage("Раундів ще не було. /orders playtest start <нік> [нік…]");return;}
-                showPlaytestRound(s,round);
+                showPlaytestRound(s,"Останній раунд",round);
             });
             return;
         }
         if (args.length==2 && args[1].equalsIgnoreCase("summary")) {
-            runRead(s,store::playtests,rounds->{
-                if (rounds.isEmpty()) {s.sendMessage("Раундів ще не було. /orders playtest start <нік> [нік…]");return;}
-                var summary=Playtest.summarize(rounds);
-                s.sendMessage(Component.text("=== Підсумок A/B-плейтесту ("+rounds.size()+") ===",NamedTextColor.GOLD));
+            runRead(s,this::playtestSummary,summary->{
+                if (summary.rounds().isEmpty()) {s.sendMessage("Завершених раундів ще немає. /orders playtest start <нік> [нік…]");return;}
+                s.sendMessage(Component.text("=== Підсумок A/B-плейтесту ("+summary.rounds().size()+") ===",NamedTextColor.GOLD));
                 s.sendMessage(Component.text(summary.a().line(),NamedTextColor.WHITE));
                 s.sendMessage(Component.text(summary.b().line(),NamedTextColor.WHITE));
                 s.sendMessage(Component.text(summary.verdict(),NamedTextColor.AQUA));
-                for (var r:summary.rounds()) {
+                for (int i=0;i<summary.rounds().size();i++) {
+                    var r=summary.rounds().get(i);
                     String names=String.join(", ",r.testers().stream().map(Playtest.Tester::name).toList());
-                    s.sendMessage(Component.text("#"+r.id()+" · "+r.variant()+" · "+names
+                    s.sendMessage(Component.text(i+1+". "+r.variant()+" · "+names+" · сесія "+Playtest.session(summary.rounds(),i)
                         +" · 2-й матеріал: "+(r.other()<0?"ні":"так ("+r.other()+" с)"),NamedTextColor.GRAY));
                 }
             });
             return;
         }
         if (args.length==2 && !args[1].equalsIgnoreCase("start")) {
-            long id=positive(args[1]);
-            runRead(s,()->store.playtest(id),round->{
-                if (round==null) {s.sendMessage("Раунд #"+id+" не знайдено.");return;}
-                showPlaytestRound(s,round);
+            long number=positive(args[1]);
+            runRead(s,this::playtestSummary,summary->{
+                if (number>summary.rounds().size()) {s.sendMessage("У підсумку немає раунду "+number+". Номери показує /orders playtest summary");return;}
+                showPlaytestRound(s,"Раунд "+number,summary.rounds().get((int)number-1));
             });
             return;
         }
         if (!args[1].equalsIgnoreCase("start") || args.length<3)
-            throw new IllegalArgumentException("Новий раунд: /orders playtest start <нік> [нік…]. Звіт: /orders playtest [summary|<id>]");
+            throw new IllegalArgumentException("Новий раунд: /orders playtest start <нік> [нік…]. Звіт: /orders playtest [summary | <номер>]");
         if (rotation.candidates().isEmpty()) throw new IllegalArgumentException("Для порівняння ввімкніть orders.rotation.");
         var testers=new LinkedHashMap<String,String>();
         for (int i=2;i<args.length;i++) {
@@ -566,15 +573,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             // A board opened before the start would hide when this tester first looked at it.
             if (tester.getOpenInventory().getTopInventory().getHolder() instanceof OrdersMenu) tester.closeInventory();
         }
-        boolean lifeOn=plugin.getConfig().getBoolean("orders.life.enabled",false);
-        boolean engineOn=plugin.getConfig().getBoolean("orders.engine.enabled",false);
+        // Local events, other players and the shared building change the cards on their own.
+        var skewing=java.util.stream.Stream.of("life","engine","project").map(part->"orders."+part+".enabled")
+            .filter(path->plugin.getConfig().getBoolean(path)).toList();
         String variant=rotation.hasCarpentry(VillageTrade.TAIGA)?"B":"A";
         run(s,()->store.startPlaytest(variant,testers),used->{
             s.sendMessage(Component.text("Почався раунд на "+Playtest.SECONDS/60+" хв · варіант "+variant+" · "
                 +String.join(", ",testers.values())+". Звіт: /orders playtest",NamedTextColor.GOLD));
-            if (lifeOn || engineOn) s.sendMessage(Component.text(
-                "Увага: для чистого A/B-порівняння вимкніть orders.life.enabled і orders.engine.enabled у config.yml (див. ORDER-ALPHA-PLAYTEST.uk.md).",
-                NamedTextColor.YELLOW));
+            if (!skewing.isEmpty()) s.sendMessage(Component.text(
+                "Увага: для чистого порівняння вимкніть у config.yml: "+String.join(", ",skewing)+".",NamedTextColor.YELLOW));
             if (used) s.sendMessage(Component.text("У базі вже є внески або партії. Для чесного порівняння візьміть свіжу копію знімка.",NamedTextColor.RED));
         });
     }
@@ -595,7 +602,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
                     s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
                     s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
-                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>… | summary | <id>] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд] · plaque [фонд]");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>… | summary | <номер>] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд] · plaque [фонд]");
                 }
                 case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
                 case "engine" -> explain(s, args.length > 1 ? pool(args[1]) : sharedPool());
