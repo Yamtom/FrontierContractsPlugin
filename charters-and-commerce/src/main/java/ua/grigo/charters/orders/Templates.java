@@ -319,8 +319,42 @@ final class Templates {
             between(s,"slots",1,54), between(s,"copies-per-sample",1,1000), between(s,"daily-copies",1,1000), between(s,"minutes",1,10080)*60L,
             between(s,"emeralds",0,2304), between(s,"emeralds-per-cost",0,2304),
             items(config,defaults,path+".scriptorium.materials"),
-            between(s,"discovery-reputation",0,10000), between(s,"idle-days",1,3650)*86400L);
+            between(s,"discovery-reputation",0,10000), between(s,"idle-days",1,3650)*86400L,
+            specialization(configuredSection(config,defaults,path+".scriptorium.specialization")));
         return new Services(keep, scriptorium, List.copyOf(goods));
+    }
+
+    private static Services.Specialization specialization(ConfigurationSection s) {
+        if (s == null || !s.getBoolean("enabled")) return Services.Specialization.NONE;
+        boolean strict = s.getBoolean("strict", false);
+        int specEm = between(s,"specialty-emerald-percent",10,400);
+        int specCp = between(s,"specialty-copies-percent",10,400);
+        int specTm = between(s,"specialty-time-percent",10,400);
+        int offEm = between(s,"off-specialty-emerald-percent",10,400);
+        int offCp = between(s,"off-specialty-copies-percent",10,400);
+        var biomes = new EnumMap<VillageTrade, Services.Specialty>(VillageTrade.class);
+        var list = s.getConfigurationSection("biomes");
+        if (list != null) for (String key : list.getKeys(false)) {
+            VillageTrade trade;
+            try {
+                trade = VillageTrade.valueOf(key.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Невідомий біом у orders.services.scriptorium.specialization.biomes: "+key);
+            }
+            var entry = list.getConfigurationSection(key);
+            if (entry == null) throw new IllegalArgumentException("Некоректна секція біому у specialization.biomes: "+key);
+            String title = required(entry,"title");
+            String summary = required(entry,"summary");
+            var enchants = new LinkedHashSet<String>();
+            for (String raw : entry.getStringList("enchantments")) {
+                String normalized = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+                if (!normalized.isEmpty()) enchants.add(normalized);
+            }
+            if (enchants.isEmpty()) throw new IllegalArgumentException(
+                "У orders.services.scriptorium.specialization.biomes."+key+".enchantments має бути хоча б один чар.");
+            biomes.put(trade, new Services.Specialty(title, summary, Set.copyOf(enchants)));
+        }
+        return new Services.Specialization(strict, specEm, specCp, specTm, offEm, offCp, biomes);
     }
 
     /** A key that is missing here and in the defaults is an error too: a forgotten price must not make the goods free. */

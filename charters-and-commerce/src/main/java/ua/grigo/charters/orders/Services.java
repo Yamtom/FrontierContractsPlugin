@@ -1,9 +1,12 @@
 package ua.grigo.charters.orders;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What a settlement does for a player who pays in advance. The result waits on the account when the time is up,
@@ -14,49 +17,125 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
     static final Services NONE=new Services(0,null,List.of());
 
     enum ScriptoriumState { AVAILABLE, TRANSCRIBING, READY, NEEDS_SAMPLE }
+    enum SpecialtyFit { SPECIALTY, NEUTRAL, OFF_SPECIALTY }
+    record Specialty(String title,String summary,Set<String> enchantments) {}
+    record Specialization(boolean strict,int specialtyEmeraldPercent,int specialtyCopiesPercent,
+                          int specialtyTimePercent,int offSpecialtyEmeraldPercent,int offSpecialtyCopiesPercent,
+                          Map<VillageTrade,Specialty> biomes) {
+        static final Specialization NONE=new Specialization(false,100,100,100,100,100,Map.of());
+        Specialization {
+            var copy=new EnumMap<VillageTrade,Specialty>(VillageTrade.class);
+            if (biomes!=null) copy.putAll(biomes);
+            biomes=Map.copyOf(copy);
+        }
+        boolean active() { return !biomes.isEmpty(); }
+        Specialty of(VillageTrade biome) { return biome==null ? null : biomes.get(biome); }
+        SpecialtyFit fit(VillageTrade biome,Book book) {
+            if (biome==null || biomes.isEmpty() || book==null) return SpecialtyFit.NEUTRAL;
+            var mine=biomes.get(biome);
+            if (mine!=null && mine.enchantments().contains(book.enchantment())) return SpecialtyFit.SPECIALTY;
+            for (var entry:biomes.values()) {
+                if (entry.enchantments().contains(book.enchantment())) return SpecialtyFit.OFF_SPECIALTY;
+            }
+            return SpecialtyFit.NEUTRAL;
+        }
+        List<VillageTrade> recommendedFor(Book book) {
+            if (book==null || biomes.isEmpty()) return List.of();
+            var list=new ArrayList<VillageTrade>();
+            for (var trade:VillageTrade.values()) {
+                var spec=biomes.get(trade);
+                if (spec!=null && spec.enchantments().contains(book.enchantment())) list.add(trade);
+            }
+            return List.copyOf(list);
+        }
+    }
     record ScriptoriumCard(ScriptoriumState state,long copiesLeft,long remainingSeconds,Map<String,Integer> price,
-                           long workSeconds,String discoverer,boolean quotaReached) {}
+                           long workSeconds,String discoverer,boolean quotaReached,SpecialtyFit fit) {}
     record ScriptoriumBadge(long usedSlots,int maxSlots,int activeForPlayer,int readyForPlayer,
-                            long soonestRemainingSeconds) {}
+                            long soonestRemainingSeconds,String specialtyTitle) {}
 
     /**
      * One sample allows a fixed number of copies. A book that has run out frees its slot and asks for a new sample.
      * reputation is per level and anvil cost, so a rare find counts for more than a common one.
      */
     record Scriptorium(int slots,int copiesPerSample,int dailyCopies,long seconds,int emeralds,int emeraldsPerCost,
-                       Map<String,Integer> materials,int reputation,long idleSeconds) {
+                       Map<String,Integer> materials,int reputation,long idleSeconds,Specialization specialization) {
+        Scriptorium(int slots,int copiesPerSample,int dailyCopies,long seconds,int emeralds,int emeraldsPerCost,
+                    Map<String,Integer> materials,int reputation,long idleSeconds) {
+            this(slots,copiesPerSample,dailyCopies,seconds,emeralds,emeraldsPerCost,materials,reputation,idleSeconds,
+                Specialization.NONE);
+        }
+        Scriptorium {
+            if (specialization==null) specialization=Specialization.NONE;
+        }
+        Specialty specialty(VillageTrade biome) { return specialization.of(biome); }
+        SpecialtyFit fit(VillageTrade biome,Book book) { return specialization.fit(biome,book); }
+        int copiesFor(VillageTrade biome,Book book) {
+            return switch (fit(biome,book)) {
+                case SPECIALTY -> Math.max(1,(int)Math.round(copiesPerSample*specialization.specialtyCopiesPercent()/100.0));
+                case OFF_SPECIALTY -> Math.max(1,(int)Math.round(copiesPerSample*specialization.offSpecialtyCopiesPercent()/100.0));
+                case NEUTRAL -> copiesPerSample;
+            };
+        }
+        long secondsFor(VillageTrade biome,Book book) {
+            return fit(biome,book)==SpecialtyFit.SPECIALTY
+                ? Math.max(1L,Math.round(seconds*specialization.specialtyTimePercent()/100.0))
+                : seconds;
+        }
         int reputation(Book book,int anvilCost) {
             return (int)Math.min(Integer.MAX_VALUE,(long)reputation*anvilCost*book.level());
         }
         int emeralds(Book book,int anvilCost) {
             return (int)Math.min(Integer.MAX_VALUE,emeralds+(long)emeraldsPerCost*anvilCost*book.level());
         }
+        int emeralds(Book book,int anvilCost,VillageTrade biome) {
+            int base=emeralds(book,anvilCost);
+            if (base==0) return 0;
+            return switch (fit(biome,book)) {
+                case SPECIALTY -> Math.max(1,(int)Math.round(base*specialization.specialtyEmeraldPercent()/100.0));
+                case OFF_SPECIALTY -> Math.max(1,(int)Math.round(base*specialization.offSpecialtyEmeraldPercent()/100.0));
+                case NEUTRAL -> base;
+            };
+        }
         /** Emeralds first, then the materials. */
         Map<String,Integer> price(Book book,int anvilCost) {
+            return price(book,anvilCost,null);
+        }
+        Map<String,Integer> price(Book book,int anvilCost,VillageTrade biome) {
             var price=new LinkedHashMap<String,Integer>();
-            int fee=emeralds(book,anvilCost);
+            int fee=emeralds(book,anvilCost,biome);
             if (fee>0) price.put(EMERALD,fee);
             price.putAll(materials);
             return price;
         }
         ScriptoriumCard describeCard(OrderStore.CatalogEntry entry,Long pendingReadyAt,int anvilCost,
                                      int copiesToday,long now) {
+            return describeCard(entry,pendingReadyAt,anvilCost,copiesToday,now,null);
+        }
+        ScriptoriumCard describeCard(OrderStore.CatalogEntry entry,Long pendingReadyAt,int anvilCost,
+                                     int copiesToday,long now,VillageTrade biome) {
+            var book=entry.book();
+            var fit=fit(biome,book);
+            long workSeconds=secondsFor(biome,book);
             if (pendingReadyAt!=null && pendingReadyAt<=now) {
-                return new ScriptoriumCard(ScriptoriumState.READY,entry.copiesLeft(),0,Map.of(),seconds,
-                    entry.discoverer(),copiesToday>=dailyCopies);
+                return new ScriptoriumCard(ScriptoriumState.READY,entry.copiesLeft(),0,Map.of(),workSeconds,
+                    entry.discoverer(),copiesToday>=dailyCopies,fit);
             }
             if (pendingReadyAt!=null) {
                 return new ScriptoriumCard(ScriptoriumState.TRANSCRIBING,entry.copiesLeft(),pendingReadyAt-now,
-                    Map.of(),seconds,entry.discoverer(),copiesToday>=dailyCopies);
+                    Map.of(),workSeconds,entry.discoverer(),copiesToday>=dailyCopies,fit);
             }
             if (entry.copiesLeft()>0) {
                 return new ScriptoriumCard(ScriptoriumState.AVAILABLE,entry.copiesLeft(),0,
-                    price(entry.book(),anvilCost),seconds,entry.discoverer(),copiesToday>=dailyCopies);
+                    price(book,anvilCost,biome),workSeconds,entry.discoverer(),copiesToday>=dailyCopies,fit);
             }
-            return new ScriptoriumCard(ScriptoriumState.NEEDS_SAMPLE,0,0,Map.of(),seconds,
-                entry.discoverer(),copiesToday>=dailyCopies);
+            return new ScriptoriumCard(ScriptoriumState.NEEDS_SAMPLE,0,0,Map.of(),workSeconds,
+                entry.discoverer(),copiesToday>=dailyCopies,fit);
         }
         ScriptoriumBadge describeBadge(long usedSlots,Map<String,Long> pendingWork,long now) {
+            return describeBadge(usedSlots,pendingWork,now,null);
+        }
+        ScriptoriumBadge describeBadge(long usedSlots,Map<String,Long> pendingWork,long now,VillageTrade biome) {
             int active=0, ready=0;
             long soonest=Long.MAX_VALUE;
             if (pendingWork!=null) {
@@ -71,7 +150,8 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
                     }
                 }
             }
-            return new ScriptoriumBadge(usedSlots,slots,active,ready,active>0?soonest:0);
+            var spec=specialty(biome);
+            return new ScriptoriumBadge(usedSlots,slots,active,ready,active>0?soonest:0,spec==null?null:spec.title());
         }
     }
     /** Goods made from the settlement's own stock. */
@@ -90,6 +170,15 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
     Sample checkSample(OrderStore store,String pool,Book book) throws SQLException {
         settlement(store,pool);
         require(!book.copy(),"Копія зі Скрипторію не може бути зразком.");
+        var biome=store.villageTrade(pool);
+        if (scriptorium.specialization().strict() && scriptorium.fit(biome,book)==SpecialtyFit.OFF_SPECIALTY) {
+            var mine=scriptorium.specialty(biome);
+            var recommended=scriptorium.specialization().recommendedFor(book).stream()
+                .map(VillageTrade::biomeLabel).toList();
+            String here=mine!=null ? " («"+mine.title()+"»)" : "";
+            String hint=recommended.isEmpty() ? "" : " Віднеси її в: "+String.join(", ",recommended)+".";
+            throw new IllegalArgumentException("Цей Скрипторій"+here+" не переписує такий чар."+hint);
+        }
         var entry=store.catalogEntry(pool,book);
         if (entry!=null && entry.copiesLeft()>0)
             throw new IllegalArgumentException("Ця книга вже є в каталозі. Залишилося копій: "+entry.copiesLeft()+".");
@@ -105,9 +194,11 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
     boolean giveSample(OrderStore store,String pool,String actor,String name,Book book,int anvilCost) throws SQLException {
         var sample=checkSample(store,pool,book);
         boolean first=sample.first();
+        var biome=store.villageTrade(pool);
         if (sample.replaces()!=null) store.withdraw(pool,sample.replaces());
-        store.addSample(pool,actor,name,book,scriptorium.copiesPerSample(),first?scriptorium.reputation(book,anvilCost):0,
-            scriptorium.materials(),first?scriptorium.seconds():0);
+        store.addSample(pool,actor,name,book,scriptorium.copiesFor(biome,book),
+            first?scriptorium.reputation(book,anvilCost):0,scriptorium.materials(),
+            first?scriptorium.secondsFor(biome,book):0);
         return first;
     }
 
@@ -121,8 +212,9 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
     }
     long orderCopy(OrderStore store,String pool,String actor,Book book,int anvilCost) throws SQLException {
         checkCopy(store,pool,actor,book);
+        var biome=store.villageTrade(pool);
         return store.startTranscription(null,pool,actor,book.enchantment(),book.level(),scriptorium.materials(),
-            EMERALD,scriptorium.emeralds(book,anvilCost),scriptorium.seconds()).id();
+            EMERALD,scriptorium.emeralds(book,anvilCost,biome),scriptorium.secondsFor(biome,book)).id();
     }
 
     /** The settlement never sells the last part of a stock goal: it pays for orders with it. */

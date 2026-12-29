@@ -23,6 +23,16 @@ enum VillageTrade {
 
     private String id() { return "region-"+name().toLowerCase(java.util.Locale.ROOT); }
 
+    String biomeLabel() {
+        return switch (this) {
+            case PLAINS -> "Рівнини";
+            case DESERT -> "Пустеля";
+            case SAVANNA -> "Савана";
+            case SNOWY -> "Засніжені рівнини";
+            case TAIGA -> "Тайга";
+        };
+    }
+
     OrderRotation.Candidate purchase(int desiredStock) {
         return new OrderRotation.Candidate(id()+"-buy",
             new Spec(label+" для села",Spec.Kind.SUPPLY,item,"","",quantity,payment,price,48,false,reason),desiredStock);
