@@ -126,8 +126,9 @@ final class OrderStore implements AutoCloseable {
             s.execute("PRAGMA synchronous=FULL");
             s.execute("PRAGMA foreign_keys=ON");
             try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
-            if (version.next() && version.getInt(1) > 3) throw new SQLException("Unsupported orders database version");
+                if (version.next() && version.getInt(1) > 4) throw new SQLException("Unsupported orders database version");
             }
+            db.setAutoCommit(false);
             s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,title TEXT,kind TEXT,target TEXT,origin TEXT,destination TEXT,goal INTEGER,reward TEXT,amount INTEGER,hours INTEGER,pool TEXT,ends INTEGER,done INTEGER DEFAULT 0,state TEXT DEFAULT 'OPEN')");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS deadlines ON orders(state,ends)");
@@ -138,6 +139,7 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS rotating_orders(order_id INTEGER PRIMARY KEY REFERENCES orders, pool TEXT NOT NULL, template TEXT NOT NULL)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS rotation_history ON rotating_orders(pool,template,order_id)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS settlement_funds(pool TEXT PRIMARY KEY)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_trade(pool TEXT PRIMARY KEY REFERENCES settlement_funds,profile TEXT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_starter_grants(pool TEXT PRIMARY KEY REFERENCES settlement_funds)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS payouts(order_id INTEGER REFERENCES orders,actor TEXT,n INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,order_id INTEGER REFERENCES orders,reward INTEGER NOT NULL)");
@@ -145,8 +147,43 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo_deadline(order_id INTEGER,actor TEXT,until INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_delivery(order_id INTEGER PRIMARY KEY REFERENCES orders,mode INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS personal(order_id INTEGER PRIMARY KEY REFERENCES orders,owner TEXT NOT NULL,pool TEXT NOT NULL,special INTEGER NOT NULL,created INTEGER NOT NULL)");
-            // Version 2: rewards are paid while an order is open, so a build that pays only at closing must not open this file.
-            s.execute("PRAGMA user_version=3");
+            if (number("SELECT count(*) FROM pragma_table_info('orders') WHERE name='reason'")==0)
+                s.executeUpdate("ALTER TABLE orders ADD COLUMN reason TEXT NOT NULL DEFAULT ''");
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS workshop_batches(
+                    batch_id INTEGER PRIMARY KEY, pool TEXT NOT NULL REFERENCES settlement_funds,
+                    recipe TEXT NOT NULL, input TEXT NOT NULL, consumed INTEGER NOT NULL CHECK(consumed>0),
+                    output TEXT NOT NULL, produced INTEGER NOT NULL CHECK(produced>0),
+                    started_at INTEGER NOT NULL, ready_at INTEGER NOT NULL CHECK(ready_at>started_at),
+                    completed_at INTEGER CHECK(completed_at>=ready_at))
+                """);
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS workshop_due ON workshop_batches(ready_at) WHERE completed_at IS NULL");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS workshop_history ON workshop_batches(pool,batch_id)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS workshop_active ON workshop_batches(pool) WHERE completed_at IS NULL");
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS workshop_contributors(
+                    pool TEXT NOT NULL REFERENCES settlement_funds,
+                    item TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    PRIMARY KEY(pool, item, actor))
+                """);
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS workshop_notices(
+                    batch_id INTEGER NOT NULL REFERENCES workshop_batches,
+                    actor TEXT NOT NULL,
+                    PRIMARY KEY(batch_id, actor))
+                """);
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS workshop_notices_actor ON workshop_notices(actor)");
+            // One row per item and period. It is not a player's contribution, so it stays out of ledger and reputation.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS consumption(id INTEGER PRIMARY KEY,pool TEXT NOT NULL,item TEXT NOT NULL,n INTEGER NOT NULL CHECK(n>0),utc INTEGER NOT NULL)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS consumption_history ON consumption(pool,utc)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_upkeep(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
+            s.execute("PRAGMA user_version=4");
+            db.commit();
+            db.setAutoCommit(true);
+        } catch (SQLException e) {
+            db.close();
+            throw e;
         }
     }
     public void close() throws SQLException { db.close(); }
@@ -227,6 +264,18 @@ final class OrderStore implements AutoCloseable {
             WHERE r.pool=? AND o.state='OPEN'
             """,pool);
     }
+    long projectedStock(String pool,String item,long replacedOrder) throws SQLException {
+        long incoming=number("""
+            SELECT coalesce(sum(goal-done),0) FROM orders
+            WHERE pool=? AND target IN (?,?) AND kind IN ('SUPPLY','CRAFT','HUNT','FISH','DELIVER')
+                AND (kind NOT IN ('HUNT','FISH') OR target=?) AND state='OPEN' AND ends>? AND id<>?
+            """,pool,item,"ITEM:"+item,"ITEM:"+item,now(),replacedOrder);
+        long inProduction=number("""
+            SELECT coalesce(sum(produced),0) FROM workshop_batches
+            WHERE pool=? AND output=? AND completed_at IS NULL
+            """,pool,item);
+        return quantity(fund(pool),item)+incoming+inProduction;
+    }
     long lastRotationOrder(String pool,String template) throws SQLException {
         return number("SELECT coalesce(max(order_id),0) FROM rotating_orders WHERE pool=? AND template=?",pool,template);
     }
@@ -261,12 +310,16 @@ final class OrderStore implements AutoCloseable {
     /** A special reward is a bonus on top of the fund; an ordinary one is reserved from it. */
     long personalBudget(String pool,String item,int percent) throws SQLException {
         long free=quantity(fund(pool),item);
-        long reserved=number("""
-            SELECT coalesce(sum(o.amount-coalesce((SELECT sum(n) FROM payouts WHERE order_id=o.id),0)),0)
-            FROM orders o JOIN personal p ON p.order_id=o.id
-            WHERE o.pool=? AND o.reward=? AND o.state='OPEN' AND p.special=0
-            """,pool,item);
+        long reserved=reservedRewards(pool,item,true);
         return Math.max(0,(free+reserved)*percent/100-reserved);
+    }
+    long reservedRewards(String pool,String item,boolean personalOnly) throws SQLException {
+        return number("""
+            SELECT coalesce(sum(o.amount-coalesce((SELECT sum(n) FROM payouts WHERE order_id=o.id),0)),0)
+            FROM orders o LEFT JOIN personal p ON p.order_id=o.id
+            WHERE o.pool=? AND o.reward=? AND o.state='OPEN' AND coalesce(p.special,0)=0
+                AND (?=0 OR p.order_id IS NOT NULL)
+            """,pool,item,personalOnly?1:0);
     }
     long publishPersonal(String pool,String owner,boolean special,Spec spec) throws SQLException {
         long id=special?insert(pool,spec):publish(pool,spec);
@@ -324,6 +377,70 @@ final class OrderStore implements AutoCloseable {
     void registerSettlement(String pool) throws SQLException {
         update("INSERT OR IGNORE INTO settlement_funds VALUES(?)",pool);
     }
+    boolean registerVillageTrade(String pool,VillageTrade profile) throws SQLException {
+        registerSettlement(pool);
+        return update("INSERT OR IGNORE INTO village_trade VALUES(?,?)",pool,profile.name())==1;
+    }
+    VillageTrade villageTrade(String pool) throws SQLException {
+        return query("SELECT profile FROM village_trade WHERE pool=?",r->VillageTrade.valueOf(r.getString(1)),pool)
+            .stream().findFirst().orElse(null);
+    }
+    List<OrderRotation.Candidate> villageCatalog(String pool) throws SQLException {
+        var profile=villageTrade(pool);
+        return profile==null ? List.of() : profile.catalog();
+    }
+    boolean regionalOrderOpen(String pool,long except) throws SQLException {
+        return number("""
+            SELECT EXISTS(SELECT 1 FROM rotating_orders r JOIN orders o ON o.id=r.order_id
+              WHERE r.pool=? AND r.template LIKE 'region-%' AND o.state='OPEN' AND o.id<>?)
+            """,pool,except)!=0;
+    }
+
+    record Batch(long id,String pool,String output,int produced,long readyAt) {}
+    private static Batch batch(ResultSet r) throws SQLException {
+        return new Batch(r.getLong("batch_id"),r.getString("pool"),r.getString("output"),
+            r.getInt("produced"),r.getLong("ready_at"));
+    }
+    Batch pendingBatch(String pool) throws SQLException {
+        return query("""
+            SELECT * FROM workshop_batches WHERE pool=? AND completed_at IS NULL ORDER BY ready_at LIMIT 1
+            """,OrderStore::batch,pool).stream().findFirst().orElse(null);
+    }
+    long completedBatchCount(String pool) throws SQLException {
+        return number("SELECT count(*) FROM workshop_batches WHERE pool=? AND completed_at IS NOT NULL",pool);
+    }
+    /** Called on the SQLite writer inside the rotation transaction. Only free stock can be consumed. */
+    void startBatch(String pool,OrderRotation.Recipe recipe,long seconds) throws SQLException {
+        long started=now();
+        int inserted=update("""
+            INSERT INTO workshop_batches(pool,recipe,input,consumed,output,produced,started_at,ready_at)
+            SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS
+              (SELECT 1 FROM workshop_batches WHERE pool=? AND completed_at IS NULL)
+            """,pool,recipe.id(),recipe.input(),recipe.consumed(),recipe.output(),recipe.produced(),
+                started,Math.addExact(started,seconds),pool);
+        if (inserted==1) {
+            long batchId=number("SELECT last_insert_rowid()");
+            debit(fund(pool),recipe.input(),recipe.consumed());
+            update("""
+                INSERT OR IGNORE INTO workshop_notices(batch_id,actor)
+                SELECT ?,actor FROM workshop_contributors WHERE pool=? AND item=?
+                """,batchId,pool,recipe.input());
+            if (quantity(fund(pool),recipe.input())<recipe.consumed()) {
+                update("DELETE FROM workshop_contributors WHERE pool=? AND item=?",pool,recipe.input());
+            }
+        }
+    }
+    /** Settle even empty or disabled pools. The recipe and deadline were fixed at debit time. */
+    void finishBatches() throws SQLException {
+        long time=now();
+        var due=query("""
+            SELECT * FROM workshop_batches WHERE completed_at IS NULL AND ready_at<=? ORDER BY ready_at,batch_id
+            """,OrderStore::batch,time);
+        for (var batch:due) {
+            if (update("UPDATE workshop_batches SET completed_at=? WHERE batch_id=? AND completed_at IS NULL",
+                    time,batch.id())==1) credit(fund(batch.pool()),batch.output(),batch.produced());
+        }
+    }
     /** Moves everything recorded under an old settlement ID to its current one; does nothing the second time. */
     void adoptPool(String old,String pool) throws SQLException {
         if (old.equals(pool) || number("SELECT count(*) FROM settlement_funds WHERE pool=?",old)==0) return;
@@ -334,9 +451,16 @@ final class OrderStore implements AutoCloseable {
         update("UPDATE ledger SET settlement_id=? WHERE settlement_id=?",pool,old);
         update("UPDATE rotating_orders SET pool=? WHERE pool=?",pool,old);
         update("UPDATE personal SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE workshop_batches SET pool=? WHERE pool=?",pool,old);
+        update("INSERT OR IGNORE INTO workshop_contributors SELECT ?,item,actor FROM workshop_contributors WHERE pool=?",pool,old);
+        update("DELETE FROM workshop_contributors WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_starter_grants SELECT ? FROM village_starter_grants WHERE pool=?",pool,old);
         update("DELETE FROM village_starter_grants WHERE pool=?",old);
         update("DELETE FROM village_income WHERE pool=?",old);
+        update("UPDATE consumption SET pool=? WHERE pool=?",pool,old);
+        update("DELETE FROM village_upkeep WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_trade SELECT ?,profile FROM village_trade WHERE pool=?",pool,old);
+        update("DELETE FROM village_trade WHERE pool=?",old);
         update("DELETE FROM settlement_funds WHERE pool=?",old);
     }
     boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
@@ -376,6 +500,32 @@ final class OrderStore implements AutoCloseable {
             if (room>0) credit(fund(pool),entry.getKey(),Math.min(room,stock.amount()));
         }
         update("INSERT INTO village_income VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,now());
+    }
+    /**
+     * True once per period. Like income, missed periods do not pile up. The first sight only starts the clock, and so
+     * does a time from the future, left by a wrong system clock.
+     */
+    boolean upkeepDue(String pool,long periodSeconds) throws SQLException {
+        long last=lastUpkeep(pool), age=now()-last;
+        if (last!=0 && age>=0 && age<periodSeconds) return false;
+        update("INSERT INTO village_upkeep VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,now());
+        return last!=0 && age>=0;
+    }
+    /** 0 for a settlement whose clock has not started. */
+    long lastUpkeep(String pool) throws SQLException {
+        return number("SELECT coalesce(max(last),0) FROM village_upkeep WHERE pool=?",pool);
+    }
+    /** Called inside the rotation transaction. Takes free stock only: reserved rewards have already left the fund. */
+    void consume(String pool,Map<String,Integer> needs) throws SQLException {
+        for (var need:needs.entrySet()) {
+            debit(fund(pool),need.getKey(),need.getValue());
+            update("INSERT INTO consumption(pool,item,n,utc) VALUES(?,?,?,?)",pool,need.getKey(),need.getValue(),now());
+        }
+    }
+    /** What the settlement used up on itself during the last day. */
+    List<Balance> consumed(String pool) throws SQLException {
+        return query("SELECT item,sum(n) FROM consumption WHERE pool=? AND utc>? AND utc<=? GROUP BY item ORDER BY item",
+            r -> new Balance(r.getString(1),r.getLong(2)),pool,now()-86400,now());
     }
     List<String> fundedSettlements() throws SQLException {
         return query("""
@@ -421,14 +571,14 @@ final class OrderStore implements AutoCloseable {
         return (int)number("SELECT coalesce(max(mode),0) FROM village_delivery WHERE order_id=?",id);
     }
     private long insert(String pool,Spec s) throws SQLException {
-        update("INSERT INTO orders(title,kind,target,origin,destination,goal,reward,amount,hours,pool,ends) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            s.title(),s.kind().name(),s.target(),s.origin(),s.destination(),s.goal(),s.reward(),s.amount(),s.hours(),pool,now()+s.hours()*3600L);
+        update("INSERT INTO orders(title,kind,target,origin,destination,goal,reward,amount,hours,pool,ends,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            s.title(),s.kind().name(),s.target(),s.origin(),s.destination(),s.goal(),s.reward(),s.amount(),s.hours(),pool,now()+s.hours()*3600L,s.reason());
         return number("SELECT last_insert_rowid()");
     }
     private Order row(ResultSet r) throws SQLException {
         return new Order(r.getLong("id"),new Spec(r.getString("title"),Spec.Kind.valueOf(r.getString("kind")),r.getString("target"),
             r.getString("origin"),r.getString("destination"),r.getInt("goal"),r.getString("reward"),r.getInt("amount"),r.getInt("hours"),
-            r.getString("kind").equals("DELIVER") && deliveryMode(r.getLong("id"))==2),
+            r.getString("kind").equals("DELIVER") && deliveryMode(r.getLong("id"))==2,r.getString("reason")),
             r.getString("pool"),r.getLong("ends"),r.getInt("done"),r.getString("state"));
     }
     List<Order> board(int page) throws SQLException {
@@ -505,6 +655,7 @@ final class OrderStore implements AutoCloseable {
         update("INSERT INTO payouts VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",o.id,actor,due);
     }
     record Notice(Order order,long reward) {}
+    record WorkshopNotice(long batchId,String pool,String output,int produced) {}
     boolean hasNotices(String actor) throws SQLException {
         return number("SELECT count(*) FROM notices WHERE actor=?",actor)>0;
     }
@@ -515,6 +666,26 @@ final class OrderStore implements AutoCloseable {
         for (var row:rows) result.add(new Notice(order(row[0]),row[1]));
         if (!rows.isEmpty()) update("DELETE FROM notices WHERE actor=?",actor);
         return result;
+    }
+    boolean hasWorkshopNotices(String actor) throws SQLException {
+        return number("""
+            SELECT count(*) FROM workshop_notices n
+            JOIN workshop_batches b ON b.batch_id=n.batch_id
+            WHERE n.actor=? AND b.completed_at IS NOT NULL
+            """,actor)>0;
+    }
+    /** Returns and removes finished workshop notices waiting for this player. */
+    List<WorkshopNotice> takeWorkshopNotices(String actor) throws SQLException {
+        var rows=query("""
+            SELECT b.batch_id,b.pool,b.output,b.produced
+            FROM workshop_notices n JOIN workshop_batches b ON b.batch_id=n.batch_id
+            WHERE n.actor=? AND b.completed_at IS NOT NULL
+            ORDER BY b.completed_at,b.batch_id
+            """,r->new WorkshopNotice(r.getLong(1),r.getString(2),r.getString(3),r.getInt(4)),actor);
+        for (var row:rows) {
+            update("DELETE FROM workshop_notices WHERE batch_id=? AND actor=?",row.batchId(),actor);
+        }
+        return rows;
     }
     int contribute(long id,String actor,Spec.Kind kind,int requested) throws SQLException {
         positive(requested);
@@ -550,7 +721,13 @@ final class OrderStore implements AutoCloseable {
         }
         long reputationBefore=reputation(o.pool,actor);
         update("INSERT INTO ledger(order_id,actor,settlement_id,item,n,utc) VALUES(?,?,?,?,?,?)",id,actor,o.pool,o.spec.itemKey(),n,now());
-        if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) credit(fund(o.pool),o.spec.itemKey(),n);
+        if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
+            credit(fund(o.pool),o.spec.itemKey(),n);
+            update("""
+                INSERT OR IGNORE INTO workshop_contributors(pool,item,actor)
+                SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM settlement_funds WHERE pool=?)
+                """,o.pool,o.spec.itemKey(),actor,o.pool);
+        }
         update("UPDATE orders SET done=done+? WHERE id=?",n,id);
         pay(o,actor,(long)o.spec.amount()*contributed(id,actor)/o.spec.goal());
         long total=reputation(o.pool,actor);

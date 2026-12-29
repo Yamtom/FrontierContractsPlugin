@@ -39,6 +39,13 @@ orders:
     enabled: true
     pool: system
     slots: 2
+    # Тільки тайга. За замовчуванням 4 ялинові колоди дають 16 дощок (за 16 бруківки). Вимкнення зупиняє нові партії.
+    carpentry:
+      enabled: true
+      batch-seconds: 300
+      input-logs: 4
+      output-planks: 16
+      plank-trade-stone: 16
     # Картку без жодного внеску через стільки годин замінює інша, якщо фонд може її оплатити. 0 вимикає.
     stale-hours: 6
     # Цільові запаси впливають на пріоритет. Що менша частка заповнення, то вищий пріоритет.
@@ -50,13 +57,23 @@ orders:
         COBBLESTONE: {amount: 16, cap: 64}
         OAK_LOG: {amount: 6, cap: 32}
         WHEAT: {amount: 8, cap: 32}
+    # Раз на period-hours громада витрачає percent % цілі кожного запасу, але лишає щонайменше keep-percent % цілі.
+    # Діє в кожному фонді ротації, також у спільному. Зарезервована оплата гравців недоторканна.
+    # Без витрат село з повними запасами більше нічого не просить.
+    consumption:
+      enabled: true
+      period-hours: 24
+      percent: 25
+      keep-percent: 50
     stock-goals:
       logs-for-stone: 128
       wheat-for-logs: 64
       stone-for-wheat: 128
     templates:
+      # reason — необов’язкове пояснення потреби, один рядок до 48 символів.
       logs-for-stone:
         title: Дубові колоди для громади
+        reason: Будівельникам бракує балок для мосту
         kind: SUPPLY
         target: OAK_LOG
         goal: 16
@@ -65,6 +82,7 @@ orders:
         hours: 48
       wheat-for-logs:
         title: Пшениця для громади
+        reason: Пекар готує хліб для села
         kind: SUPPLY
         target: WHEAT
         goal: 24
@@ -73,6 +91,7 @@ orders:
         hours: 48
       stone-for-wheat:
         title: Бруківка для громади
+        reason: Муляр ремонтує сільську криницю
         kind: SUPPLY
         target: COBBLESTONE
         goal: 32
@@ -84,6 +103,7 @@ orders:
 templates:
   wood:
     title: Постачання деревини
+    reason: Майстри зводять новий амбар
     kind: SUPPLY
     target: OAK_LOG
     goal: 128
@@ -92,6 +112,7 @@ templates:
     hours: 168
   tools:
     title: Постачання кам’яних кирок
+    reason: У каменярів зносилися інструменти
     kind: CRAFT
     target: STONE_PICKAXE
     goal: 8
@@ -100,6 +121,7 @@ templates:
     hours: 48
   haul:
     title: Доставити камінь
+    reason: Каменярі чекають на вантаж біля мосту
     kind: DELIVER
     team: false # true — для виконання маршруту потрібно щонайменше двоє
     target: STONE
@@ -111,6 +133,7 @@ templates:
     hours: 72
   survey:
     title: Відвідати рівнини
+    reason: Картограф шукає місце для нових полів
     kind: EXPLORE
     biome: minecraft:plains
     # Для цілі за координатами замініть biome на to (як у haul).
@@ -120,6 +143,7 @@ templates:
     hours: 24
   patrol:
     title: Полювання на зомбі
+    reason: Варта просить захистити нічну дорогу
     kind: HUNT
     target: ZOMBIE
     goal: 12
@@ -128,6 +152,7 @@ templates:
     hours: 48
   catch:
     title: Наловити тріски
+    reason: Рибалці бракує улову для коптильні
     kind: FISH
     target: COD
     goal: 16

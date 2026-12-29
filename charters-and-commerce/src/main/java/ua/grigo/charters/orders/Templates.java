@@ -86,7 +86,8 @@ final class Templates {
                 }
             }
             result.put(id,new Spec(required(s,"title"),kind,target,origin,destination,s.getInt("goal"),
-                material(required(s,"reward")).name(),s.getInt("amount"),s.getInt("hours"),s.getBoolean("team",false)));
+                material(required(s,"reward")).name(),s.getInt("amount"),s.getInt("hours"),s.getBoolean("team",false),
+                resolveReason(root,s,id)));
         }
         return result;
     }
@@ -127,9 +128,28 @@ final class Templates {
             }
             candidates.add(new OrderRotation.Candidate(id, spec, target));
         }
+        var setup = OrderRotation.configuredCarpentry(
+            config.getBoolean(path+"carpentry.enabled",true),
+            config.getInt(path+"carpentry.batch-seconds",(int)OrderRotation.DEFAULT_CARPENTRY_SECONDS),
+            config.getInt(path+"carpentry.input-logs",OrderRotation.CARPENTRY.consumed()),
+            config.getInt(path+"carpentry.output-planks",OrderRotation.CARPENTRY.produced()),
+            config.getInt(path+"carpentry.plank-trade-stone",OrderRotation.DEFAULT_PLANK_TRADE_STONE));
         return new OrderRotation(pool, slots, List.copyOf(candidates),
             income(configuredSection(config,defaults,path+"income")),
-            Math.max(0,config.getInt(path+"stale-hours",6))*3600L);
+            Math.max(0,config.getInt(path+"stale-hours",6))*3600L,setup.seconds(),
+            upkeep(configuredSection(config,defaults,path+"consumption")),
+            setup.recipe(),setup.plankTrade());
+    }
+
+    private static String resolveReason(ConfigurationSection root,ConfigurationSection templateSection,String id) {
+        String defaultReason="";
+        if (root.getRoot()!=null && root.getRoot().getDefaults()!=null) {
+            String curPath=root.getCurrentPath();
+            String defPrefix=(curPath==null || curPath.isEmpty()) ? "templates." : curPath+".templates.";
+            defaultReason=root.getRoot().getDefaults().getString(defPrefix+id+".reason","");
+        }
+        return OrderRotation.resolveReason(templateSection.isSet("reason"),
+            templateSection.getString("reason",""),defaultReason);
     }
 
     private static boolean atRate(Spec spec,String item,int goal,String reward,int amount) {
@@ -138,7 +158,7 @@ final class Templates {
     }
 
     private static Spec withReward(Spec s,int amount) {
-        return new Spec(s.title(),s.kind(),s.target(),s.origin(),s.destination(),s.goal(),s.reward(),amount,s.hours());
+        return s.resized(s.title(),s.goal(),s.reward(),amount,s.hours());
     }
 
     static OrderStore.Rules reputation(ConfigurationSection config) {
@@ -174,7 +194,8 @@ final class Templates {
             if (!(entry.get("goal") instanceof Integer goal) || goal < 1 || title.isEmpty()) {
                 throw new IllegalArgumentException("Перевірте orders.personal.special.items: " + title);
             }
-            specialItems.add(new OrderRotation.SpecialItem(title, target, goal));
+            specialItems.add(new OrderRotation.SpecialItem(title, target, goal,
+                entry.get("reason") instanceof String reason ? reason : ""));
         }
         return new OrderRotation.Personal(hours*3600L, sizes, bonus,
             config.getInt(path+"special.min-rank"), specialHours*3600L,
@@ -195,6 +216,14 @@ final class Templates {
             items.put(material(name).name(), new OrderRotation.Stock(amount, cap));
         }
         return new OrderRotation.Income(hours*3600L, Map.copyOf(items));
+    }
+
+    private static OrderRotation.Upkeep upkeep(ConfigurationSection section) {
+        if (section == null || !section.getBoolean("enabled", true)) return OrderRotation.Upkeep.NONE;
+        int hours = section.getInt("period-hours", 24), percent = section.getInt("percent", 25), keep = section.getInt("keep-percent", 50);
+        if (hours < 1 || percent < 1 || percent > 100 || keep < 0 || keep > 99) throw new IllegalArgumentException(
+            "Перевірте orders.rotation.consumption: period-hours від 1, percent 1–100, keep-percent 0–99.");
+        return new OrderRotation.Upkeep(hours*3600L, percent, keep);
     }
 
     private static ConfigurationSection configuredSection(ConfigurationSection config, ConfigurationSection defaults, String path) {
