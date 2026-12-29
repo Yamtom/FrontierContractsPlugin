@@ -5,6 +5,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.Sign;
 import org.bukkit.block.Bell;
 import org.bukkit.block.TileState;
+import org.bukkit.block.sign.Side;
 import org.bukkit.command.*;
 import org.bukkit.entity.*;
 import org.bukkit.event.*;
@@ -39,6 +40,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private Map<String,Spec> templates;
     private OrderRotation rotation;
     private OrderEngine engine;
+    private Project project;
     private OrderRotation.Personal personal;
     private Services services;
     private final Map<UUID,OrderStore.Order> tracking=new HashMap<>();
@@ -52,12 +54,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private volatile List<String> knownPools=List.of("system");
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
-    private NamespacedKey receipt, selected, boardKey, boardPoolKey, surveyKey;
+    private NamespacedKey receipt, selected, boardKey, boardPoolKey, surveyKey, plaqueKey;
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
         rotation=Templates.rotation(plugin.getConfig(),templates);
-        engine=new OrderEngine(rotation,Templates.tuning(plugin.getConfig()));
+        project=Templates.project(plugin.getConfig(),rotation);
+        engine=new OrderEngine(rotation,Templates.tuning(plugin.getConfig()),project);
         personal=Templates.personal(plugin.getConfig());
         services=Templates.services(plugin.getConfig());
         Class.forName("org.sqlite.JDBC");
@@ -65,13 +68,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.rules(Templates.reputation(plugin.getConfig()));
         store.delivery(plugin.getConfig().getInt("orders.delivery.minutes"),
             Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
-        store.transaction(this::refreshOrders);
+        store.transaction(()->{store.rewritePlaques();return refreshOrders();});
         // These keys also occur in playerdata and signs created by the first preview.
         receipt=NamespacedKey.fromString("chartersorders:inventory_receipt");
         selected=NamespacedKey.fromString("chartersorders:selected");
         boardKey=NamespacedKey.fromString("chartersorders:board");
         boardPoolKey=NamespacedKey.fromString("chartersorders:board_pool");
         surveyKey=NamespacedKey.fromString("chartersorders:survey_start");
+        plaqueKey=NamespacedKey.fromString("chartersorders:project_plaque");
         var cmd=Objects.requireNonNull(plugin.getCommand("orders"));
         cmd.setExecutor(this);
         cmd.setTabCompleter(this);
@@ -79,6 +83,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         for(Player p:Bukkit.getOnlinePlayers()) restore(p);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             submit(this::refreshOrders,unused->{},this::logFailure);
+            submitRead(store::stalePlaques,plaques->plaques.forEach(this::writePlaque),this::logFailure);
             submit(store::expireCargo,loads->loads.forEach(load->{
                 var uuid=UUID.fromString(load.actor());
                 carried.remove(uuid);
@@ -133,12 +138,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private <T> void runRead(CommandSender who,OrderStore.Work<T> work,Consumer<T> ok) {
         submitRead(work,ok,e->report(who,e));
     }
-    private record PendingNotices(List<OrderStore.Notice> orders, List<OrderStore.WorkshopNotice> workshop, List<OrderStore.Finished> work) {}
+    private record PendingNotices(List<OrderStore.Notice> orders, List<OrderStore.WorkshopNotice> workshop,
+                                  List<OrderStore.Finished> work, List<OrderStore.ProjectNotice> building) {}
     private void deliverNotices(Player p) {
         String actor=actor(p);
-        submitRead(()->store.hasNotices(actor) || store.hasWorkshopNotices(actor) || store.hasFinishedWork(actor),has->{
+        submitRead(()->store.hasNotices(actor) || store.hasWorkshopNotices(actor) || store.hasFinishedWork(actor)
+                || store.hasProjectNotices(actor),has->{
             if (!has || !p.isOnline()) return;
-            submit(()->new PendingNotices(store.takeNotices(actor),store.takeWorkshopNotices(actor),store.claimFinishedWork(actor)),pending->{
+            submit(()->new PendingNotices(store.takeNotices(actor),store.takeWorkshopNotices(actor),store.claimFinishedWork(actor),
+                store.takeProjectNotices(actor)),pending->{
                 if (!p.isOnline()) return;
                 for (var notice:pending.orders()) {
                     var o=notice.order();
@@ -162,6 +170,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         .append(Items.count(done.item(),done.n()).color(NamedTextColor.GOLD))
                         .append(Component.text(". Забрати: дошка → «Мій рахунок».",NamedTextColor.GRAY)));
                 }
+                if (project.enabled()) for (var news:pending.building()) {
+                    p.sendMessage(Component.text(poolDisplayName(news.pool())+" · «"+project.title()+"» "
+                            +(news.last() ? "збудовано!"+(project.stockBonusPercent()>0 ? " Тепер село триматиме більші запаси." : "") : "· етап «"+stageTitle(news.stage()-1)+"» завершено. Далі: «"+stageTitle(news.stage())+"»."),NamedTextColor.GREEN)
+                        .append(Component.text(" Твій внесок: "+news.own()+" із "+project.total(news.last() ? news.stage() : project.stages().size())+".",NamedTextColor.GOLD)));
+                }
+                if (project.enabled() && !pending.building().isEmpty()) p.playSound(p.getLocation(),Sound.BLOCK_ANVIL_USE,0.5f,1.2f);
             },this::logFailure);
         },this::logFailure);
     }
@@ -312,6 +326,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 var j = detail.journal();
                 s.sendMessage(Component.text("Журнал: SINK " + j.sinkItems()
                     + " · витрати " + j.consumedItems()
+                    + " · будівництво " + j.projectConsumed()
                     + " · переписи " + j.activeTranscriptions() + "/" + j.readyTranscriptions() + "/" + j.claimedTranscriptions()
                     + " · звірка " + (j.closedOrderDiscrepancies() == 0 ? "OK" : "ПОМИЛКИ (" + j.closedOrderDiscrepancies() + ")"),
                     j.closedOrderDiscrepancies() == 0 ? NamedTextColor.GRAY : NamedTextColor.RED));
@@ -381,6 +396,72 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     .append(Component.text(" · " + orders + " · " + stockSummary(r.stock()), NamedTextColor.GRAY)));
             }
         });
+    }
+    private String stageTitle(int stage) {
+        return stage>=0 && stage<project.stages().size() ? project.stages().get(stage).title() : String.valueOf(stage+1);
+    }
+    /** Makes the sign in front of the administrator name the people who build the village's project. */
+    private void bindPlaque(CommandSender s,String[] args) {
+        admin(s);
+        var p=player(s);
+        if (!project.enabled()) throw new IllegalArgumentException("Проєкт вимкнено: перевірте orders.project у config.yml.");
+        var block=p.getTargetBlockExact(5);
+        if (block==null || !(block.getState() instanceof Sign sign)) throw new IllegalArgumentException("Подивіться на табличку в межах п’яти блоків.");
+        if (sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) throw new IllegalArgumentException("Ця табличка вже є дошкою замовлень.");
+        var village=args.length>1 ? null : VillageFunds.find(block);
+        String pool=args.length>1 ? pool(args[1]) : village==null ? null : village.pool();
+        if (pool==null) throw new IllegalArgumentException("Табличка стоїть поза селом. Вкажіть фонд: /orders plaque ФОНД");
+        if (pool.equals(sharedPool())) throw new IllegalArgumentException("Спільний фонд нічого не будує. Вкажіть фонд села.");
+        String place=block.getWorld().getUID()+";"+block.getX()+";"+block.getY()+";"+block.getZ();
+        run(s,()->store.bindPlaque(pool,Project.STOREHOUSE,place),known->{
+            if (!known) {s.sendMessage("У цього поселення ще немає проєкту. Спершу відкрийте його дошку.");return;}
+            if (!(block.getState() instanceof Sign now)) {s.sendMessage("Табличку прибрали.");return;}
+            now.getPersistentDataContainer().set(plaqueKey,PersistentDataType.STRING,pool);
+            now.update();
+            s.sendMessage("Табличку проєкту «"+project.title()+"» прив’язано до "+pool+". Напис з’явиться за кілька секунд.");
+        });
+    }
+    /** Runs again until the sign shows the current stage, also after a restart. */
+    private void writePlaque(OrderStore.Plaque plaque) {
+        var at=plaque.place().split(";");
+        var world=Bukkit.getWorld(UUID.fromString(at[0]));
+        if (world==null || !project.enabled()) return;
+        int x=Integer.parseInt(at[1]), y=Integer.parseInt(at[2]), z=Integer.parseInt(at[3]);
+        world.getChunkAtAsync(x>>4,z>>4,false).thenAccept(chunk->{
+            if (chunk==null || !plugin.isEnabled()) return;
+            boolean written=world.getBlockAt(x,y,z).getState() instanceof Sign sign && writePlaque(sign,plaque);
+            submit(()->{store.plaqueDone(plaque,written);return null;},unused->{},this::logFailure);
+        });
+    }
+    /** False if this is no longer the plaque: someone may have broken it and put up a sign of their own. */
+    private boolean writePlaque(Sign sign,OrderStore.Plaque plaque) {
+        var tags=sign.getPersistentDataContainer();
+        if (!tags.has(plaqueKey,PersistentDataType.STRING) || tags.has(boardKey,PersistentDataType.BYTE)) return false;
+        var site=plaque.site();
+        int people=plaque.contributors().size();
+        // Reading a name may need the player's file, so only those that fit are looked up.
+        var names=plaque.contributors().stream().limit(site.done() ? 7 : 0).map(who->playerName(who.actor())).toList();
+        var lines=new ArrayList<Component>();
+        lines.add(Component.text(project.title(),NamedTextColor.GOLD));
+        if (site.done()) names.stream().limit(3).forEach(name->lines.add(Component.text(name)));
+        else lines.addAll(List.of(Component.text("Етап "+(site.stage()+1)+" з "+project.stages().size()),
+            Component.text(stageTitle(site.stage())),Component.text("ПКМ · подробиці")));
+        var back=new ArrayList<Component>();
+        if (site.done()) {
+            names.stream().skip(3).limit(people>7 ? 3 : 4).forEach(name->back.add(Component.text(name)));
+            if (people>7) back.add(Component.text("і ще "+(people-6)));
+        }
+        for (int i=0;i<4;i++) {
+            sign.getSide(Side.FRONT).line(i,i<lines.size()?lines.get(i):Component.empty());
+            sign.getSide(Side.BACK).line(i,i<back.size()?back.get(i):Component.empty());
+        }
+        sign.setWaxed(true);
+        tags.set(plaqueKey,PersistentDataType.STRING,site.pool());
+        return sign.update();
+    }
+    private static String playerName(String actor) {
+        var name=Bukkit.getOfflinePlayer(UUID.fromString(actor)).getName();
+        return name==null ? "Мандрівник" : name;
     }
     /** The engine's own account of what it sees in one settlement and why it asks what it asks. */
     private void explain(CommandSender s,String pool) {
@@ -480,7 +561,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
                     s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
                     s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
-                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>…] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>…] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд] · plaque [фонд]");
                 }
                 case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
                 case "engine" -> explain(s, args.length > 1 ? pool(args[1]) : sharedPool());
@@ -493,6 +574,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     if(action.equals("info")) runRead(s,()->store.order(id),o->describe(o).forEach(s::sendMessage));
                     else track(player(s),id);
                 }
+                case "plaque" -> bindPlaque(s,args);
                 case "board" -> {
                     admin(s);var p=player(s);
                     String targetPool=args.length>1?pool(args[1]):null;
@@ -501,6 +583,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     if (!(state instanceof Sign) && !(state instanceof Bell))
                         throw new IllegalArgumentException("Подивіться на табличку або дзвін у межах п’яти блоків.");
                     var tile=(TileState)state;
+                    if (tile.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING))
+                        throw new IllegalArgumentException("Ця табличка показує проєкт. Поставте для дошки іншу.");
                     tile.getPersistentDataContainer().set(boardKey,PersistentDataType.BYTE,(byte)1);
                     if (targetPool==null) tile.getPersistentDataContainer().remove(boardPoolKey);
                     else tile.getPersistentDataContainer().set(boardPoolKey,PersistentDataType.STRING,targetPool);
@@ -568,7 +652,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
                 "deposit", "wallet", "claim", "recover", "fund", "balance"));
             if (s.hasPermission("orders.admin")) {
-                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "seed", "publish", "cancel", "board"));
+                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "seed", "publish", "cancel", "board", "plaque"));
             }
             String prefix = args[0].toLowerCase(Locale.ROOT);
             return list.stream().filter(x -> x.startsWith(prefix)).toList();
@@ -578,7 +662,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if ("playtest".equals(sub)) return !s.hasPermission("orders.admin") ? List.of() : args.length == 2 ? List.of("start") : null;
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
-            if (List.of("list", "balance", "fund", "engine", "debug", "journal", "seed", "board").contains(sub)) {
+            if (List.of("list", "balance", "fund", "engine", "debug", "journal", "seed", "board", "plaque").contains(sub)) {
                 return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
             }
             if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
@@ -955,13 +1039,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 filterPool==null?List.of():engine.personalOffers(store,filterPool,viewer,personal),
                 engine.workshop(store,filterPool),engine.nextUse(store,filterPool),
                 filterPool!=null && !filterPool.equals(sharedPool()) && store.isSettlement(filterPool),
-                filterPool==null?List.<VillageLife.Mood>of():engine.moods(store,filterPool));
+                filterPool==null?List.<VillageLife.Mood>of():engine.moods(store,filterPool),
+                engine.building(store,filterPool,viewer));
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
             boolean books=view.settlement() && services.scriptorium()!=null, goods=view.settlement() && !services.goods().isEmpty();
-            var menu = new OrdersMenu(title, books || goods || !view.moods().isEmpty() ? 45 : 36);
+            var menu = new OrdersMenu(title, books || goods || !view.moods().isEmpty() || view.building()!=null ? 45 : 36);
             if (!view.moods().isEmpty()) menu.button(37,Material.BELL,newsLines(view.moods()),null);
+            if (view.building()!=null) menu.button(43,Material.BRICKS,buildingLines(view.building()),()->building(p,filterPool));
             if (books) menu.button(39,Material.LECTERN,"Каталог / Скрипторій",
                 List.of("Копії рідкісних книг для всієї громади"),()->scriptorium(p,filterPool,0));
             if (goods) menu.button(41,Material.SMITHING_TABLE,"Послуги села",
@@ -969,7 +1055,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
                 var lines = describe(order);
-                menu.button(i, order.urgent() ? Material.WRITABLE_BOOK : Material.PAPER, lines, () -> details(p,order.id(),filterPool));
+                boolean forProject=view.building()!=null && view.building().parts().stream().anyMatch(part->part.order()==order.id());
+                menu.button(i, forProject ? Material.BRICKS : order.urgent() ? Material.WRITABLE_BOOK : Material.PAPER, lines, () -> details(p,order.id(),filterPool));
             }
             if (rows.isEmpty()) {
                 var lines=new ArrayList<String>();
@@ -1023,7 +1110,75 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
 
     private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
                              List<OrderEngine.Offer> offers,OrderRotation.Workshop workshop,long nextUse,
-                             boolean settlement,List<VillageLife.Mood> moods) {}
+                             boolean settlement,List<VillageLife.Mood> moods,OrderEngine.Building building) {}
+
+    private List<Component> buildingLines(OrderEngine.Building building) {
+        var site=building.site();
+        var lines=new ArrayList<Component>();
+        lines.add(line("Будуємо: "+project.title(),NamedTextColor.WHITE));
+        if (site.done()) {
+            lines.add(line("Збудовано",NamedTextColor.GREEN));
+            if (project.stockBonusPercent()>0) lines.add(line("Село тримає на "+project.stockBonusPercent()+"% більше запасів",NamedTextColor.GRAY));
+        } else {
+            lines.add(line("Етап "+(site.stage()+1)+" з "+project.stages().size()+" · "+stageTitle(site.stage()),NamedTextColor.YELLOW));
+            for (var part:building.parts()) if (part.have()<part.need())
+                lines.add(line("Бракує: ",NamedTextColor.GRAY).append(Items.count(part.item(),(int)(part.need()-part.have()))));
+        }
+        lines.add(line("Мій внесок: "+building.own()+" із "+project.total(site.done() ? site.stage() : project.stages().size()),NamedTextColor.GOLD));
+        return lines;
+    }
+    /** What we build, what is missing and what this player has brought. */
+    private void building(Player p,String pool) {
+        String actor=actor(p);
+        runRead(p,()->engine.building(store,pool,actor),building->{
+            if (!p.isOnline()) return;
+            if (building==null) {p.sendMessage("Це поселення нічого не будує.");return;}
+            var site=building.site();
+            var menu=new OrdersMenu("Проєкт · "+project.title(),36);
+            // Stages added to the list later are not part of a finished project.
+            int count=site.done() ? Math.min(site.stage(),project.stages().size()) : project.stages().size();
+            for (int i=0;i<count;i++) {
+                boolean done=i<site.stage(), current=i==site.stage();
+                var lines=new ArrayList<Component>();
+                lines.add(line("Етап "+(i+1)+" · "+stageTitle(i),NamedTextColor.WHITE));
+                lines.add(done ? line("Завершено, матеріали витрачено",NamedTextColor.GREEN)
+                    : current ? line("Збираємо матеріали",NamedTextColor.YELLOW) : line("Попереду",NamedTextColor.GRAY));
+                project.stages().get(i).needs().forEach((item,n)->lines.add(line("",NamedTextColor.GRAY).append(Items.count(item,n))));
+                menu.button((9-count)/2+i,done ? Material.LIME_DYE : current ? Material.YELLOW_DYE : Material.GRAY_DYE,lines,null);
+            }
+            int slot=9+(9-building.parts().size())/2;
+            for (var part:building.parts()) {
+                long lack=part.need()-part.have();
+                var lines=new ArrayList<Component>();
+                lines.add(label(Items.name(part.item())));
+                lines.add(line("Зібрано: "+part.have()+" із "+part.need(),NamedTextColor.GRAY));
+                lines.add(lack==0 ? line("Для цього етапу досить",NamedTextColor.GREEN) : line("Бракує: "+lack,NamedTextColor.RED));
+                lines.add(line("Мій внесок: "+part.own(),NamedTextColor.GOLD));
+                Runnable action=null;
+                if (part.order()>0) {
+                    lines.add(line("Натисни, щоб здати за нагороду",NamedTextColor.GREEN));
+                    action=()->details(p,part.order(),pool);
+                } else if (part.payable()) lines.add(line("Картка скоро з’явиться на дошці",NamedTextColor.GRAY));
+                else if (lack>0) {
+                    lines.add(line("Фонду нема чим платити: ",NamedTextColor.YELLOW).append(Items.name(part.reward())));
+                    lines.add(line("Натисни, щоб пожертвувати",NamedTextColor.GRAY));
+                    action=()->settlementFund(p,pool,0);
+                }
+                menu.button(slot++,Items.stack(part.item()),lines,action);
+            }
+            if (site.done()) menu.button(13,Material.BRICKS,buildingLines(building),null);
+            var people=new ArrayList<Component>();
+            people.add(line("Вкладники",NamedTextColor.WHITE));
+            if (building.contributors().isEmpty()) people.add(line("Поки нікого. Стань першим.",NamedTextColor.GRAY));
+            building.contributors().stream().limit(10).forEach(who->people.add(line(playerName(who.actor())+" · "+who.n(),NamedTextColor.GRAY)));
+            if (building.contributors().size()>10) people.add(line("і ще "+(building.contributors().size()-10),NamedTextColor.GRAY));
+            menu.button(29,Material.OAK_SIGN,people,null);
+            menu.button(31,Material.ARROW,"До дошки",List.of(),()->list(p,0,pool));
+            menu.button(33,Material.BOOK,"Як це працює",List.of("Здай матеріал у картці проєкту:","дістанеш нагороду, репутацію й ім’я на табличці.",
+                "Коли етап зібрано, матеріали йдуть на будову.","«Запаси й пожертви» — подарунок складу","без нагороди й без імені."),null);
+            menu.open(p);
+        });
+    }
 
     private static List<Component> newsLines(List<VillageLife.Mood> moods) {
         var lines=new ArrayList<Component>();
@@ -1751,6 +1906,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             return;
         }
         if (e.getHand()!=EquipmentSlot.HAND) return;
+        if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING)) {
+            e.setCancelled(true);
+            building(p,sign.getPersistentDataContainer().get(plaqueKey,PersistentDataType.STRING));
+            return;
+        }
         if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
             e.setCancelled(true);
             useBoard(p,e.getClickedBlock(),sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING),Map.of());

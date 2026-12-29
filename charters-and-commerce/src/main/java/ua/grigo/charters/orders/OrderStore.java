@@ -127,7 +127,7 @@ final class OrderStore implements AutoCloseable {
             s.execute("PRAGMA synchronous=FULL");
             s.execute("PRAGMA foreign_keys=ON");
             try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
-                if (version.next() && version.getInt(1) > 7) throw new SQLException("Unsupported orders database version");
+                if (version.next() && version.getInt(1) > 8) throw new SQLException("Unsupported orders database version");
             }
             db.setAutoCommit(false);
             s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
@@ -270,11 +270,28 @@ final class OrderStore implements AutoCloseable {
                         WHERE j.pool=s.pool AND j.enchantment_key=s.enchantment_key AND j.level=s.level)) AS copies_left
                 FROM settlement_samples s GROUP BY s.pool,s.enchantment_key,s.level
                 """);
+            // stage counts the finished ones; shown is the stage the plaque was last written for.
+            // A project's number is part of its journal keys, so a number is never given out twice.
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS projects(
+                    project_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    pool TEXT NOT NULL REFERENCES settlement_funds,
+                    kind TEXT NOT NULL,
+                    stage INTEGER NOT NULL DEFAULT 0,
+                    started_at INTEGER NOT NULL,
+                    completed_at INTEGER,
+                    plaque TEXT,
+                    shown INTEGER,
+                    UNIQUE(pool,kind))
+                """);
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS project_orders(order_id INTEGER PRIMARY KEY REFERENCES orders,project_id INTEGER NOT NULL REFERENCES projects)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS orders_by_project ON project_orders(project_id)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS project_notices(actor TEXT NOT NULL,project_id INTEGER NOT NULL REFERENCES projects,stage INTEGER NOT NULL,PRIMARY KEY(actor,project_id,stage))");
             // Filled only while an administrator measures a playtest round.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_visits(id INTEGER PRIMARY KEY,round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,pool TEXT NOT NULL,utc INTEGER NOT NULL)");
-            s.execute("PRAGMA user_version=7");
+            s.execute("PRAGMA user_version=8");
             db.commit();
             db.setAutoCommit(true);
         } catch (SQLException e) {
@@ -366,6 +383,7 @@ final class OrderStore implements AutoCloseable {
             SELECT coalesce(sum(goal-done),0) FROM orders
             WHERE pool=? AND target IN (?,?) AND kind IN ('SUPPLY','CRAFT','HUNT','FISH','DELIVER')
                 AND (kind NOT IN ('HUNT','FISH') OR target=?) AND state='OPEN' AND ends>? AND id<>?
+                AND id NOT IN (SELECT order_id FROM project_orders)
             """,pool,item,"ITEM:"+item,"ITEM:"+item,now(),replacedOrder);
         long inProduction=number("""
             SELECT coalesce(sum(produced),0) FROM workshop_batches
@@ -553,13 +571,131 @@ final class OrderStore implements AutoCloseable {
         appendJournal(key, pool, actor == null ? "" : actor, JournalKind.SINK, 0, item, -amount, reason);
         return true;
     }
-    boolean recordProjectConsume(String idempotencyKey, String pool, String item, int amount, String projectId) throws SQLException {
+    /** Materials leave the game from the project's own reserve, never from the fund that pays for orders. */
+    boolean recordProjectConsume(String idempotencyKey, Site site, String item, int amount, String reason) throws SQLException {
         positive(amount);
         String key = normalizeKey(idempotencyKey);
         if (key != null && number("SELECT count(*) FROM economy_journal WHERE idempotency_key=?", key) > 0) return false;
-        debit(fund(pool), item, amount);
-        appendJournal(key, pool, "", JournalKind.PROJECT_CONSUME, 0, item, -amount, projectId);
+        debit(reserve(site.id()), item, amount);
+        appendJournal(key, site.pool(), "", JournalKind.PROJECT_CONSUME, site.id(), item, -amount, reason);
         return true;
+    }
+
+    /** stage is how many are finished. */
+    record Site(long id,String pool,int stage,boolean done) {}
+    record Contributor(String actor,long n) {}
+    static String reserve(long project) { return "project/"+project; }
+    private static Site site(ResultSet r) throws SQLException {
+        return new Site(r.getLong("project_id"),r.getString("pool"),r.getInt("stage"),r.getObject("completed_at")!=null);
+    }
+    Site project(String pool,String kind) throws SQLException {
+        return query("SELECT * FROM projects WHERE pool=? AND kind=?",OrderStore::site,pool,kind).stream().findFirst().orElse(null);
+    }
+    Site startProject(String pool,String kind) throws SQLException {
+        update("INSERT INTO projects(pool,kind,started_at) VALUES(?,?,?)",pool,kind,now());
+        return project(pool,kind);
+    }
+    /** Paid from the fund like any other order, but what players bring goes to the project's reserve. */
+    long publishForProject(Site site,Spec spec) throws SQLException {
+        long id=publish(site.pool(),spec);
+        update("INSERT INTO project_orders VALUES(?,?)",id,site.id());
+        return id;
+    }
+    /** Unlike cancel, this also takes a card whose time has just run out. */
+    void dropProjectOrder(Order order) throws SQLException { closeOrder(order,"CANCELLED"); }
+    /** A switched-off project keeps what it has, but nobody is asked for more. */
+    void pauseProjects() throws SQLException {
+        for (var order:query("SELECT o.* FROM project_orders p JOIN orders o ON o.id=p.order_id WHERE o.state='OPEN'",this::row)) closeOrder(order,"CANCELLED");
+    }
+    List<Order> openProjectOrders(long project) throws SQLException {
+        return query("SELECT o.* FROM project_orders p JOIN orders o ON o.id=p.order_id WHERE p.project_id=? AND o.state='OPEN' ORDER BY o.id",this::row,project);
+    }
+    /** Uses the materials up and moves on, all in the caller's transaction. */
+    void finishStage(Site site,Map<String,Integer> needs,boolean last) throws SQLException {
+        int stage=site.stage()+1;
+        if (update("UPDATE projects SET stage=?,completed_at=? WHERE project_id=? AND stage=?",stage,last?now():null,site.id(),site.stage())==0) return;
+        for (var need:needs.entrySet())
+            recordProjectConsume("pj:"+site.id()+":"+stage+":"+need.getKey(),site,need.getKey(),need.getValue(),"stage_"+stage);
+        update("""
+            INSERT OR IGNORE INTO project_notices
+            SELECT DISTINCT l.actor,p.project_id,? FROM project_orders p JOIN ledger l ON l.order_id=p.order_id WHERE p.project_id=?
+            """,stage,site.id());
+        if (last) clearSite(site);
+    }
+    /** A finished project needs nothing more: its cards are settled and what is left over belongs to the settlement. */
+    private void clearSite(Site site) throws SQLException {
+        for (var order:openProjectOrders(site.id())) closeOrder(order,"CANCELLED");
+        for (var row:wallet(reserve(site.id()))) credit(fund(site.pool()),row.item(),row.quantity());
+        update("DELETE FROM balance WHERE owner=?",reserve(site.id()));
+    }
+    /** Whoever brought the most comes first. */
+    List<Contributor> contributors(long project) throws SQLException {
+        return query("""
+            SELECT l.actor,sum(l.n) FROM project_orders p JOIN ledger l ON l.order_id=p.order_id
+            WHERE p.project_id=? GROUP BY l.actor ORDER BY sum(l.n) DESC,min(l.id)
+            """,r->new Contributor(r.getString(1),r.getLong(2)),project);
+    }
+    Map<String,Long> brought(long project,String actor) throws SQLException {
+        var result=new HashMap<String,Long>();
+        for (var row:query("""
+            SELECT l.item,sum(l.n) FROM project_orders p JOIN ledger l ON l.order_id=p.order_id
+            WHERE p.project_id=? AND l.actor=? GROUP BY l.item
+            """,r->Map.entry(r.getString(1),r.getLong(2)),project,actor)) result.put(row.getKey(),row.getValue());
+        return result;
+    }
+    /** stage is the one that was finished; own is everything this player has brought to the project. */
+    record ProjectNotice(String pool,int stage,boolean last,long own) {}
+    boolean hasProjectNotices(String actor) throws SQLException {
+        return number("SELECT EXISTS(SELECT 1 FROM project_notices WHERE actor=?)",actor)!=0;
+    }
+    List<ProjectNotice> takeProjectNotices(String actor) throws SQLException {
+        var rows=query("""
+            SELECT p.pool,n.stage,p.completed_at IS NOT NULL AND n.stage=p.stage,(SELECT sum(l.n) FROM project_orders o JOIN ledger l ON l.order_id=o.order_id
+                WHERE o.project_id=n.project_id AND l.actor=n.actor)
+            FROM project_notices n JOIN projects p ON p.project_id=n.project_id WHERE n.actor=? ORDER BY n.project_id,n.stage
+            """,r->new ProjectNotice(r.getString(1),r.getInt(2),r.getBoolean(3),r.getLong(4)),actor);
+        if (!rows.isEmpty()) update("DELETE FROM project_notices WHERE actor=?",actor);
+        return rows;
+    }
+    /** A sign that names the contributors. place is written and read by the module only. */
+    record Plaque(Site site,String place,List<Contributor> contributors) {}
+    boolean bindPlaque(String pool,String kind,String place) throws SQLException {
+        if (update("UPDATE projects SET plaque=?,shown=NULL WHERE pool=? AND kind=?",place,pool,kind)==0) return false;
+        update("UPDATE projects SET plaque=NULL WHERE plaque=? AND NOT (pool=? AND kind=?)",place,pool,kind);
+        return true;
+    }
+    /** A crash may have lost the text of a sign, and the configuration may have changed. */
+    void rewritePlaques() throws SQLException { update("UPDATE projects SET shown=NULL WHERE plaque IS NOT NULL"); }
+    /** Plaques that still show an earlier stage. */
+    List<Plaque> stalePlaques() throws SQLException {
+        var result=new ArrayList<Plaque>();
+        for (var row:query("SELECT * FROM projects WHERE plaque IS NOT NULL AND shown IS NOT stage",
+            r->Map.entry(site(r),r.getString("plaque")))) result.add(new Plaque(row.getKey(),row.getValue(),contributors(row.getKey().id())));
+        return result;
+    }
+    /** written: the sign now shows this stage; otherwise it is gone. A sign bound in the meantime is left alone. */
+    void plaqueDone(Plaque plaque,boolean written) throws SQLException {
+        if (written) update("UPDATE projects SET shown=? WHERE project_id=? AND plaque=?",plaque.site().stage(),plaque.site().id(),plaque.place());
+        else update("UPDATE projects SET plaque=NULL WHERE project_id=? AND plaque=?",plaque.site().id(),plaque.place());
+    }
+    /** Two bells of one village may each have started the same project before they were joined. */
+    private void adoptProjects(String old,String pool) throws SQLException {
+        for (var kind:query("SELECT kind FROM projects WHERE pool=?",r->r.getString(1),old)) {
+            var from=project(old,kind); var to=project(pool,kind);
+            if (to==null) {update("UPDATE projects SET pool=?,shown=NULL WHERE project_id=?",pool,from.id());continue;}
+            for (var row:wallet(reserve(from.id()))) credit(reserve(to.id()),row.item(),row.quantity());
+            update("DELETE FROM balance WHERE owner=?",reserve(from.id()));
+            update("UPDATE project_orders SET project_id=? WHERE project_id=?",to.id(),from.id());
+            update("INSERT OR IGNORE INTO project_notices SELECT actor,?,stage FROM project_notices WHERE project_id=?",to.id(),from.id());
+            update("DELETE FROM project_notices WHERE project_id=?",from.id());
+            update("""
+                UPDATE projects SET stage=max(stage,?),completed_at=coalesce(completed_at,(SELECT completed_at FROM projects WHERE project_id=?)),
+                    plaque=coalesce(plaque,(SELECT plaque FROM projects WHERE project_id=?)),shown=NULL WHERE project_id=?
+                """,from.stage(),from.id(),from.id(),to.id());
+            update("DELETE FROM projects WHERE project_id=?",from.id());
+            to=project(pool,kind);
+            if (to.done()) clearSite(to);
+        }
     }
     static boolean isValidEnchantmentKey(String key) {
         return key != null && key.matches("[a-z0-9_.-]+:[a-z0-9_./-]+");
@@ -772,6 +908,7 @@ final class OrderStore implements AutoCloseable {
         update("DELETE FROM village_trade WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_raid SELECT ?,until FROM village_raid WHERE pool=?",pool,old);
         update("DELETE FROM village_raid WHERE pool=?",old);
+        adoptProjects(old,pool);
         update("DELETE FROM settlement_funds WHERE pool=?",old);
     }
     boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
@@ -1231,8 +1368,9 @@ final class OrderStore implements AutoCloseable {
         long reputationBefore=reputation(o.pool,actor);
         update("INSERT INTO ledger(order_id,actor,settlement_id,item,n,utc) VALUES(?,?,?,?,?,?)",id,actor,o.pool,o.spec.itemKey(),n,now());
         if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
-            credit(fund(o.pool),o.spec.itemKey(),n);
-            update("""
+            long project=number("SELECT coalesce(max(project_id),0) FROM project_orders WHERE order_id=?",id);
+            credit(project==0 ? fund(o.pool) : reserve(project),o.spec.itemKey(),n);
+            if (project==0) update("""
                 INSERT OR IGNORE INTO workshop_contributors(pool,item,actor)
                 SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM settlement_funds WHERE pool=?)
                 """,o.pool,o.spec.itemKey(),actor,o.pool);

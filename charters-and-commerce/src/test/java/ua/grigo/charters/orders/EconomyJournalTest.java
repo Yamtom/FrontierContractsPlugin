@@ -61,8 +61,17 @@ class EconomyJournalTest {
         return totals;
     }
 
-    @Test void migratesV4ToV7PreservingDataAndRejectsV8() throws Exception {
-        assertEquals(7, userVersion());
+    /** A project that has already been brought this much. */
+    private OrderStore.Site projectWith(String item, int n) throws SQLException {
+        var site = db.startProject(POOL, Project.STOREHOUSE);
+        long id = db.publishForProject(site, new Spec("Комора", Spec.Kind.SUPPLY, item, "", "", n, "COBBLESTONE", 1, 24));
+        db.resolve(db.prepare("builder", item, n), true);
+        db.contribute(id, "builder", Spec.Kind.SUPPLY, n);
+        return site;
+    }
+
+    @Test void migratesV4ToV8PreservingDataAndRejectsV9() throws Exception {
+        assertEquals(8, userVersion());
         long orderId = db.transaction(() -> {
             db.registerVillageTrade(POOL, VillageTrade.TAIGA);
             db.seed(POOL, "COBBLESTONE", 24);
@@ -79,7 +88,7 @@ class EconomyJournalTest {
             stmt.execute("PRAGMA user_version=4");
         }
         reopen(1);
-        assertEquals(7, userVersion());
+        assertEquals(8, userVersion());
         assertEquals(12, db.quantity(FUND, "COBBLESTONE"));
         assertNotNull(db.pendingBatch(POOL));
         assertEquals(List.of(new OrderStore.Balance("COBBLESTONE", 4)), db.consumed(POOL));
@@ -89,7 +98,7 @@ class EconomyJournalTest {
         db.close();
         try (var conn = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("orders.db"));
              var stmt = conn.createStatement()) {
-            stmt.execute("PRAGMA user_version=8");
+            stmt.execute("PRAGMA user_version=9");
         }
         db = null;
         assertThrows(SQLException.class, () -> new OrderStore(dir.resolve("orders.db"), Clock.fixed(START, ZoneOffset.UTC)));
@@ -103,6 +112,8 @@ class EconomyJournalTest {
             db.resolve(db.prepare("p1", "EMERALD", 7), true);
             return null;
         });
+        var granary = db.transaction(() -> projectWith("COBBLESTONE", 30));
+        String reserve = OrderStore.reserve(granary.id());
 
         assertTrue(db.transaction(() -> db.recordSink("sink-p1-1", POOL, "p1", "EMERALD", 3, "guild_fee")));
         assertFalse(db.transaction(() -> db.recordSink("sink-p1-1", POOL, "p1", "EMERALD", 3, "guild_fee")));
@@ -112,9 +123,9 @@ class EconomyJournalTest {
         assertFalse(db.transaction(() -> db.recordSink("sink-fund-1", POOL, "", "EMERALD", 4, "town_upkeep")));
         assertEquals(6, db.quantity(FUND, "EMERALD"));
 
-        assertTrue(db.transaction(() -> db.recordProjectConsume("proj-granary-1", POOL, "COBBLESTONE", 20, "granary_stage_1")));
-        assertFalse(db.transaction(() -> db.recordProjectConsume("proj-granary-1", POOL, "COBBLESTONE", 20, "granary_stage_1")));
-        assertEquals(10, db.quantity(FUND, "COBBLESTONE"));
+        assertTrue(db.transaction(() -> db.recordProjectConsume("proj-granary-1", granary, "COBBLESTONE", 20, "granary_stage_1")));
+        assertFalse(db.transaction(() -> db.recordProjectConsume("proj-granary-1", granary, "COBBLESTONE", 20, "granary_stage_1")));
+        assertEquals(10, db.quantity(reserve, "COBBLESTONE"));
 
         // Rollback after debit + journal insert leaves both untouched.
         assertThrows(SQLException.class, () -> db.transaction(() -> {
@@ -127,8 +138,8 @@ class EconomyJournalTest {
 
         // Insufficient funds fail without journal entry.
         assertThrows(IllegalArgumentException.class, () -> db.transaction(() ->
-            db.recordProjectConsume("proj-too-much", POOL, "COBBLESTONE", 15, "granary_stage_2")));
-        assertEquals(10, db.quantity(FUND, "COBBLESTONE"));
+            db.recordProjectConsume("proj-too-much", granary, "COBBLESTONE", 15, "granary_stage_2")));
+        assertEquals(10, db.quantity(reserve, "COBBLESTONE"));
         assertEquals(1, db.journalEntries(POOL, OrderStore.JournalKind.PROJECT_CONSUME).size());
         assertEquals(2, db.journalEntries(POOL, OrderStore.JournalKind.SINK).size());
         assertEquals(7, db.journalAbsTotal(POOL, OrderStore.JournalKind.SINK));
@@ -201,7 +212,8 @@ class EconomyJournalTest {
             "OAK_LOG", 20L,
             "PAPER", 6L,
             "LAPIS_LAZULI", 4L,
-            "EMERALD", 10L
+            "EMERALD", 10L,
+            "SPRUCE_PLANKS", 4L
         );
         db.transaction(() -> {
             db.registerVillageTrade(POOL, VillageTrade.TAIGA);
@@ -224,7 +236,7 @@ class EconomyJournalTest {
         db.transaction(() -> { db.consume(POOL, Map.of("COBBLESTONE", 6)); return null; });
 
         // 3. Project consumption (Omega).
-        db.transaction(() -> { db.recordProjectConsume("proj-1", POOL, "SPRUCE_PLANKS", 4, "granary"); return null; });
+        db.transaction(() -> db.recordProjectConsume("proj-1", projectWith("SPRUCE_PLANKS", 4), "SPRUCE_PLANKS", 4, "granary"));
 
         // 4. Transcription + emerald sink (Beta).
         var job = db.transaction(() -> db.startTranscription("tr-1", POOL, "p1", "minecraft:unbreaking", 3,

@@ -151,6 +151,38 @@ final class Templates {
             between(s,"crew.max-cards",1,27));
     }
 
+    /** Every material needs a stock goal, because its card names the price. */
+    static Project project(ConfigurationSection config, OrderRotation rotation) {
+        String path = "orders.project";
+        var s = configuredSection(config,config.getRoot().getDefaults(),path);
+        if (s == null || !s.getBoolean("enabled") || rotation.candidates().isEmpty()) return Project.NONE;
+        var stages = new ArrayList<Project.Stage>();
+        if (!s.isList("stages")) throw new IllegalArgumentException("У "+path+".stages має бути список від 1 до 9 етапів.");
+        for (var listed : s.getList("stages")) {
+            if (!(listed instanceof Map<?,?> entry)) throw new IllegalArgumentException("Кожен етап у "+path+".stages потребує title і needs.");
+            var title = entry.get("title") instanceof String text ? text.trim() : "";
+            var needs = new TreeMap<String,Integer>();
+            if (entry.get("needs") instanceof Map<?,?> items) for (var item : items.entrySet()) {
+                String name = material(String.valueOf(item.getKey())).name();
+                if (!(item.getValue() instanceof Integer n) || n < 1 || n > 2304)
+                    throw new IllegalArgumentException("Перевірте "+path+".stages: кількість "+name+" від 1 до 2304.");
+                if (rotation.candidates().stream().noneMatch(c -> c.spec().itemKey().equals(name))) {
+                    // An older configuration with its own stock goals should still start with this version.
+                    if (!config.isSet(path)) return Project.NONE;
+                    throw new IllegalArgumentException("Матеріал "+name+" з "+path+".stages має бути в orders.rotation.stock-goals.");
+                }
+                needs.put(name, n);
+            }
+            if (title.isEmpty() || needs.isEmpty() || needs.size() > 9)
+                throw new IllegalArgumentException("Кожен етап у "+path+".stages потребує title і від 1 до 9 матеріалів у needs.");
+            stages.add(new Project.Stage(title, Collections.unmodifiableMap(needs)));
+        }
+        if (stages.isEmpty() || stages.size() > 9) throw new IllegalArgumentException("У "+path+".stages має бути від 1 до 9 етапів.");
+        String title = s.getString("title");
+        if (title == null || title.isBlank()) throw new IllegalArgumentException("Пропущено "+path+".title");
+        return new Project(title.trim(), between(s,"stock-bonus-percent",0,400), List.copyOf(stages));
+    }
+
     static VillageLife life(ConfigurationSection s) {
         if (s == null || !s.getBoolean("enabled")) return VillageLife.NONE;
         var raid = s.getConfigurationSection("raid");

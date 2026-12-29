@@ -378,7 +378,7 @@ class ServicesTest {
         db.transaction(()->{
             db.seed(POOL,"WHEAT",40);
             db.consume(POOL,Map.of("WHEAT",16));
-            db.recordProjectConsume("granary-1",POOL,"WHEAT",8,"granary");
+            db.recordSink("granary-1",POOL,"","WHEAT",8,"granary");
             return null;
         });
         var before=db.journalEntries(POOL,null);
@@ -408,7 +408,7 @@ class ServicesTest {
         db=new OrderStore(file,time);
         reopen();
         assertEquals(before,db.journalEntries(POOL,null));
-        assertFalse(db.transaction(()->db.recordProjectConsume("granary-1",POOL,"WHEAT",8,"granary")),"its keys still work");
+        assertFalse(db.transaction(()->db.recordSink("granary-1",POOL,"","WHEAT",8,"granary")),"its keys still work");
         equip("a",1,2,MENDING);
         assertTrue(sample("a",MENDING));
         db.transaction(()->{db.seed(POOL,"IRON_INGOT",3);return null;});
@@ -416,7 +416,7 @@ class ServicesTest {
         time.now+=HALF_HOUR;
         finish();
         assertEquals(2,collect("a").size());
-        assertEquals(7,count(file,"PRAGMA user_version"));
+        assertEquals(8,count(file,"PRAGMA user_version"));
         assertEquals(0,count(file,"SELECT count(*) FROM pragma_foreign_key_check"));
         assertEquals(0,count(file,"SELECT count(*) FROM sqlite_master WHERE name LIKE '%_v5'"));
         assertEquals(2,count(file,"SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='economy_journal' AND sql IS NOT NULL"));

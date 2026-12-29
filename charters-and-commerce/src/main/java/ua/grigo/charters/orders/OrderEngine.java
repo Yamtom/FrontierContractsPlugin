@@ -40,9 +40,11 @@ final class OrderEngine {
 
     private final OrderRotation plan;
     private final Tuning tuning;
+    private final Project project;
 
     OrderEngine(OrderRotation plan) { this(plan,Tuning.NONE); }
-    OrderEngine(OrderRotation plan,Tuning tuning) { this.plan=plan; this.tuning=tuning; }
+    OrderEngine(OrderRotation plan,Tuning tuning) { this(plan,tuning,Project.NONE); }
+    OrderEngine(OrderRotation plan,Tuning tuning,Project project) { this.plan=plan; this.tuning=tuning; this.project=project; }
 
     static boolean isVillagePool(String pool) {
         return pool != null && pool.startsWith("v-");
@@ -51,6 +53,7 @@ final class OrderEngine {
     /** The regular pass over every known settlement. */
     void tick(OrderStore store) throws SQLException {
         store.finishBatches();
+        if (!project.enabled()) store.pauseProjects();
         if (plan.candidates().isEmpty()) return;
         if (!plan.income().items().isEmpty()) {
             var pools = new LinkedHashSet<>(store.settlements());
@@ -61,6 +64,96 @@ final class OrderEngine {
         for (String settlement : store.fundedSettlements()) {
             if (!settlement.equals(plan.pool())) rotateAndConsume(store,settlement);
         }
+        // Everyday needs are paid for first; the building gets what the fund can still afford.
+        if (project.enabled()) for (String settlement : store.settlements()) build(store,settlement);
+    }
+
+    /** Announces the project, uses up every stage that is complete and keeps one card open for the current one. */
+    private void build(OrderStore store,String pool) throws SQLException {
+        if (pool.equals(plan.pool())) return;
+        var site=store.project(pool,Project.STOREHOUSE);
+        if (site==null) site=store.startProject(pool,Project.STOREHOUSE);
+        while (!site.done()) {
+            // An administrator may have shortened the list since the last stage.
+            var needs=site.stage()<project.stages().size() ? project.stages().get(site.stage()).needs() : Map.<String,Integer>of();
+            var missing=new HashMap<String,Integer>();
+            for (var need:needs.entrySet()) {
+                long lack=need.getValue()-store.quantity(OrderStore.reserve(site.id()),need.getKey());
+                if (lack>0) missing.put(need.getKey(),(int)lack);
+            }
+            // A card from an earlier stage, a longer list or another bell would keep the next one off the board.
+            var room=new HashMap<>(missing);
+            for (var open:store.openProjectOrders(site.id())) {
+                int left=open.spec().goal()-open.done();
+                if (left>room.getOrDefault(open.spec().itemKey(),0)) store.dropProjectOrder(open);
+                else room.merge(open.spec().itemKey(),-left,Integer::sum);
+            }
+            if (!missing.isEmpty()) {
+                if (store.openProjectOrders(site.id()).isEmpty()) publishForProject(store,site,needs,missing);
+                return;
+            }
+            store.finishStage(site,needs,site.stage()>=project.stages().size()-1);
+            site=store.project(pool,Project.STOREHOUSE);
+        }
+    }
+    private void publishForProject(OrderStore store,OrderStore.Site site,Map<String,Integer> needs,Map<String,Integer> missing) throws SQLException {
+        var items=new ArrayList<>(missing.keySet());
+        items.sort(Comparator.<String>comparingDouble(item->-(double)missing.get(item)/needs.get(item)).thenComparing(Comparator.naturalOrder()));
+        for (String item:items) {
+            var card=projectCard(store,site.pool(),item,missing.get(item));
+            if (card==null) continue;
+            store.publishForProject(site,card.resized(project.title()+" · "+project.stages().get(site.stage()).title(),
+                card.goal(),card.reward(),card.amount(),card.hours()).because("Матеріали підуть на будову, не на склад"));
+            return;
+        }
+    }
+    /** The village pays for building materials exactly as it does for its own stock. */
+    private Spec rate(String item) {
+        return plan.candidates().stream().map(OrderRotation.Candidate::spec).filter(spec->spec.itemKey().equals(item)).findFirst().orElse(null);
+    }
+    /** The next card for this material, or null while the fund cannot pay for one. */
+    private Spec projectCard(OrderStore store,String pool,String item,int missing) throws SQLException {
+        var rate=rate(item);
+        return rate==null ? null : projectCard(rate,missing,store.quantity(OrderStore.fund(pool),rate.reward()));
+    }
+    /** Whole lots of the rate; the last few pieces, fewer than a lot, make a card of their own. */
+    private static Spec projectCard(Spec rate,int missing,long budget) {
+        int lot=gcd(rate.goal(),rate.amount()), units=rate.goal()/lot, reward=rate.amount()/lot;
+        if (missing<units) {
+            int amount=Math.max(1,(int)((long)missing*rate.amount()/rate.goal()));
+            return budget<amount ? null : rate.resized(rate.title(),missing,rate.reward(),amount,rate.hours());
+        }
+        int lots=(int)Math.min(Math.min(lot,missing/units),budget/reward);
+        return lots==0 ? null : rate.resized(rate.title(),units*lots,rate.reward(),reward*lots,rate.hours());
+    }
+    /** order is the open card for this material, or 0; reward is what the village pays with; payable: the fund has enough of it for a card. */
+    record Part(String item,int need,long have,long own,long order,String reward,boolean payable) {}
+    /** own is everything this player has brought to the project so far. */
+    record Building(OrderStore.Site site,List<Part> parts,long own,List<OrderStore.Contributor> contributors) {}
+    /** What the project screen shows, or null where there is nothing to build. */
+    Building building(OrderStore store,String pool,String actor) throws SQLException {
+        var site=pool==null || !project.enabled() ? null : store.project(pool,Project.STOREHOUSE);
+        if (site==null) return null;
+        var own=store.brought(site.id(),actor);
+        var parts=new ArrayList<Part>();
+        if (!site.done() && site.stage()<project.stages().size()) {
+            var open=store.openProjectOrders(site.id());
+            for (var need:project.stages().get(site.stage()).needs().entrySet()) {
+                String item=need.getKey();
+                long order=open.stream().filter(o->o.spec().itemKey().equals(item)).mapToLong(OrderStore.Order::id).findFirst().orElse(0);
+                var rate=rate(item);
+                long have=Math.min(need.getValue(),store.quantity(OrderStore.reserve(site.id()),item));
+                parts.add(new Part(item,need.getValue(),have,own.getOrDefault(item,0L),order,rate==null?"":rate.reward(),
+                    have<need.getValue() && projectCard(store,pool,item,(int)(need.getValue()-have))!=null));
+            }
+        }
+        return new Building(site,parts,own.values().stream().mapToLong(Long::longValue).sum(),store.contributors(site.id()));
+    }
+    /** A finished storehouse holds more, so the settlement aims for more. 100 is the usual size. */
+    private int capacity(OrderStore store,String pool) throws SQLException {
+        if (project.stockBonusPercent()<=0) return 100;
+        var site=store.project(pool,Project.STOREHOUSE);
+        return site!=null && site.done() ? 100+project.stockBonusPercent() : 100;
     }
 
     /** Income above the demand would put back everything the settlement uses up, and it would never ask again. */
@@ -68,10 +161,12 @@ final class OrderEngine {
         var income=plan.income();
         if (plan.upkeep().periodSeconds()<=0) return income;
         var moods=moods(store,pool);
+        int capacity=capacity(store,pool);
         var items=new HashMap<>(income.items());
         items.replaceAll((item,stock)->{
-            int goal=plan.candidates().stream().filter(c->c.spec().itemKey().equals(item)).mapToInt(c->demand(moods,c)).max().orElse(stock.cap());
-            return new OrderRotation.Stock(stock.amount(),Math.min(stock.cap(),goal));
+            int cap=(int)((long)stock.cap()*capacity/100);
+            int goal=plan.candidates().stream().filter(c->c.spec().itemKey().equals(item)).mapToInt(c->demand(moods,capacity,c)).max().orElse(cap);
+            return new OrderRotation.Stock(stock.amount(),Math.min(cap,goal));
         });
         return new OrderRotation.Income(income.periodSeconds(),items);
     }
@@ -88,17 +183,18 @@ final class OrderEngine {
         return life.enabled() ? life.moods(pool,store.time(),store.raided(pool,life.raidSeconds())) : List.of();
     }
 
-    /** Moods change the needs for ordinary stock. Regional cards follow a recipe or a fixed exchange. */
-    private static int demand(List<VillageLife.Mood> moods,OrderRotation.Candidate candidate) {
+    /** Moods and a storehouse change the needs for ordinary stock. Regional cards follow a recipe or a fixed exchange. */
+    private static int demand(List<VillageLife.Mood> moods,int capacity,OrderRotation.Candidate candidate) {
         return candidate.regional() ? candidate.desiredStock()
-            : VillageLife.demand(moods,candidate.spec().itemKey(),candidate.desiredStock());
+            : VillageLife.demand(moods,candidate.spec().itemKey(),(int)((long)candidate.desiredStock()*capacity/100));
     }
 
     /** Stock goals by item. The logs of a working workshop are its input, so only its planks count. */
     Map<String,Integer> goals(OrderStore store,String pool) throws SQLException {
         var goals=new TreeMap<String,Integer>();
         var moods=moods(store,pool);
-        for (var candidate:plan.candidates()) goals.merge(candidate.spec().itemKey(),demand(moods,candidate),Math::max);
+        int capacity=capacity(store,pool);
+        for (var candidate:plan.candidates()) goals.merge(candidate.spec().itemKey(),demand(moods,capacity,candidate),Math::max);
         var trade=store.villageTrade(pool);
         if (plan.hasCarpentry(trade)) goals.merge(plan.carpentry().output(),plan.carpentry().produced(),Math::max);
         else if (trade!=null) for (var candidate:trade.catalog())
@@ -223,10 +319,11 @@ final class OrderEngine {
     /** stale is an untouched card that would make way, so its reward and its delivery no longer count. */
     private List<Assessment> assess(OrderStore store,String pool,List<OrderRotation.Candidate> catalog,OrderStore.Order stale) throws SQLException {
         var moods=moods(store,pool);
+        int capacity=capacity(store,pool);
         var seen=new ArrayList<Assessment>();
         for (var candidate:catalog) {
             var item=candidate.spec().itemKey();
-            int demand=demand(moods,candidate);
+            int demand=demand(moods,capacity,candidate);
             long missing=demand-store.projectedStock(pool,item,stale==null?0:stale.id());
             if (stale!=null && item.equals(stale.spec().reward())) missing-=stale.spec().amount();
             long last=store.lastRotationOrder(pool,candidate.id());
@@ -258,19 +355,22 @@ final class OrderEngine {
         return false;
     }
 
-    /**
-     * The batch follows urgency and tempo in whole lots of the configured rate, as far as the fund and the shortage
-     * allow. The price is applied last and rounds down, so the configured rate is never exceeded.
-     */
-    private static Spec shape(Spec spec,Assessment seen,long budget) {
-        int a=spec.goal(), b=spec.amount();
+    private static int gcd(int a,int b) {
         while (b!=0) {
             int remainder=a%b;
             a=b;
             b=remainder;
         }
-        int rewardPerLot=spec.amount()/a, unitsPerLot=spec.goal()/a;
-        long wanted=Math.max(1,((long)a*seen.batchPercent()+50)/100);
+        return a;
+    }
+
+    /**
+     * The batch follows urgency and tempo in whole lots of the configured rate, as far as the fund and the shortage
+     * allow. The price is applied last and rounds down, so the configured rate is never exceeded.
+     */
+    private static Spec shape(Spec spec,Assessment seen,long budget) {
+        int whole=gcd(spec.goal(),spec.amount()), rewardPerLot=spec.amount()/whole, unitsPerLot=spec.goal()/whole;
+        long wanted=Math.max(1,((long)whole*seen.batchPercent()+50)/100);
         int lots=(int)Math.min(wanted,Math.min(budget/rewardPerLot,seen.missing()/unitsPerLot));
         if (lots==0) return null;
         var need=seen.need();
@@ -292,8 +392,9 @@ final class OrderEngine {
         var trade=store.villageTrade(pool);
         if (trade!=null && !plan.hasCarpentry(trade)) wanted.addAll(trade.catalog());
         var moods = moods(store,pool);
+        int capacity = capacity(store,pool);
         var shortage = new HashMap<String,Double>();
-        for (var c : wanted) shortage.put(c.id(), 1.0 - (double)store.quantity(OrderStore.fund(pool),c.spec().itemKey()) / demand(moods,c));
+        for (var c : wanted) shortage.put(c.id(), 1.0 - (double)store.quantity(OrderStore.fund(pool),c.spec().itemKey()) / demand(moods,capacity,c));
         wanted.sort(Comparator.<OrderRotation.Candidate>comparingDouble(c -> shortage.get(c.id())).reversed()
             .thenComparing(OrderRotation.Candidate::id));
         if (!store.askedRecently(pool,actor,false,rules.everySeconds())) {
