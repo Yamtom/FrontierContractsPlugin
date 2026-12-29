@@ -139,6 +139,13 @@ class PlaytestTest(unittest.TestCase):
         self.assertIn("збережено", shown.getvalue())
         self.assertEqual({"01-A.db", "01-A.json", "01-A.md"}, {f.name for f in (self.kit / "results").iterdir()})
 
+    def test_unusable_names_are_asked_for_again(self):
+        typed = ["А", "Steve steve", "b", "Steve  Alex"]
+        with patch("builtins.input", side_effect=typed), redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(("B", ["Steve", "Alex"]), playtest.chosen(["A", "Нік1", "Нік2"]))
+        self.assertEqual(2, shown.getvalue().count("справжні ніки"))
+        self.assertEqual(("A", ["Steve", "Alex"]), playtest.chosen(["а", "Steve", "Alex"]))
+
     def test_a_note_finished_after_the_signal_is_not_an_answer(self):
         session = self.session()
         session.prepare()

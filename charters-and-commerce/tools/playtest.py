@@ -1,6 +1,7 @@
 """Одна сесія плейтесту теслярської майстерні за docs/ORDER-ALPHA-PLAYTEST.uk.md.
 
-    python playtest.py A Нік1 Нік2
+    python playtest.py              питає варіант і ніки
+    python playtest.py A Steve Alex
 
 Скрипт бере чисту копію знімка, запускає тестовий Paper, розставляє учасників, видає їм речі, веде 15 хвилин
 і записує відповіді ведучого. Кожна сесія лишає в results/ базу (NN-A.db), дані (NN-A.json) і протокол (NN-A.md).
@@ -405,16 +406,22 @@ def run(kit: Path, variant: str, players: list[str]) -> int:
     return 0
 
 
+def chosen(args: list[str]) -> tuple[str, list[str]]:
+    """Варіант і двоє гравців; питає, доки не отримає придатні."""
+    while True:
+        if args:
+            variant, players = args[0].upper().replace("А", "A").replace("В", "B"), args[1:]
+            if (variant in ("A", "B") and len(players) == len(pair(players)) == 2
+                    and all(re.fullmatch(r"\w{3,16}", player, re.ASCII) for player in players)):
+                return variant, players
+            print("Потрібні варіант A або B і справжні ніки двох різних гравців, як у грі: латинські літери, цифри, _.")
+        args = [input("Варіант (A чи B): ").strip(), *input("Ніки двох гравців через пробіл: ").split()]
+
+
 def main(args: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     kit = Path(__file__).resolve().parent
-    if not args:
-        args = [input("Варіант (A чи B): "), *input("Ніки двох учасників через пробіл: ").split()]
-    variant, players = args[0].upper().replace("А", "A").replace("В", "B"), args[1:]
-    if variant not in ("A", "B") or len(players) != 2 or not all(re.fullmatch(r"\w{3,16}", p, re.ASCII) for p in players):
-        print("Приклад: playtest.bat A Нік1 Нік2 (варіант A або B, ніки з латинських літер, цифр і _)")
-        return 2
-    return run(kit, variant, players)
+    return run(kit, *chosen(args))
 
 
 if __name__ == "__main__":
