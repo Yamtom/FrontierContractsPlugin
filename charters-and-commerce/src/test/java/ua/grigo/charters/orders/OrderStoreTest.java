@@ -504,6 +504,9 @@ class OrderStoreTest {
         });
         var summaries = db.poolSummaries("system");
         assertEquals(List.of("bank", "plains", "system", "village"), summaries.stream().map(OrderStore.PoolSummary::pool).toList());
+        assertEquals(List.of("bank", "plains", "system", "village"), db.poolIds("system"));
+        assertEquals(List.of("bank", "plains", "village"), db.poolIds(null));
+        assertEquals(List.of("bank", "plains", "village"), db.poolIds("plains"));
         var bank = summaries.get(0);
         assertFalse(bank.settlement());
         assertEquals(0, bank.openOrders());

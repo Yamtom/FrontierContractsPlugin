@@ -92,7 +92,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private Void refreshOrders() throws java.sql.SQLException {
         store.expire();
         rotation.refillSettlements(store);
-        knownPools=store.poolSummaries(sharedPool()).stream().map(OrderStore.PoolSummary::pool).toList();
+        knownPools=store.poolIds(sharedPool());
         return null;
     }
     public void disable() {

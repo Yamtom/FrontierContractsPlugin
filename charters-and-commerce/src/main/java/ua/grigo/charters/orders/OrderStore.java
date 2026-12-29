@@ -472,15 +472,20 @@ final class OrderStore implements AutoCloseable {
         return query("SELECT pool FROM settlement_funds ORDER BY pool",r -> r.getString(1));
     }
     record PoolSummary(String pool, boolean settlement, long openOrders, long openPersonal, List<Balance> stock) {}
+    List<String> poolIds(String sharedPool) throws SQLException {
+        return query("""
+            SELECT pool FROM settlement_funds
+            UNION SELECT pool FROM orders
+            UNION SELECT substr(owner,6) FROM balance WHERE owner LIKE 'fund/%' AND n>0
+            UNION SELECT ? WHERE coalesce(?, '')<>''
+            ORDER BY 1
+            """, r -> r.getString(1), sharedPool, sharedPool);
+    }
     List<PoolSummary> poolSummaries(String sharedPool) throws SQLException {
         var settled = new HashSet<>(settlements());
-        var ids = new TreeSet<String>(settled);
-        if (sharedPool != null && !sharedPool.isEmpty()) ids.add(sharedPool);
-        ids.addAll(query("SELECT DISTINCT pool FROM orders", r -> r.getString(1)));
-        ids.addAll(query("SELECT DISTINCT substr(owner,6) FROM balance WHERE owner LIKE 'fund/%' AND n>0", r -> r.getString(1)));
         var result = new ArrayList<PoolSummary>();
         long t = now();
-        for (var id : ids) {
+        for (var id : poolIds(sharedPool)) {
             long open = number("SELECT count(*) FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id NOT IN (SELECT order_id FROM personal)", t, id);
             long own = number("SELECT count(*) FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id IN (SELECT order_id FROM personal)", t, id);
             result.add(new PoolSummary(id, settled.contains(id), open, own, wallet(fund(id))));

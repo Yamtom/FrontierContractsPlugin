@@ -1,10 +1,10 @@
-# Charters & Commerce 0.2.0
+# Charters & Commerce 0.3.0
 
 Плагін для Paper 26.3 і Java 25. Модуль Orders підтримує шість типів замовлень зі спільною дошкою, журналом внесків та предметними фондами SQLite.
 
 ## Встановлення
 
-З кореня репозиторію виконайте `gradlew.bat -p charters-and-commerce clean build` із JDK 25. Скопіюйте `charters-and-commerce/build/libs/ChartersAndCommerce-0.2.0.jar` у `plugins/` зупиненого сервера й запустіть Paper. Перший запуск створює `config.yml` і `orders.db` у `plugins/ChartersAndCommerce/`. Дошка спочатку порожня. Усі шаблони редагуються в YAML, зміни набувають чинності після перезапуску. Назви світів і точки маршрутів оберіть для своєї мапи.
+З кореня репозиторію виконайте `gradlew.bat -p charters-and-commerce clean build` із JDK 25. Скопіюйте `charters-and-commerce/build/libs/ChartersAndCommerce-0.3.0.jar` у `plugins/` зупиненого сервера й запустіть Paper. Перший запуск створює `config.yml` і `orders.db` у `plugins/ChartersAndCommerce/`. Дошка спочатку порожня. Усі шаблони редагуються в YAML, зміни набувають чинності після перезапуску. Назви світів і точки маршрутів оберіть для своєї мапи.
 
 Якщо на сервері вже працювала тестова збірка `ChartersOrders`, зупиніть Paper, зробіть резервну копію та замініть старий JAR на новий. Залиште каталог `plugins/ChartersOrders/` на місці. Під час першого запуску плагін перейменує його на `ChartersAndCommerce/`. Якщо обидва каталоги вже існують, плагін зупинить запуск і повідомить про це в журналі.
 
