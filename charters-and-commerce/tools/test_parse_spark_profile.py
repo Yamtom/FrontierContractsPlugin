@@ -75,7 +75,7 @@ class ParseSparkProfile(unittest.TestCase):
         self.base = spark.parse_profile(profile(self.dir, "base"))
 
     def control(self, **options):
-        return spark.parse_profile(profile(self.dir, "control", **{"start": START + 8 * DAY, "version": "0.6.0", **options}))
+        return spark.parse_profile(profile(self.dir, "control", **{"start": START + 8 * DAY, "version": "0.3.4", **options}))
 
     def failed(self, control, use=None, base=None):
         return [text for passed, text in spark.check_control(base or self.base, control, use) if not passed]
@@ -128,7 +128,7 @@ class ParseSparkProfile(unittest.TestCase):
         short = spark.parse_profile(profile(self.dir, "short", villager=(0.2,)))
         self.assertIn("повних хвилин", self.failed(self.control(), base=short)[0])
         self.assertIn("зарано", self.verdict(self.control(villager=(2.0,) * 5), base=short))
-        late = spark.parse_profile(profile(self.dir, "late", version="0.6.0"))
+        late = spark.parse_profile(profile(self.dir, "late", version="0.3.4"))
         self.assertIn("Скрипторій є з", self.failed(self.control(), base=late)[0])
 
     def test_only_minutes_with_the_same_players_are_compared(self):
@@ -229,7 +229,7 @@ class ParseSparkProfile(unittest.TestCase):
         con.close()
 
     def test_readiness_rejects_invalid_base(self):
-        late = spark.parse_profile(profile(self.dir, "late_base", version="0.6.0"))
+        late = spark.parse_profile(profile(self.dir, "late_base", version="0.3.4"))
         r = spark.evaluate_readiness(late, now_ms=START + 10 * DAY)
         self.assertFalse(r["base_valid"])
         self.assertFalse(r["ready"])

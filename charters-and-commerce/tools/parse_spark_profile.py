@@ -179,7 +179,7 @@ def parse_platform_stats(buf: bytes) -> dict[str, Any]:
     return stats
 
 
-SCRIPTORIUM_SINCE = (0, 4, 0)  # перша версія ChartersAndCommerce з екраном Скрипторію
+SCRIPTORIUM_SINCE = (0, 3, 4)  # перша версія ChartersAndCommerce з екраном Скрипторію
 CONTROL_AFTER_DAYS = 7
 MINUTES_NEEDED = 4
 HALL_SIGN_MS = 0.5  # менша зміна не схожа на торгову залу: 40 бібліотекарів додають від 1,6 мс/тік
@@ -604,7 +604,7 @@ def evaluate_readiness(
     checks: list[dict[str, Any]] = [
         {"ok": base["reliable"] is True, "text": f"база: {reliability(base)}"},
         {"ok": version_tuple(base_ver) < SCRIPTORIUM_SINCE,
-         "text": f"версія бази ChartersAndCommerce: {base_ver} (має бути < 0.4.0)"},
+         "text": f"версія бази ChartersAndCommerce: {base_ver} (має бути < 0.3.4)"},
         {"ok": base["players"] > 0 and same_players(base, base["players"])["minutes"] >= MINUTES_NEEDED,
          "text": f"у базі {same_players(base, base['players'])['minutes']} повних хв при {base['players']} гравцях (треба {MINUTES_NEEDED})"},
         {"ok": days_since_base >= CONTROL_AFTER_DAYS,
@@ -628,7 +628,7 @@ def evaluate_readiness(
         ctrl_min = same_players(ctrl, base["players"])["minutes"]
         checks.append({"ok": ctrl["reliable"] is True, "text": f"контроль: {reliability(ctrl)}"})
         checks.append({"ok": version_tuple(ctrl_ver) >= SCRIPTORIUM_SINCE,
-                       "text": f"версія контролю ChartersAndCommerce: {ctrl_ver} (має бути >= 0.4.0)"})
+                       "text": f"версія контролю ChartersAndCommerce: {ctrl_ver} (має бути >= 0.3.4)"})
         checks.append({"ok": ctrl_min >= MINUTES_NEEDED,
                        "text": f"у контролі {ctrl_min} повних хв при {base['players']} гравцях (треба {MINUTES_NEEDED})"})
 
@@ -764,7 +764,7 @@ def check_control(base: dict[str, Any], ctrl: dict[str, Any], use: dict[str, Any
          f"повних хвилин, коли гравців онлайн {players}: {minutes[0]} у базі, {minutes[1]} у контролі (треба {MINUTES_NEEDED})"),
         (days >= CONTROL_AFTER_DAYS, f"контроль через {days:.1f} доби після бази (треба {CONTROL_AFTER_DAYS})"),
         (version_tuple(before) < SCRIPTORIUM_SINCE <= version_tuple(after),
-         f"ChartersAndCommerce: {before} у базі, {after} у контролі (Скрипторій є з 0.4.0)"),
+         f"ChartersAndCommerce: {before} у базі, {after} у контролі (Скрипторій є з 0.3.4)"),
     ]
     if use is not None:
         text = f"книг у Скрипторії: {use['jobs']}, перша за {use['days']} доби до контролю (треба {CONTROL_AFTER_DAYS})"
