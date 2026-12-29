@@ -20,7 +20,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
+import io
 import json
 import math
 import sqlite3
@@ -826,6 +828,7 @@ def main() -> int:
     parser.add_argument("--base", type=Path, help="Baseline .sparkprofile for --readiness")
     parser.add_argument("--control", type=Path, help="Optional candidate control .sparkprofile for --readiness")
     parser.add_argument("--db", type=Path, help="orders.db: чи грали зі Скрипторієм тиждень і чи ділилися знахідками")
+    parser.add_argument("--write-report", type=Path, help="Save the formatted Markdown report to this UTF-8 file")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args()
 
@@ -836,9 +839,16 @@ def main() -> int:
         ctrl = parse_profile(args.control) if args.control else None
         rep = evaluate_readiness(base, args.db, ctrl)
         if args.json:
-            print(json.dumps(rep, ensure_ascii=False, indent=2))
+            text = json.dumps(rep, ensure_ascii=False, indent=2) + "\n"
         else:
-            print_readiness(rep)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                print_readiness(rep)
+            text = buf.getvalue()
+        sys.stdout.write(text)
+        if args.write_report:
+            args.write_report.parent.mkdir(parents=True, exist_ok=True)
+            args.write_report.write_text(text, encoding="utf-8")
         if rep["ready"]:
             return 0
         return 1 if not rep["base_valid"] else 2
@@ -853,13 +863,24 @@ def main() -> int:
             use = scriptorium_use(args.db, datetime.fromisoformat(ctrl["start_utc"]).timestamp() * 1000)
         if args.json:
             checks = [{"ok": passed, "text": text} for passed, text in check_control(base, ctrl, use)]
-            print(json.dumps({"baseline": base, "control": ctrl, "checks": checks,
-                              "sharing": sharing(args.db) if args.db else None}, ensure_ascii=False, indent=2))
+            text = json.dumps({"baseline": base, "control": ctrl, "checks": checks,
+                               "sharing": sharing(args.db) if args.db else None}, ensure_ascii=False, indent=2) + "\n"
+            sys.stdout.write(text)
+            if args.write_report:
+                args.write_report.parent.mkdir(parents=True, exist_ok=True)
+                args.write_report.write_text(text, encoding="utf-8")
             return 0 if all(c["ok"] for c in checks) else 1
-        passed = print_compare(base, ctrl, use)
-        if args.db:
-            print()
-            print_sharing(sharing(args.db))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            passed = print_compare(base, ctrl, use)
+            if args.db:
+                print()
+                print_sharing(sharing(args.db))
+        text = buf.getvalue()
+        sys.stdout.write(text)
+        if args.write_report:
+            args.write_report.parent.mkdir(parents=True, exist_ok=True)
+            args.write_report.write_text(text, encoding="utf-8")
         return 0 if passed else 1
 
     if args.db and not args.files:

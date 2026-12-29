@@ -234,6 +234,23 @@ class ParseSparkProfile(unittest.TestCase):
         self.assertFalse(r["base_valid"])
         self.assertFalse(r["ready"])
 
+    def test_write_report_writes_markdown_output(self):
+        import subprocess
+        import sys
+        base_file = profile(self.dir, "wr_base", version="0.3.2")
+        ctrl_file = profile(self.dir, "wr_ctrl", start=START + 8 * DAY, version="0.3.4")
+        report_file = self.dir / "out" / "compare.md"
+        script = Path(__file__).parent / "parse_spark_profile.py"
+        res = subprocess.run(
+            [sys.executable, str(script), "--compare", str(base_file), str(ctrl_file), "--write-report", str(report_file)],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertTrue(report_file.exists())
+        saved = report_file.read_text(encoding="utf-8")
+        self.assertIn("| Метрика | База | Контроль | Δ |", saved)
+        self.assertEqual(saved, res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
