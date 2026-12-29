@@ -126,7 +126,7 @@ final class OrderStore implements AutoCloseable {
             s.execute("PRAGMA synchronous=FULL");
             s.execute("PRAGMA foreign_keys=ON");
             try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
-                if (version.next() && version.getInt(1) > 4) throw new SQLException("Unsupported orders database version");
+                if (version.next() && version.getInt(1) > 5) throw new SQLException("Unsupported orders database version");
             }
             db.setAutoCommit(false);
             s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
@@ -178,7 +178,43 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS consumption(id INTEGER PRIMARY KEY,pool TEXT NOT NULL,item TEXT NOT NULL,n INTEGER NOT NULL CHECK(n>0),utc INTEGER NOT NULL)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS consumption_history ON consumption(pool,utc)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_upkeep(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
-            s.execute("PRAGMA user_version=4");
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS transcription_jobs(
+                    job_id INTEGER PRIMARY KEY,
+                    idempotency_key TEXT UNIQUE,
+                    pool TEXT NOT NULL REFERENCES settlement_funds,
+                    actor TEXT NOT NULL,
+                    enchantment_key TEXT NOT NULL,
+                    level INTEGER NOT NULL CHECK(level>0),
+                    fee_item TEXT NOT NULL,
+                    fee_amount INTEGER NOT NULL CHECK(fee_amount>=0),
+                    started_at INTEGER NOT NULL,
+                    ready_at INTEGER NOT NULL CHECK(ready_at>started_at),
+                    completed_at INTEGER CHECK(completed_at>=ready_at),
+                    claimed_at INTEGER CHECK(claimed_at>=completed_at))
+                """);
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_due ON transcription_jobs(ready_at) WHERE completed_at IS NULL");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_actor ON transcription_jobs(actor,claimed_at)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_pool ON transcription_jobs(pool,job_id)");
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS economy_journal(
+                    id INTEGER PRIMARY KEY,
+                    idempotency_key TEXT UNIQUE,
+                    pool TEXT NOT NULL,
+                    actor TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL CHECK(kind IN (
+                        'SINK','CONSUMPTION','WORKSHOP_DEBIT','WORKSHOP_CREDIT',
+                        'TRANSCRIPTION_COST','PROJECT_CONSUME'
+                    )),
+                    ref_id INTEGER NOT NULL DEFAULT 0,
+                    item TEXT NOT NULL,
+                    delta INTEGER NOT NULL CHECK(delta<>0),
+                    reason TEXT NOT NULL DEFAULT '',
+                    utc INTEGER NOT NULL)
+                """);
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS economy_journal_pool ON economy_journal(pool,utc,id)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS economy_journal_kind ON economy_journal(kind,utc)");
+            s.execute("PRAGMA user_version=5");
             db.commit();
             db.setAutoCommit(true);
         } catch (SQLException e) {
@@ -396,6 +432,170 @@ final class OrderStore implements AutoCloseable {
             """,pool,except)!=0;
     }
 
+    enum JournalKind { SINK, CONSUMPTION, WORKSHOP_DEBIT, WORKSHOP_CREDIT, TRANSCRIPTION_COST, PROJECT_CONSUME }
+    record JournalEntry(long id, String idempotencyKey, String pool, String actor, JournalKind kind,
+                        long refId, String item, long delta, String reason, long utc) {}
+    record TranscriptionJob(long id, String idempotencyKey, String pool, String actor, String enchantmentKey,
+                            int level, String feeItem, int feeAmount, long startedAt, long readyAt,
+                            long completedAt, long claimedAt) {}
+    record JournalSummary(long sinkItems, long consumedItems, long workshopDebits, long workshopCredits,
+                          long transcriptionCosts, long projectConsumed, long activeTranscriptions,
+                          long readyTranscriptions, long claimedTranscriptions, long closedOrderDiscrepancies) {}
+    private static String normalizeKey(String key) {
+        return (key == null || key.isBlank()) ? null : key;
+    }
+    private boolean appendJournal(String idempotencyKey, String pool, String actor, JournalKind kind,
+                                  long refId, String item, long delta, String reason) throws SQLException {
+        String key = normalizeKey(idempotencyKey);
+        int inserted = update("""
+            INSERT OR IGNORE INTO economy_journal(idempotency_key,pool,actor,kind,ref_id,item,delta,reason,utc)
+            VALUES(?,?,?,?,?,?,?,?,?)
+            """, key, pool, actor == null ? "" : actor, kind.name(), refId, item, delta,
+            reason == null ? "" : reason, now());
+        return inserted == 1;
+    }
+    boolean recordSink(String idempotencyKey, String pool, String actor, String item, int amount, String reason) throws SQLException {
+        positive(amount);
+        String key = normalizeKey(idempotencyKey);
+        if (key != null && number("SELECT count(*) FROM economy_journal WHERE idempotency_key=?", key) > 0) return false;
+        String owner = (actor == null || actor.isBlank()) ? fund(pool) : actor;
+        debit(owner, item, amount);
+        appendJournal(key, pool, actor == null ? "" : actor, JournalKind.SINK, 0, item, -amount, reason);
+        return true;
+    }
+    boolean recordProjectConsume(String idempotencyKey, String pool, String item, int amount, String projectId) throws SQLException {
+        positive(amount);
+        String key = normalizeKey(idempotencyKey);
+        if (key != null && number("SELECT count(*) FROM economy_journal WHERE idempotency_key=?", key) > 0) return false;
+        debit(fund(pool), item, amount);
+        appendJournal(key, pool, "", JournalKind.PROJECT_CONSUME, 0, item, -amount, projectId);
+        return true;
+    }
+    static boolean isValidEnchantmentKey(String key) {
+        return key != null && key.matches("[a-z0-9_.-]+:[a-z0-9_./-]+");
+    }
+    private static TranscriptionJob transcriptionRow(ResultSet r) throws SQLException {
+        return new TranscriptionJob(r.getLong("job_id"), r.getString("idempotency_key"), r.getString("pool"),
+            r.getString("actor"), r.getString("enchantment_key"), r.getInt("level"), r.getString("fee_item"),
+            r.getInt("fee_amount"), r.getLong("started_at"), r.getLong("ready_at"),
+            r.getLong("completed_at"), r.getLong("claimed_at"));
+    }
+    TranscriptionJob startTranscription(String idempotencyKey, String pool, String actor, String enchantmentKey,
+                                        int level, Map<String, Integer> materialCosts, String sinkItem,
+                                        int sinkAmount, long durationSeconds) throws SQLException {
+        require(isValidEnchantmentKey(enchantmentKey), "Некоректний ключ чарування.");
+        positive(level);
+        require(durationSeconds > 0, "Тривалість перепису має бути додатною.");
+        require(sinkAmount >= 0, "Комісія не може бути від’ємною.");
+        require(actor != null && !actor.isBlank(), "Не вказано замовника.");
+        String key = normalizeKey(idempotencyKey);
+        if (key != null) {
+            var existing = query("SELECT * FROM transcription_jobs WHERE idempotency_key=?", OrderStore::transcriptionRow, key);
+            if (!existing.isEmpty()) return existing.getFirst();
+        }
+        registerSettlement(pool);
+        long started = now();
+        long ready = Math.addExact(started, durationSeconds);
+        String feeItemName = sinkAmount > 0 ? sinkItem : (sinkItem == null ? "" : sinkItem);
+        if (sinkAmount > 0) require(feeItemName != null && !feeItemName.isBlank(), "Не вказано предмет комісії.");
+        update("""
+            INSERT INTO transcription_jobs(idempotency_key,pool,actor,enchantment_key,level,fee_item,fee_amount,started_at,ready_at)
+            VALUES(?,?,?,?,?,?,?,?,?)
+            """, key, pool, actor, enchantmentKey, level, feeItemName, sinkAmount, started, ready);
+        long jobId = number("SELECT last_insert_rowid()");
+        if (materialCosts != null && !materialCosts.isEmpty()) {
+            for (var cost : new TreeMap<>(materialCosts).entrySet()) {
+                positive(cost.getValue());
+                debit(actor, cost.getKey(), cost.getValue());
+                appendJournal("tr:cost:" + jobId + ":" + cost.getKey(), pool, actor,
+                    JournalKind.TRANSCRIPTION_COST, jobId, cost.getKey(), -cost.getValue(),
+                    enchantmentKey + "#" + level);
+            }
+        }
+        if (sinkAmount > 0) {
+            debit(actor, feeItemName, sinkAmount);
+            appendJournal("tr:sink:" + jobId, pool, actor, JournalKind.SINK, jobId, feeItemName, -sinkAmount,
+                "transcription_fee:" + enchantmentKey + "#" + level);
+        }
+        return transcriptionJob(jobId);
+    }
+    List<TranscriptionJob> finishTranscriptions() throws SQLException {
+        long time = now();
+        var due = query("""
+            SELECT * FROM transcription_jobs WHERE completed_at IS NULL AND ready_at<=? ORDER BY ready_at,job_id
+            """, OrderStore::transcriptionRow, time);
+        var finished = new ArrayList<TranscriptionJob>();
+        for (var job : due) {
+            if (update("UPDATE transcription_jobs SET completed_at=? WHERE job_id=? AND completed_at IS NULL",
+                    time, job.id()) == 1) {
+                finished.add(transcriptionJob(job.id()));
+            }
+        }
+        return finished;
+    }
+    TranscriptionJob claimTranscription(long jobId, String actor) throws SQLException {
+        long time = now();
+        if (update("""
+            UPDATE transcription_jobs SET claimed_at=?
+            WHERE job_id=? AND actor=? AND completed_at IS NOT NULL AND claimed_at IS NULL
+            """, time, jobId, actor) == 1) {
+            return transcriptionJob(jobId);
+        }
+        return null;
+    }
+    TranscriptionJob transcriptionJob(long jobId) throws SQLException {
+        return query("SELECT * FROM transcription_jobs WHERE job_id=?", OrderStore::transcriptionRow, jobId)
+            .stream().findFirst().orElse(null);
+    }
+    List<TranscriptionJob> transcriptionJobs(String pool) throws SQLException {
+        return query("SELECT * FROM transcription_jobs WHERE pool=? ORDER BY job_id", OrderStore::transcriptionRow, pool);
+    }
+    List<TranscriptionJob> pendingTranscriptions(String actor) throws SQLException {
+        return query("SELECT * FROM transcription_jobs WHERE actor=? AND completed_at IS NULL ORDER BY ready_at,job_id",
+            OrderStore::transcriptionRow, actor);
+    }
+    List<TranscriptionJob> readyTranscriptions(String actor) throws SQLException {
+        return query("SELECT * FROM transcription_jobs WHERE actor=? AND completed_at IS NOT NULL AND claimed_at IS NULL ORDER BY completed_at,job_id",
+            OrderStore::transcriptionRow, actor);
+    }
+    List<JournalEntry> journalEntries(String pool, JournalKind kind) throws SQLException {
+        if (kind == null) {
+            return query("SELECT * FROM economy_journal WHERE pool=? ORDER BY id", r -> new JournalEntry(
+                r.getLong("id"), r.getString("idempotency_key"), r.getString("pool"), r.getString("actor"),
+                JournalKind.valueOf(r.getString("kind")), r.getLong("ref_id"), r.getString("item"),
+                r.getLong("delta"), r.getString("reason"), r.getLong("utc")), pool);
+        }
+        return query("SELECT * FROM economy_journal WHERE pool=? AND kind=? ORDER BY id", r -> new JournalEntry(
+            r.getLong("id"), r.getString("idempotency_key"), r.getString("pool"), r.getString("actor"),
+            JournalKind.valueOf(r.getString("kind")), r.getLong("ref_id"), r.getString("item"),
+            r.getLong("delta"), r.getString("reason"), r.getLong("utc")), pool, kind.name());
+    }
+    long journalAbsTotal(String pool, JournalKind kind) throws SQLException {
+        return number("SELECT coalesce(sum(abs(delta)),0) FROM economy_journal WHERE pool=? AND kind=?",
+            pool, kind.name());
+    }
+    long reconcileClosedOrders() throws SQLException {
+        return number("""
+            SELECT count(*) FROM orders o
+            LEFT JOIN personal p ON p.order_id=o.id
+            WHERE o.state IN ('COMPLETED','EXPIRED','CANCELLED') AND coalesce(p.special,0)=0
+              AND coalesce((SELECT sum(n) FROM payouts WHERE order_id=o.id), 0) <> (o.amount * o.done) / o.goal
+            """);
+    }
+    JournalSummary journalSummary(String pool) throws SQLException {
+        long active = number("SELECT count(*) FROM transcription_jobs WHERE pool=? AND completed_at IS NULL", pool);
+        long ready = number("SELECT count(*) FROM transcription_jobs WHERE pool=? AND completed_at IS NOT NULL AND claimed_at IS NULL", pool);
+        long claimed = number("SELECT count(*) FROM transcription_jobs WHERE pool=? AND claimed_at IS NOT NULL", pool);
+        return new JournalSummary(
+            journalAbsTotal(pool, JournalKind.SINK),
+            journalAbsTotal(pool, JournalKind.CONSUMPTION),
+            journalAbsTotal(pool, JournalKind.WORKSHOP_DEBIT),
+            journalAbsTotal(pool, JournalKind.WORKSHOP_CREDIT),
+            journalAbsTotal(pool, JournalKind.TRANSCRIPTION_COST),
+            journalAbsTotal(pool, JournalKind.PROJECT_CONSUME),
+            active, ready, claimed, reconcileClosedOrders());
+    }
+
     record Batch(long id,String pool,String output,int produced,long readyAt) {}
     private static Batch batch(ResultSet r) throws SQLException {
         return new Batch(r.getLong("batch_id"),r.getString("pool"),r.getString("output"),
@@ -421,6 +621,7 @@ final class OrderStore implements AutoCloseable {
         if (inserted==1) {
             long batchId=number("SELECT last_insert_rowid()");
             debit(fund(pool),recipe.input(),recipe.consumed());
+            appendJournal("wb:debit:"+batchId,pool,"",JournalKind.WORKSHOP_DEBIT,batchId,recipe.input(),-recipe.consumed(),recipe.id());
             update("""
                 INSERT OR IGNORE INTO workshop_notices(batch_id,actor)
                 SELECT ?,actor FROM workshop_contributors WHERE pool=? AND item=?
@@ -438,7 +639,10 @@ final class OrderStore implements AutoCloseable {
             """,OrderStore::batch,time);
         for (var batch:due) {
             if (update("UPDATE workshop_batches SET completed_at=? WHERE batch_id=? AND completed_at IS NULL",
-                    time,batch.id())==1) credit(fund(batch.pool()),batch.output(),batch.produced());
+                    time,batch.id())==1) {
+                credit(fund(batch.pool()),batch.output(),batch.produced());
+                appendJournal("wb:credit:"+batch.id(),batch.pool(),"",JournalKind.WORKSHOP_CREDIT,batch.id(),batch.output(),batch.produced(),"workshop_complete");
+            }
         }
     }
     /** Moves everything recorded under an old settlement ID to its current one; does nothing the second time. */
@@ -452,6 +656,8 @@ final class OrderStore implements AutoCloseable {
         update("UPDATE rotating_orders SET pool=? WHERE pool=?",pool,old);
         update("UPDATE personal SET pool=? WHERE pool=?",pool,old);
         update("UPDATE workshop_batches SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE transcription_jobs SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE economy_journal SET pool=? WHERE pool=?",pool,old);
         update("INSERT OR IGNORE INTO workshop_contributors SELECT ?,item,actor FROM workshop_contributors WHERE pool=?",pool,old);
         update("DELETE FROM workshop_contributors WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_starter_grants SELECT ? FROM village_starter_grants WHERE pool=?",pool,old);
@@ -525,6 +731,7 @@ final class OrderStore implements AutoCloseable {
         for (var need:needs.entrySet()) {
             debit(fund(pool),need.getKey(),need.getValue());
             update("INSERT INTO consumption(pool,item,n,utc) VALUES(?,?,?,?)",pool,need.getKey(),need.getValue(),now());
+            appendJournal(null,pool,"",JournalKind.CONSUMPTION,0,need.getKey(),-need.getValue(),"village_upkeep");
         }
     }
     /** What the settlement used up on itself during the last day. */

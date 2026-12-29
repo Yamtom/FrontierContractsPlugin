@@ -131,6 +131,41 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
         return trade==VillageTrade.TAIGA && carpentrySeconds>0 && !candidates.isEmpty();
     }
     record Workshop(OrderStore.Batch batch,long logs,long planks,long reserved) {}
+    enum WorkshopState { WAITING_LOGS, PREPARING, WORKING, READY }
+    record WorkshopStatus(WorkshopState state, String headline, String detail, String actionBar) {}
+    static String formatDuration(long seconds) {
+        if (seconds<60) return "менше хвилини";
+        long days=seconds/86400, hours=seconds%86400/3600, minutes=seconds%3600/60;
+        if (days>0) return days+" д "+hours+" год";
+        return hours>0 ? hours+" год "+minutes+" хв" : minutes+" хв";
+    }
+    static WorkshopStatus describeWorkshop(Workshop workshop,int needed,long nowEpochSeconds) {
+        var batch=workshop.batch();
+        if (batch!=null) {
+            String left=formatDuration(Math.max(0,batch.readyAt()-nowEpochSeconds));
+            return new WorkshopStatus(WorkshopState.WORKING,
+                "У роботі · "+left,
+                "Очікуємо дощок: "+batch.produced(),
+                "Майстерня: "+left);
+        }
+        if (workshop.planks()+workshop.reserved()>0) {
+            long total=workshop.planks()+workshop.reserved();
+            return new WorkshopStatus(WorkshopState.READY,
+                "Готово · ялинові дошки",
+                "Вільно: "+workshop.planks()+" · На оплату: "+workshop.reserved(),
+                "Майстерня: готово ("+total+" дощок)");
+        }
+        if (workshop.logs()>=needed) {
+            return new WorkshopStatus(WorkshopState.PREPARING,
+                "Готується до роботи",
+                "Ялинові колоди: "+Math.min(needed,workshop.logs())+"/"+needed,
+                "Майстерня: запуск партії");
+        }
+        return new WorkshopStatus(WorkshopState.WAITING_LOGS,
+            "Очікує матеріалів",
+            "Ялинові колоди: "+Math.min(needed,workshop.logs())+"/"+needed,
+            "");
+    }
     Workshop workshop(OrderStore store,String pool) throws SQLException {
         if (pool==null || !hasCarpentry(store.villageTrade(pool))) return null;
         return new Workshop(store.pendingBatch(pool),store.quantity(OrderStore.fund(pool),carpentry.input()),

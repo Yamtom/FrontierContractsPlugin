@@ -91,6 +91,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private Void refreshOrders() throws java.sql.SQLException {
         store.expire();
+        store.finishTranscriptions();
         rotation.refillSettlements(store);
         knownPools=store.poolIds(sharedPool());
         return null;
@@ -132,6 +133,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         submitRead(()->store.hasNotices(actor) || store.hasWorkshopNotices(actor),has->{
             if (!has || !p.isOnline()) return;
             submit(()->new PendingNotices(store.takeNotices(actor),store.takeWorkshopNotices(actor)),pending->{
+                if (!p.isOnline()) return;
                 for (var notice:pending.orders()) {
                     var o=notice.order();
                     String how=switch(o.state()){case "COMPLETED" -> "виконано";case "EXPIRED" -> "закрито за строком";default -> "скасовано";};
@@ -186,6 +188,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private record Restored(OrderStore.Order order, int cargo) {}
     private void restore(Player p) {
         recover(p);
+        deliverNotices(p);
         Long id=p.getPersistentDataContainer().get(selected,PersistentDataType.LONG);
         if(id!=null) {
             String actor=actor(p);
@@ -245,7 +248,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if(!s.hasPermission("orders.admin")) throw new IllegalArgumentException("Потрібен дозвіл orders.admin.");
     }
     private record PoolDetail(boolean settlement, VillageTrade trade, OrderRotation.Workshop workshop,
-                              long completedBatches, List<OrderStore.Balance> stock, List<OrderStore.Order> openOrders) {}
+                              long completedBatches, List<OrderStore.Balance> stock, List<OrderStore.Order> openOrders,
+                              OrderStore.JournalSummary journal) {}
     private static Component clickablePool(String id) {
         return Component.text(id, NamedTextColor.AQUA)
             .clickEvent(ClickEvent.copyToClipboard(id))
@@ -266,7 +270,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 rotation.workshop(store, targetPool),
                 store.completedBatchCount(targetPool),
                 store.wallet(OrderStore.fund(targetPool)),
-                store.openOrdersInPool(targetPool)
+                store.openOrdersInPool(targetPool),
+                store.journalSummary(targetPool)
             ), detail -> {
                 String profileTag = detail.trade() == null ? "" : " · профіль: " + detail.trade().name();
                 s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
@@ -284,6 +289,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage(Component.text("Майстерня: " + wState
                         + " · завершено партій: " + detail.completedBatches(), NamedTextColor.AQUA));
                 }
+                var j = detail.journal();
+                s.sendMessage(Component.text("Журнал: SINK " + j.sinkItems()
+                    + " · витрати " + j.consumedItems()
+                    + " · переписи " + j.activeTranscriptions() + "/" + j.readyTranscriptions() + "/" + j.claimedTranscriptions()
+                    + " · звірка " + (j.closedOrderDiscrepancies() == 0 ? "OK" : "ПОМИЛКИ (" + j.closedOrderDiscrepancies() + ")"),
+                    j.closedOrderDiscrepancies() == 0 ? NamedTextColor.GRAY : NamedTextColor.RED));
                 if (detail.openOrders().isEmpty()) {
                     s.sendMessage(Component.text("Відкритих замовлень немає.", NamedTextColor.GRAY));
                 } else {
@@ -767,10 +778,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         return lines;
     }
     private static String timeLeft(long seconds) {
-        if (seconds<60) return "менше хвилини";
-        long days=seconds/86400, hours=seconds%86400/3600, minutes=seconds%3600/60;
-        if (days>0) return days+" д "+hours+" год";
-        return hours>0 ? hours+" год "+minutes+" хв" : minutes+" хв";
+        return OrderRotation.formatDuration(seconds);
     }
     private static Component line(String text,NamedTextColor color) {
         // Item lore is purple italic by default.
@@ -854,30 +862,38 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (filterPool!=null) menu.button(31,Material.BARREL,"Запаси й пожертви",
                 List.of("Подарунок селу без нагороди","Замовлення здають у картці"),()->settlementFund(p,filterPool,0));
             if (view.workshop()!=null) menu.button(33,Material.SPRUCE_PLANKS,
-                workshopLines(view.workshop(),rotation.carpentry().consumed()),()->list(p,page,filterPool));
+                workshopLines(view.workshop(),rotation.carpentry().consumed()),
+                ()->refreshWorkshop(p,page,filterPool,view.workshop()));
             menu.open(p);
         });
+    }
+
+    private void refreshWorkshop(Player p,int page,String filterPool,OrderRotation.Workshop workshop) {
+        p.playSound(p.getLocation(),Sound.UI_BUTTON_CLICK,0.4f,1.2f);
+        if (workshop.batch()!=null && workshop.batch().readyAt()<=Instant.now().getEpochSecond()) {
+            run(p,()->{rotation.refillPool(store,filterPool);return null;},unused->{
+                if (!p.isOnline()) return;
+                deliverNotices(p);
+                list(p,page,filterPool);
+            });
+            return;
+        }
+        deliverNotices(p);
+        list(p,page,filterPool);
     }
 
     private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
                              List<OrderRotation.Offer> offers,OrderRotation.Workshop workshop,long nextUse) {}
 
     private static List<Component> workshopLines(OrderRotation.Workshop workshop,int needed) {
-        var lines=new ArrayList<Component>();
-        lines.add(line("Теслярська майстерня",NamedTextColor.WHITE));
-        var batch=workshop.batch();
-        if (batch!=null) {
-            lines.add(line("У роботі · "+timeLeft(batch.readyAt()-Instant.now().getEpochSecond()),NamedTextColor.YELLOW));
-            lines.add(line("Очікуємо дощок: "+batch.produced(),NamedTextColor.GRAY));
-        } else if (workshop.planks()+workshop.reserved()>0) {
-            lines.add(line("Готово · ялинові дошки",NamedTextColor.GREEN));
-            lines.add(line("Вільно: "+workshop.planks()+" · На оплату: "+workshop.reserved(),NamedTextColor.GRAY));
-        } else {
-            lines.add(line(workshop.logs()<needed?"Очікує матеріалів":"Готується до роботи",NamedTextColor.YELLOW));
-            lines.add(line("Ялинові колоди: "+Math.min(needed,workshop.logs())+"/"+needed,NamedTextColor.GRAY));
-        }
-        lines.add(line("Натисни, щоб оновити дошку",NamedTextColor.DARK_GRAY));
-        return lines;
+        var status=OrderRotation.describeWorkshop(workshop,needed,Instant.now().getEpochSecond());
+        var headlineColor=status.state()==OrderRotation.WorkshopState.READY
+            ? NamedTextColor.GREEN : NamedTextColor.YELLOW;
+        return List.of(
+            line("Теслярська майстерня",NamedTextColor.WHITE),
+            line(status.headline(),headlineColor),
+            line(status.detail(),NamedTextColor.GRAY),
+            line("Натисни, щоб оновити дошку",NamedTextColor.DARK_GRAY));
     }
 
     private static List<Component> offerLines(Spec spec,Component status) {
@@ -1147,9 +1163,19 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String local=pool==null?sharedPool():pool;
         String viewer=actor(p);
         boolean signHint=isSign;
-        runRead(p,()->visible(local,viewer),rows->{
+        runRead(p,()->new PreviewView(visible(local,viewer),rotation.workshop(store,local)),view->{
             if (!p.isOnline()) return;
+            var rows=view.rows();
+            var ws=view.workshop()==null ? null
+                : OrderRotation.describeWorkshop(view.workshop(),rotation.carpentry().consumed(),Instant.now().getEpochSecond());
             if (rows.isEmpty()) {
+                if (ws!=null && !ws.actionBar().isEmpty()) {
+                    var wsColor=ws.state()==OrderRotation.WorkshopState.READY
+                        ? NamedTextColor.GREEN : NamedTextColor.YELLOW;
+                    p.sendActionBar(Component.text(ws.actionBar(),wsColor)
+                        .append(Component.text("  ·  "+(signHint?"ПКМ: дошка":"Присядь + клік: дошка"),NamedTextColor.GRAY)));
+                    return;
+                }
                 p.sendActionBar(Component.text(signHint
                     ? "Замовлень поки немає. Натисни ПКМ, щоб відкрити дошку."
                     : "Замовлень поки немає. Присядь і натисни, щоб відкрити дошку."));
@@ -1163,10 +1189,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     .append(Component.text(" "+o.done()+"/"+o.spec().goal(),NamedTextColor.YELLOW));
             }
             if (rows.size()>3) text=text.append(Component.text("  і ще "+(rows.size()-3),NamedTextColor.GRAY));
+            if (ws!=null && ws.state()==OrderRotation.WorkshopState.WORKING)
+                text=text.append(Component.text("  |  ",NamedTextColor.DARK_GRAY))
+                    .append(Component.text(ws.actionBar(),NamedTextColor.AQUA));
             p.sendActionBar(text);
         });
         return true;
     }
+
+    private record PreviewView(List<OrderStore.Order> rows,OrderRotation.Workshop workshop) {}
 
     private void details(Player p, long id, String backPool) {
         runRead(p, () -> store.order(id), order -> {
