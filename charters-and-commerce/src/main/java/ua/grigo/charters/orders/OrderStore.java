@@ -125,9 +125,8 @@ final class OrderStore implements AutoCloseable {
             s.execute("PRAGMA journal_mode=WAL");
             s.execute("PRAGMA synchronous=FULL");
             s.execute("PRAGMA foreign_keys=ON");
-            try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
-                if (version.next() && version.getInt(1) > 4) throw new SQLException("Unsupported orders database version");
-            }
+            long version=number("PRAGMA user_version");
+            if (version>5) throw new SQLException("Unsupported orders database version");
             db.setAutoCommit(false);
             s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,title TEXT,kind TEXT,target TEXT,origin TEXT,destination TEXT,goal INTEGER,reward TEXT,amount INTEGER,hours INTEGER,pool TEXT,ends INTEGER,done INTEGER DEFAULT 0,state TEXT DEFAULT 'OPEN')");
@@ -178,7 +177,10 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS consumption(id INTEGER PRIMARY KEY,pool TEXT NOT NULL,item TEXT NOT NULL,n INTEGER NOT NULL CHECK(n>0),utc INTEGER NOT NULL)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS consumption_history ON consumption(pool,utc)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_upkeep(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
-            s.execute("PRAGMA user_version=4");
+            if (version<5) {
+                EconomyJournal.migrate(s);
+                s.execute("PRAGMA user_version=5");
+            }
             db.commit();
             db.setAutoCommit(true);
         } catch (SQLException e) {
@@ -421,6 +423,7 @@ final class OrderStore implements AutoCloseable {
         if (inserted==1) {
             long batchId=number("SELECT last_insert_rowid()");
             debit(fund(pool),recipe.input(),recipe.consumed());
+            journal("WORKSHOP",batchId,pool,fund(pool),"CONSUME",recipe.input(),recipe.consumed(),started);
             update("""
                 INSERT OR IGNORE INTO workshop_notices(batch_id,actor)
                 SELECT ?,actor FROM workshop_contributors WHERE pool=? AND item=?
@@ -437,10 +440,131 @@ final class OrderStore implements AutoCloseable {
             SELECT * FROM workshop_batches WHERE completed_at IS NULL AND ready_at<=? ORDER BY ready_at,batch_id
             """,OrderStore::batch,time);
         for (var batch:due) {
-            if (update("UPDATE workshop_batches SET completed_at=? WHERE batch_id=? AND completed_at IS NULL",
-                    time,batch.id())==1) credit(fund(batch.pool()),batch.output(),batch.produced());
+            if (update("UPDATE workshop_batches SET completed_at=? WHERE batch_id=? AND completed_at IS NULL",time,batch.id())==1) {
+                credit(fund(batch.pool()),batch.output(),batch.produced());
+                journal("WORKSHOP",batch.id(),batch.pool(),fund(batch.pool()),"PRODUCE",batch.output(),batch.produced(),time);
+            }
         }
     }
+
+    private void journal(String source,Object operation,String pool,String owner,String kind,
+                         String item,int amount,long time) throws SQLException {
+        update("""
+            INSERT INTO economy_journal(source,operation_id,pool,owner,kind,item,amount,utc)
+            VALUES(?,?,?,?,?,?,?,?)
+            """,source,operation,pool,owner,kind,item,amount,time);
+    }
+
+    record JournalEntry(String source,String operation,String kind,String item,int amount) {}
+    List<JournalEntry> recentEconomy(String pool) throws SQLException {
+        return query("""
+            SELECT source,operation_id,kind,item,amount FROM economy_journal
+            WHERE pool=? ORDER BY utc DESC,rowid DESC LIMIT 5
+            """,row->new JournalEntry(row.getString(1),row.getString(2),row.getString(3),
+                row.getString(4),row.getInt(5)),pool);
+    }
+
+    private void requireTransaction() throws SQLException {
+        if (db.getAutoCommit()) throw new IllegalStateException("A store transaction is required");
+    }
+
+    /** A service fee is destroyed on the player's account. Replays reuse the original receipt. */
+    boolean sinkServiceFee(UUID request,String pool,UUID payer,int emeralds) throws SQLException {
+        requireTransaction();
+        positive(emeralds);
+        require(pool.matches("[a-z0-9_-]{1,48}"),"Некоректний ID фонду.");
+        String owner=payer.toString();
+        int inserted=update("""
+            INSERT INTO economy_journal VALUES('SERVICE',?,?,?,'SINK','EMERALD',?,?)
+            ON CONFLICT(source,operation_id,kind,item) DO NOTHING
+            """,request.toString(),pool,owner,emeralds,now());
+        if (inserted==0) {
+            require(number("""
+                SELECT count(*) FROM economy_journal WHERE source='SERVICE' AND operation_id=?
+                AND pool=? AND owner=? AND amount=?
+                """,request.toString(),pool,owner,emeralds)==1,"Платіж уже має інші умови.");
+            return false;
+        }
+        debit(owner,"EMERALD",emeralds);
+        return true;
+    }
+
+    record ScriptCopy(UUID id,String pool,UUID actor,String enchantment,int level,long startedAt,long readyAt,
+                      Long completedAt) {}
+    private static ScriptCopy scriptCopy(ResultSet row) throws SQLException {
+        long completed=row.getLong("completed_at");
+        Long completedAt=row.wasNull()?null:completed;
+        return new ScriptCopy(UUID.fromString(row.getString("request_id")),row.getString("pool"),
+            UUID.fromString(row.getString("actor")),row.getString("enchantment"),row.getInt("level"),
+            row.getLong("started_at"),row.getLong("ready_at"),completedAt);
+    }
+
+    /** Accepts an already validated catalogue entry and quote from the scriptorium. */
+    ScriptCopy startScriptCopy(UUID request,String pool,UUID actor,String enchantment,int level,
+                               long seconds,Map<String,Integer> materials,int emeralds) throws SQLException {
+        requireTransaction();
+        materials=Map.copyOf(materials);
+        require(enchantment.matches("[a-z0-9_.-]+:[a-z0-9_/.-]+") && level>0 && seconds>0,
+            "Некоректні параметри перепису.");
+        require(emeralds>=0 && !materials.isEmpty() && !materials.containsKey("EMERALD"),
+            "Вкажіть матеріали та окрему комісію у смарагдах.");
+        for (var cost:materials.entrySet()) {
+            require(cost.getKey().matches("[A-Z0-9_]+"),"Некоректний матеріал.");
+            positive(cost.getValue());
+        }
+        long time=now();
+        String id=request.toString(), owner=actor.toString();
+        int inserted=update("""
+            INSERT INTO script_copies(request_id,pool,actor,enchantment,level,started_at,ready_at)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(request_id) DO NOTHING
+            """,id,pool,owner,enchantment,level,time,Math.addExact(time,seconds));
+        var copy=query("SELECT * FROM script_copies WHERE request_id=?",OrderStore::scriptCopy,id).getFirst();
+        if (inserted==0) {
+            var paid=new HashMap<String,Integer>();
+            for (var amount:query("""
+                SELECT item,amount FROM economy_journal WHERE source='SCRIPTORIUM' AND operation_id=?
+                    AND kind IN ('CONSUME','SINK')
+                """,r->new Balance(r.getString(1),r.getLong(2)),id)) {
+                paid.put(amount.item(),Math.toIntExact(amount.quantity()));
+            }
+            var expected=new HashMap<>(materials);
+            if (emeralds>0) expected.put("EMERALD",emeralds);
+            require(copy.pool().equals(pool) && copy.actor().equals(actor) && copy.enchantment().equals(enchantment)
+                && copy.level()==level && copy.readyAt()-copy.startedAt()==seconds && paid.equals(expected),
+                "Запит перепису вже має інші умови.");
+            return copy;
+        }
+        for (var cost:materials.entrySet()) {
+            debit(owner,cost.getKey(),cost.getValue());
+            journal("SCRIPTORIUM",id,pool,owner,"CONSUME",cost.getKey(),cost.getValue(),time);
+        }
+        if (emeralds>0) {
+            debit(owner,"EMERALD",emeralds);
+            journal("SCRIPTORIUM",id,pool,owner,"SINK","EMERALD",emeralds,time);
+        }
+        return copy;
+    }
+
+    void finishScriptCopies() throws SQLException {
+        requireTransaction();
+        long time=now();
+        for (var copy:query("""
+            SELECT * FROM script_copies WHERE completed_at IS NULL AND ready_at<=? ORDER BY ready_at,request_id
+            """,OrderStore::scriptCopy,time)) {
+            String id=copy.id().toString();
+            if (update("UPDATE script_copies SET completed_at=? WHERE request_id=? AND completed_at IS NULL",time,id)==1) {
+                journal("SCRIPTORIUM",id,copy.pool(),copy.actor().toString(),"PRODUCE","ENCHANTED_BOOK",1,time);
+            }
+        }
+    }
+
+    /** The result is a durable entitlement with enchantment metadata, separate from plain items. */
+    List<ScriptCopy> readyScriptCopies(UUID actor) throws SQLException {
+        return query("""
+            SELECT * FROM script_copies WHERE actor=? AND completed_at IS NOT NULL ORDER BY completed_at,request_id
+            """,OrderStore::scriptCopy,actor.toString());
+    }
+
     /** Moves everything recorded under an old settlement ID to its current one; does nothing the second time. */
     void adoptPool(String old,String pool) throws SQLException {
         if (old.equals(pool) || number("SELECT count(*) FROM settlement_funds WHERE pool=?",old)==0) return;
@@ -452,6 +576,9 @@ final class OrderStore implements AutoCloseable {
         update("UPDATE rotating_orders SET pool=? WHERE pool=?",pool,old);
         update("UPDATE personal SET pool=? WHERE pool=?",pool,old);
         update("UPDATE workshop_batches SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE script_copies SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE economy_journal SET owner=? WHERE pool=? AND owner=?",fund(pool),old,fund(old));
+        update("UPDATE economy_journal SET pool=? WHERE pool=?",pool,old);
         update("INSERT OR IGNORE INTO workshop_contributors SELECT ?,item,actor FROM workshop_contributors WHERE pool=?",pool,old);
         update("DELETE FROM workshop_contributors WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_starter_grants SELECT ? FROM village_starter_grants WHERE pool=?",pool,old);
@@ -522,9 +649,11 @@ final class OrderStore implements AutoCloseable {
     }
     /** Called inside the rotation transaction. Takes free stock only: reserved rewards have already left the fund. */
     void consume(String pool,Map<String,Integer> needs) throws SQLException {
+        long time=now();
         for (var need:needs.entrySet()) {
             debit(fund(pool),need.getKey(),need.getValue());
-            update("INSERT INTO consumption(pool,item,n,utc) VALUES(?,?,?,?)",pool,need.getKey(),need.getValue(),now());
+            update("INSERT INTO consumption(pool,item,n,utc) VALUES(?,?,?,?)",pool,need.getKey(),need.getValue(),time);
+            journal("UPKEEP",number("SELECT last_insert_rowid()"),pool,fund(pool),"CONSUME",need.getKey(),need.getValue(),time);
         }
     }
     /** What the settlement used up on itself during the last day. */

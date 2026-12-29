@@ -91,6 +91,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private Void refreshOrders() throws java.sql.SQLException {
         store.expire();
+        store.finishScriptCopies();
         rotation.refillSettlements(store);
         knownPools=store.poolIds(sharedPool());
         return null;
@@ -245,7 +246,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if(!s.hasPermission("orders.admin")) throw new IllegalArgumentException("Потрібен дозвіл orders.admin.");
     }
     private record PoolDetail(boolean settlement, VillageTrade trade, OrderRotation.Workshop workshop,
-                              long completedBatches, List<OrderStore.Balance> stock, List<OrderStore.Order> openOrders) {}
+                              long completedBatches, List<OrderStore.Balance> stock, List<OrderStore.Order> openOrders,
+                              List<OrderStore.JournalEntry> economy) {}
     private static Component clickablePool(String id) {
         return Component.text(id, NamedTextColor.AQUA)
             .clickEvent(ClickEvent.copyToClipboard(id))
@@ -266,13 +268,19 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 rotation.workshop(store, targetPool),
                 store.completedBatchCount(targetPool),
                 store.wallet(OrderStore.fund(targetPool)),
-                store.openOrdersInPool(targetPool)
+                store.openOrdersInPool(targetPool),
+                store.recentEconomy(targetPool)
             ), detail -> {
                 String profileTag = detail.trade() == null ? "" : " · профіль: " + detail.trade().name();
                 s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
                     .append(clickablePool(targetPool))
                     .append(Component.text((detail.settlement() ? " [село]" : " [фонд]") + profileTag, NamedTextColor.DARK_GRAY)));
                 s.sendMessage(Component.text("Запаси: " + stockSummary(detail.stock()), NamedTextColor.GRAY));
+                if (!detail.economy().isEmpty()) s.sendMessage(Component.text("Останні записи журналу",NamedTextColor.AQUA));
+                for (var row:detail.economy()) {
+                    s.sendMessage(Component.text(row.source()+" #"+row.operation()+" · "+row.kind()+" · "
+                        +row.item()+" × "+row.amount(),NamedTextColor.GRAY));
+                }
                 if (detail.workshop() != null) {
                     var w = detail.workshop();
                     String wState = w.batch() != null
