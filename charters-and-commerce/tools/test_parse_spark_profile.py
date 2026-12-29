@@ -170,6 +170,31 @@ class ParseSparkProfile(unittest.TestCase):
         self.assertEqual({"jobs": 2, "days": 7.0, "old": False}, use)
         self.assertEqual([], self.failed(self.control(), use))
 
+    def test_sharing_counts_only_orders_of_someone_elses_find(self):
+        db = self.dir / "shared.db"
+        con = sqlite3.connect(db)
+        self.addCleanup(con.close)
+        con.execute("CREATE TABLE orders(id INTEGER)")
+        con.commit()
+        self.assertIsNone(spark.sharing(db))
+        con.execute("CREATE TABLE settlement_samples(sample_id INTEGER PRIMARY KEY,pool,enchantment_key,level,"
+                    "actor,actor_name,job_id)")
+        con.execute("CREATE TABLE transcription_jobs(job_id INTEGER PRIMARY KEY,pool,enchantment_key,level,actor)")
+        con.commit()
+        self.assertEqual(0, spark.sharing(db)["finds"])
+        con.executemany("INSERT INTO settlement_samples VALUES(?,?,?,?,?,?,?)", [
+            (1, "a", "mending", 1, "u1", "Steve", 1),
+            (2, "a", "mending", 1, "u2", "Alex", None),  # пізніший зразок не змінює першовідкривача
+            (3, "a", "unbreaking", 3, "u1", "Steve", 2),
+            (4, "b", "mending", 1, "u2", "Alex", 3)])
+        con.executemany("INSERT INTO transcription_jobs VALUES(?,?,?,?,?)", [
+            (1, "a", "mending", 1, "u1"), (2, "a", "unbreaking", 3, "u1"), (3, "b", "mending", 1, "u2"),
+            (4, "a", "mending", 1, "u2"), (5, "a", "mending", 1, "u2"), (6, "a", "unbreaking", 3, "u1")])
+        con.commit()
+        self.assertEqual({"finds": 3, "handed": [("Alex", 2), ("Steve", 2)], "used_by_others": 1,
+                          "orders_by_others": 2, "players_using_others": 1, "own_orders": 1},
+                         spark.sharing(db))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -570,6 +570,52 @@ def scriptorium_use(db: Path, control_ms: float) -> dict[str, Any]:
     return {"jobs": jobs, "days": round((control_ms - first * 1000) / 86_400_000, 1) if jobs else 0.0, "old": False}
 
 
+def sharing(db: Path) -> dict[str, Any] | None:
+    """Хто здавав зразки в Скрипторій і чи замовляли копії інші, а не лише першовідкривач."""
+    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='settlement_samples'").fetchone():
+            return None
+        samples = con.execute("SELECT pool,enchantment_key,level,actor,actor_name,job_id "
+                              "FROM settlement_samples ORDER BY sample_id").fetchall()
+        jobs = con.execute("SELECT job_id,pool,enchantment_key,level,actor FROM transcription_jobs").fetchall()
+    finally:
+        con.close()
+    finder: dict[tuple, str] = {}
+    handed: dict[str, list] = {}
+    for pool, key, level, actor, name, _ in samples:
+        finder.setdefault((pool, key, level), actor)
+        handed.setdefault(actor, [name, 0])
+        handed[actor] = [name, handed[actor][1] + 1]
+    free = {sample[5] for sample in samples}  # безкоштовна копія першовідкривача — не замовлення
+    orders = [((pool, key, level), actor) for job, pool, key, level, actor in jobs if job not in free]
+    others = [(book, actor) for book, actor in orders if book in finder and actor != finder[book]]
+    return {
+        "finds": len(finder),
+        "handed": sorted(((name, n) for name, n in handed.values()), key=lambda row: (-row[1], row[0])),
+        "used_by_others": len({book for book, _ in others}),
+        "orders_by_others": len(others),
+        "players_using_others": len({actor for _, actor in others}),
+        "own_orders": len(orders) - len(others),
+    }
+
+
+def print_sharing(report: dict[str, Any] | None) -> None:
+    print("Чи гравці діляться знахідками:")
+    if report is None:
+        print("  orders.db ще без Скрипторію: це стара копія бази.")
+        return
+    if not report["finds"]:
+        print("  Жодного зразка не здано. Якщо здавали, скопіюйте orders.db разом з orders.db-wal.")
+        return
+    print("  Здали зразки: " + ", ".join(f"{name} — {n}" for name, n in report["handed"]))
+    print(f"  Знахідок у каталогах: {report['finds']}, з них чужими замовленнями скористалися "
+          f"{report['used_by_others']}")
+    print(f"  Замовлень чужої знахідки: {report['orders_by_others']} "
+          f"(гравців: {report['players_using_others']}), своєї: {report['own_orders']}")
+    print("  Знахідок, які гравець лишив собі, у базі немає: про них треба запитати.")
+
+
 def same_players(rep: dict[str, Any], players: int) -> dict[str, Any]:
     """Середні лише за повні хвилини, коли онлайн було рівно стільки гравців."""
     minutes = [w for w in rep["full_minutes"] if w["players"] == players]
@@ -670,9 +716,9 @@ def print_compare(base: dict[str, Any], ctrl: dict[str, Any], use: dict[str, Any
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Parse and compare spark .sparkprofile files.")
-    parser.add_argument("files", nargs="+", help="One file to inspect, or two files with --compare")
+    parser.add_argument("files", nargs="*", help="One file to inspect, or two files with --compare")
     parser.add_argument("--compare", action="store_true", help="Compare baseline and control profiles")
-    parser.add_argument("--db", type=Path, help="orders.db: чи грали зі Скрипторієм тиждень")
+    parser.add_argument("--db", type=Path, help="orders.db: чи грали зі Скрипторієм тиждень і чи ділилися знахідками")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args()
 
@@ -686,9 +732,21 @@ def main() -> int:
             use = scriptorium_use(args.db, datetime.fromisoformat(ctrl["start_utc"]).timestamp() * 1000)
         if args.json:
             checks = [{"ok": passed, "text": text} for passed, text in check_control(base, ctrl, use)]
-            print(json.dumps({"baseline": base, "control": ctrl, "checks": checks}, ensure_ascii=False, indent=2))
+            print(json.dumps({"baseline": base, "control": ctrl, "checks": checks,
+                              "sharing": sharing(args.db) if args.db else None}, ensure_ascii=False, indent=2))
             return 0 if all(c["ok"] for c in checks) else 1
-        return 0 if print_compare(base, ctrl, use) else 1
+        passed = print_compare(base, ctrl, use)
+        if args.db:
+            print()
+            print_sharing(sharing(args.db))
+        return 0 if passed else 1
+
+    if args.db and not args.files:
+        if args.json:
+            print(json.dumps(sharing(args.db), ensure_ascii=False, indent=2))
+        else:
+            print_sharing(sharing(args.db))
+        return 0
 
     if len(args.files) != 1:
         parser.error("Expected 1 .sparkprofile file (or use --compare <baseline> <control>)")

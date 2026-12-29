@@ -175,7 +175,7 @@ spark profiler start --interval 3.7 --timeout 600 --save-to-file
 
 Через 10 хвилин файл з’явиться в `plugins/spark/`. Консоль напише `Uploading results...`, але з `--save-to-file` нічого не вивантажується. Крок 3,7 мс обрано навмисно: 5 і 10 мс кратні тіку в 50 мс, тож зразки влучають в ті самі точки тіку, і профіль бреше. Фоновий профайлер spark має саме крок 10 мс, тому його файли для цього не годяться.
 
-`python charters-and-commerce/tools/parse_spark_profile.py ФАЙЛ` показує час і частку селян та надійність профілю. З `--compare БАЗА КОНТРОЛЬ` він порівнює два файли й перевіряє, чи можна їх порівнювати. Потрібен лише Python 3.10+. Порядок до й після Скрипторію: [ORDER-BETA-SPARK-BASELINE.uk.md](../docs/ORDER-BETA-SPARK-BASELINE.uk.md).
+`python charters-and-commerce/tools/parse_spark_profile.py ФАЙЛ` показує час і частку селян та надійність профілю. З `--compare БАЗА КОНТРОЛЬ` він порівнює два файли й перевіряє, чи можна їх порівнювати. З `--db orders.db` показує, чи гравці здають зразки та замовляють копії чужих знахідок. Потрібен лише Python 3.10+. Порядок до й після Скрипторію: [ORDER-BETA-SPARK-BASELINE.uk.md](../docs/ORDER-BETA-SPARK-BASELINE.uk.md).
 
 ## Керування
 
