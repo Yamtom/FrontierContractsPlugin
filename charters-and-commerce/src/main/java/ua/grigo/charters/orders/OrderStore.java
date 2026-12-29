@@ -185,6 +185,7 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS consumption(id INTEGER PRIMARY KEY,pool TEXT NOT NULL,item TEXT NOT NULL,n INTEGER NOT NULL CHECK(n>0),utc INTEGER NOT NULL)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS consumption_history ON consumption(pool,utc)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_upkeep(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_names(pool TEXT PRIMARY KEY,name TEXT NOT NULL,generated_at INTEGER NOT NULL)");
             s.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS transcription_jobs(
                     job_id INTEGER PRIMARY KEY,
@@ -541,6 +542,25 @@ final class OrderStore implements AutoCloseable {
     VillageTrade villageTrade(String pool) throws SQLException {
         return query("SELECT profile FROM village_trade WHERE pool=?",r->VillageTrade.valueOf(r.getString(1)),pool)
             .stream().findFirst().orElse(null);
+    }
+    String villageName(String pool) throws SQLException {
+        return query("SELECT name FROM village_names WHERE pool=?",r->r.getString(1),pool)
+            .stream().findFirst().orElse(null);
+    }
+    Map<String,String> allVillageNames() throws SQLException {
+        var result=new HashMap<String,String>();
+        query("SELECT pool,name FROM village_names",r->{result.put(r.getString(1),r.getString(2));return null;});
+        return result;
+    }
+    String ensureVillageName(String pool,VillageNames.Context ctx) throws SQLException {
+        registerSettlement(pool);
+        String existing=villageName(pool);
+        if (existing!=null && !existing.isBlank()) return existing;
+        var taken=new HashSet<String>(query("SELECT name FROM village_names",r->r.getString(1)));
+        String generated=VillageNames.generate(pool,ctx,taken);
+        update("INSERT OR IGNORE INTO village_names(pool,name,generated_at) VALUES(?,?,?)",pool,generated,now());
+        String saved=villageName(pool);
+        return saved!=null ? saved : generated;
     }
     List<OrderRotation.Candidate> villageCatalog(String pool) throws SQLException {
         var profile=villageTrade(pool);
@@ -914,6 +934,8 @@ final class OrderStore implements AutoCloseable {
         update("DELETE FROM workshop_contributors WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_starter_grants SELECT ? FROM village_starter_grants WHERE pool=?",pool,old);
         update("DELETE FROM village_starter_grants WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_names(pool,name,generated_at) SELECT ?,name,generated_at FROM village_names WHERE pool=?",pool,old);
+        update("DELETE FROM village_names WHERE pool=?",old);
         update("DELETE FROM village_income WHERE pool=?",old);
         update("UPDATE consumption SET pool=? WHERE pool=?",pool,old);
         update("DELETE FROM village_upkeep WHERE pool=?",old);

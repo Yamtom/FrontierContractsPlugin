@@ -55,6 +55,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private record MerchantBoard(String pool,Location position) {}
     private final Map<UUID,MerchantBoard> merchantBoards=new HashMap<>();
     private volatile List<String> knownPools=List.of("system");
+    private final Map<String,String> villageNames=new java.util.concurrent.ConcurrentHashMap<>();
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
     private NamespacedKey receipt, selected, boardKey, boardPoolKey, surveyKey, plaqueKey;
@@ -72,6 +73,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.delivery(plugin.getConfig().getInt("orders.delivery.minutes"),
             Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
         store.transaction(()->{store.rewritePlaques();return refreshOrders();});
+        villageNames.putAll(store.allVillageNames());
         // These keys also occur in playerdata and signs created by the first preview.
         receipt=NamespacedKey.fromString("chartersorders:inventory_receipt");
         selected=NamespacedKey.fromString("chartersorders:selected");
@@ -305,9 +307,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 store.consumed(targetPool), engine.needs(store, targetPool), engine.nextUse(store, targetPool)
             ), detail -> {
                 String profileTag = detail.trade() == null ? "" : " · профіль: " + detail.trade().name();
+                String resolvedName = poolDisplayName(targetPool);
                 s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
                     .append(clickablePool(targetPool))
-                    .append(Component.text((detail.settlement() ? " [село]" : " [фонд]") + profileTag, NamedTextColor.DARK_GRAY)));
+                    .append(Component.text(" · «" + resolvedName + "»" + (detail.settlement() ? " [село]" : " [фонд]") + profileTag, NamedTextColor.DARK_GRAY)));
                 s.sendMessage(Component.text("Запаси: " + stockSummary(detail.stock()), NamedTextColor.GRAY));
                 if (!detail.used().isEmpty())
                     s.sendMessage(Component.text("Витрачено за добу: " + stockSummary(detail.used()), NamedTextColor.GRAY));
@@ -1066,6 +1069,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (pool == null || pool.isEmpty() || pool.equals(sharedPool())) return "Спільні замовлення";
         String custom = plugin.getConfig().getString("orders.village-names." + pool);
         if (custom != null && !custom.isBlank()) return custom.trim();
+        String generated = villageNames.get(pool);
+        if (generated != null && !generated.isBlank()) return generated;
         if (pool.startsWith("v-")) return OrderStore.villageLabel(pool);
         return pool;
     }
@@ -2041,12 +2046,21 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     else {
                         var starter=plugin.getConfig().getBoolean("orders.village-starter-stock",true)
                             ? VillageFunds.starterStock(bell.getWorld(),village) : Map.<String,Integer>of();
+                        var nameCtx=villageNames.containsKey(village.pool())
+                            ? null : VillageFunds.inspectContext(bell.getWorld(),village);
                         // Queued ahead of the board's own work on the same database thread.
                         run(p,()->{
                             store.adoptPool(village.legacyPool(),village.pool());
                             if (store.registerVillageTrade(village.pool(),VillageFunds.trade(village))) {
                                 store.grantVillageStock(village.pool(),starter);
                                 engine.introduceVillageTrade(store,village.pool());
+                            }
+                            if (nameCtx!=null) {
+                                String assigned=store.ensureVillageName(village.pool(),nameCtx);
+                                villageNames.put(village.pool(),assigned);
+                            } else {
+                                String existing=store.villageName(village.pool());
+                                if (existing!=null && !existing.isBlank()) villageNames.put(village.pool(),existing);
                             }
                             return null;
                         },unused->{});
