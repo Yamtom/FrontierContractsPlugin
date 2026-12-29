@@ -61,8 +61,8 @@ class EconomyJournalTest {
         return totals;
     }
 
-    @Test void migratesV4ToV5PreservingDataAndRejectsV6() throws Exception {
-        assertEquals(5, userVersion());
+    @Test void migratesV4ToV6PreservingDataAndRejectsV7() throws Exception {
+        assertEquals(6, userVersion());
         long orderId = db.transaction(() -> {
             db.registerVillageTrade(POOL, VillageTrade.TAIGA);
             db.seed(POOL, "COBBLESTONE", 24);
@@ -79,7 +79,7 @@ class EconomyJournalTest {
             stmt.execute("PRAGMA user_version=4");
         }
         reopen(1);
-        assertEquals(5, userVersion());
+        assertEquals(6, userVersion());
         assertEquals(12, db.quantity(FUND, "COBBLESTONE"));
         assertNotNull(db.pendingBatch(POOL));
         assertEquals(List.of(new OrderStore.Balance("COBBLESTONE", 4)), db.consumed(POOL));
@@ -89,7 +89,7 @@ class EconomyJournalTest {
         db.close();
         try (var conn = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("orders.db"));
              var stmt = conn.createStatement()) {
-            stmt.execute("PRAGMA user_version=6");
+            stmt.execute("PRAGMA user_version=7");
         }
         db = null;
         assertThrows(SQLException.class, () -> new OrderStore(dir.resolve("orders.db"), Clock.fixed(START, ZoneOffset.UTC)));

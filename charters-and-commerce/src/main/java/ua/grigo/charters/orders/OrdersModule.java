@@ -38,6 +38,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private Map<String,Spec> templates;
     private OrderRotation rotation;
     private OrderRotation.Personal personal;
+    private Services services;
     private final Map<UUID,OrderStore.Order> tracking=new HashMap<>();
     private final Set<UUID> transfers=new HashSet<>();
     private final Set<UUID> failedSaves=new HashSet<>();
@@ -55,6 +56,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         templates=Templates.load(plugin.getConfig());
         rotation=Templates.rotation(plugin.getConfig(),templates);
         personal=Templates.personal(plugin.getConfig());
+        services=Templates.services(plugin.getConfig());
         Class.forName("org.sqlite.JDBC");
         store=new OrderStore(plugin.getDataFolder().toPath().resolve("orders.db"),Clock.systemUTC());
         store.rules(Templates.reputation(plugin.getConfig()));
@@ -92,6 +94,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private Void refreshOrders() throws java.sql.SQLException {
         store.expire();
         store.finishTranscriptions();
+        store.finishServices();
         rotation.refillSettlements(store);
         knownPools=store.poolIds(sharedPool());
         return null;
@@ -127,12 +130,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private <T> void runRead(CommandSender who,OrderStore.Work<T> work,Consumer<T> ok) {
         submitRead(work,ok,e->report(who,e));
     }
-    private record PendingNotices(List<OrderStore.Notice> orders, List<OrderStore.WorkshopNotice> workshop) {}
+    private record PendingNotices(List<OrderStore.Notice> orders, List<OrderStore.WorkshopNotice> workshop, List<OrderStore.Finished> work) {}
     private void deliverNotices(Player p) {
         String actor=actor(p);
-        submitRead(()->store.hasNotices(actor) || store.hasWorkshopNotices(actor),has->{
+        submitRead(()->store.hasNotices(actor) || store.hasWorkshopNotices(actor) || store.hasFinishedWork(actor),has->{
             if (!has || !p.isOnline()) return;
-            submit(()->new PendingNotices(store.takeNotices(actor),store.takeWorkshopNotices(actor)),pending->{
+            submit(()->new PendingNotices(store.takeNotices(actor),store.takeWorkshopNotices(actor),store.claimFinishedWork(actor)),pending->{
                 if (!p.isOnline()) return;
                 for (var notice:pending.orders()) {
                     var o=notice.order();
@@ -149,6 +152,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 }
                 if (!pending.workshop().isEmpty()) {
                     p.playSound(p.getLocation(),Sound.UI_STONECUTTER_TAKE_RESULT,0.7f,1.1f);
+                }
+                for (var done:pending.work()) {
+                    p.sendMessage(Component.text(poolDisplayName(done.pool())
+                            +(done.book() ? " · Скрипторій закінчив роботу: " : " · Замовлення готове: "),NamedTextColor.GREEN)
+                        .append(Items.count(done.item(),done.n()).color(NamedTextColor.GOLD))
+                        .append(Component.text(". Забрати: дошка → «Мій рахунок».",NamedTextColor.GRAY)));
                 }
             },this::logFailure);
         },this::logFailure);
@@ -370,6 +379,36 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             }
         });
     }
+    /** The last movements of items into and out of the game, so every batch, copy and fee can be traced. */
+    private void journal(CommandSender s,String pool) {
+        admin(s);
+        long day=Instant.now().getEpochSecond()-86400;
+        runRead(s,()->new JournalView(store.burned(pool,day),store.burned(pool,0),store.latestJournal(pool,12)),view->{
+            s.sendMessage(Component.text("Журнал "+(pool.isEmpty()?"усіх поселень":pool)+". Смарагдів вилучено за добу: "
+                +view.today()+", усього: "+view.total(),NamedTextColor.GOLD));
+            if (view.entries().isEmpty()) s.sendMessage(Component.text("Записів ще немає.",NamedTextColor.GRAY));
+            for (var entry:view.entries()) {
+                String what=switch(entry.kind()) {
+                    case SINK -> "Вилучено з гри";
+                    case CONSUMPTION -> "Витрати громади";
+                    case WORKSHOP_DEBIT -> "Майстерня взяла";
+                    case WORKSHOP_CREDIT -> "Майстерня зробила";
+                    case TRANSCRIPTION_COST -> "Скрипторій взяв";
+                    case TRANSCRIPTION_CREDIT -> "Скрипторій видав";
+                    case SERVICE_DEBIT -> "Послуга взяла";
+                    case SERVICE_CREDIT -> "Послуга видала";
+                    case PROJECT_CONSUME -> "Будівництво";
+                }+(entry.refId()>0?" #"+entry.refId():"");
+                var player=entry.actor().isEmpty()?null:Bukkit.getPlayer(UUID.fromString(entry.actor()));
+                String who=entry.actor().isEmpty()?"громада":player==null?entry.actor():player.getName();
+                s.sendMessage(Component.text(JOURNAL_TIME.format(Instant.ofEpochSecond(entry.utc()))+" UTC · "+what+" · ",NamedTextColor.GRAY)
+                    .append(Items.name(entry.item()).color(NamedTextColor.WHITE))
+                    .append(Component.text(entry.delta()>0?" +"+entry.delta():" −"+(-entry.delta()),entry.delta()>0?NamedTextColor.GREEN:NamedTextColor.RED))
+                    .append(Component.text(" · "+who+(pool.isEmpty()?" · "+entry.pool():""),NamedTextColor.DARK_GRAY))
+                    .hoverEvent(HoverEvent.showText(Component.text("Запис "+entry.id()+": "+entry.reason()))));
+            }
+        });
+    }
     /** Measures a round of docs/ORDER-ALPHA-PLAYTEST.uk.md. The testers are told nothing, so as not to prompt them. */
     private void playtest(CommandSender s,String[] args) {
         admin(s);
@@ -407,6 +446,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (used) s.sendMessage(Component.text("У базі вже є внески або партії. Для чесного порівняння візьміть свіжу копію знімка.",NamedTextColor.RED));
         });
     }
+    private record JournalView(long today,long total,List<OrderStore.JournalEntry> entries) {}
+    private static final java.time.format.DateTimeFormatter JOURNAL_TIME=
+        java.time.format.DateTimeFormatter.ofPattern("dd.MM HH:mm").withZone(ZoneOffset.UTC);
     private static Player player(CommandSender s) {
         if(s instanceof Player p) return p;
         throw new IllegalArgumentException("Команда доступна гравцю.");
@@ -421,10 +463,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
                     s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
                     s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
-                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · debug [фонд] · playtest [start <нік>…] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · debug [фонд] · journal [фонд] · playtest [start <нік>…] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
                 }
                 case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
                 case "debug" -> debug(s, args.length > 1 ? pool(args[1]) : null);
+                case "journal" -> journal(s, args.length > 1 ? pool(args[1]) : "");
                 case "playtest" -> playtest(s, args);
                 case "list" -> list(player(s),0,args.length>1?pool(args[1]):null);
                 case "info","track" -> {
@@ -466,14 +509,18 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     String owner=action.equals("wallet")?actor(player(s)):OrderStore.fund(pool(arg(args,1)));
                     runRead(s,()->store.wallet(owner),rows->{
                         if (rows.isEmpty()) {s.sendMessage("Рахунок порожній.");return;}
-                        rows.forEach(row->s.sendMessage(itemCount(Templates.material(row.item()),row.quantity())));
+                        rows.forEach(row->s.sendMessage(Items.count(row.item(),row.quantity())));
                     });
                 }
                 case "deposit" -> {
                     var p=player(s); int n=positive(arg(args,1));
                     transfer(p,p.getInventory().getItemInMainHand().getType(),n);
                 }
-                case "claim" -> transfer(player(s),Templates.material(arg(args,1)),-positive(arg(args,2)));
+                case "claim" -> {
+                    var item=Templates.material(arg(args,1));
+                    if (item==Material.ENCHANTED_BOOK) throw new IllegalArgumentException("Книги забирають у меню: дошка → «Мій рахунок».");
+                    transfer(player(s),item,-positive(arg(args,2)));
+                }
                 case "recover" -> recover(player(s));
                 case "fund" -> {
                     String from=actor(player(s)),pool=pool(arg(args,1)),item=Templates.material(arg(args,2)).name();
@@ -503,7 +550,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
                 "deposit", "wallet", "claim", "recover", "fund", "balance"));
             if (s.hasPermission("orders.admin")) {
-                list.addAll(List.of("templates", "debug", "playtest", "seed", "publish", "cancel", "board"));
+                list.addAll(List.of("templates", "debug", "journal", "playtest", "seed", "publish", "cancel", "board"));
             }
             String prefix = args[0].toLowerCase(Locale.ROOT);
             return list.stream().filter(x -> x.startsWith(prefix)).toList();
@@ -513,7 +560,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if ("playtest".equals(sub)) return !s.hasPermission("orders.admin") ? List.of() : args.length == 2 ? List.of("start") : null;
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
-            if (List.of("list", "balance", "fund", "debug", "seed", "board").contains(sub)) {
+            if (List.of("list", "balance", "fund", "debug", "journal", "seed", "board").contains(sub)) {
                 return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
             }
             if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
@@ -871,11 +918,17 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 filterPool==null?null:store.standing(filterPool,viewer),
                 filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer),
                 filterPool==null?List.of():rotation.personalOffers(store,filterPool,viewer,personal),
-                rotation.workshop(store,filterPool),rotation.nextUse(store,filterPool));
+                rotation.workshop(store,filterPool),rotation.nextUse(store,filterPool),
+                filterPool!=null && !filterPool.equals(sharedPool()) && store.isSettlement(filterPool));
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
-            var menu = new OrdersMenu(title, 36);
+            boolean books=view.settlement() && services.scriptorium()!=null, goods=view.settlement() && !services.goods().isEmpty();
+            var menu = new OrdersMenu(title, books || goods ? 45 : 36);
+            if (books) menu.button(39,Material.LECTERN,"Каталог / Скрипторій",
+                List.of("Копії рідкісних книг для всієї громади"),()->scriptorium(p,filterPool,0));
+            if (goods) menu.button(41,Material.SMITHING_TABLE,"Послуги села",
+                List.of("Вироби майстрів за смарагди"),()->goods(p,filterPool));
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
                 var lines = describe(order);
@@ -931,7 +984,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
 
     private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
-                             List<OrderRotation.Offer> offers,OrderRotation.Workshop workshop,long nextUse) {}
+                             List<OrderRotation.Offer> offers,OrderRotation.Workshop workshop,long nextUse,
+                             boolean settlement) {}
 
     private static List<Component> workshopLines(OrderRotation.Workshop workshop,int needed) {
         var status=OrderRotation.describeWorkshop(workshop,needed,Instant.now().getEpochSecond());
@@ -942,6 +996,220 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             line(status.headline(),headlineColor),
             line(status.detail(),NamedTextColor.GRAY),
             line("Натисни, щоб оновити дошку",NamedTextColor.DARK_GRAY));
+    }
+
+    private static List<Component> priceLines(Map<String,Integer> price) {
+        var lines=new ArrayList<Component>();
+        if (price.isEmpty()) return lines;
+        lines.add(line("Ціна:",NamedTextColor.GOLD));
+        price.forEach((item,n)->lines.add(line("  ",NamedTextColor.GOLD).append(Items.count(item,n))));
+        return lines;
+    }
+    private static Component duration(long seconds) { return line("Готовність: "+timeLeft(seconds),NamedTextColor.GRAY); }
+
+    private record Shelf(List<OrderStore.CatalogEntry> entries,Map<String,Long> pending,long used,int today) {}
+    /** The second level of the board: every known book in one of three states. */
+    private void scriptorium(Player p,String pool,int page) {
+        var rules=services.scriptorium();
+        String actor=actor(p);
+        runRead(p,()->new Shelf(store.catalog(pool),store.pendingWork(pool,actor),store.booksInUse(pool),store.copiesToday(pool,actor)),shelf->{
+            if (!p.isOnline()) return;
+            var menu=new OrdersMenu("Каталог / Скрипторій",36);
+            var entries=shelf.entries();
+            for (int i=0;i<27 && page*27+i<entries.size();i++) {
+                var entry=entries.get(page*27+i);
+                var book=entry.book();
+                var icon=Items.stack(book.key());
+                var lines=new ArrayList<Component>();
+                lines.add(label(Items.name(book.key())));
+                if (icon==null) {
+                    lines.add(line("Цього чару більше немає на сервері",NamedTextColor.RED));
+                    menu.button(i,Material.BARRIER,lines,null);
+                    continue;
+                }
+                var ready=shelf.pending().get(book.key());
+                boolean available=ready==null && entry.copiesLeft()>0;
+                lines.add(ready!=null ? line("Переписується · "+timeLeft(ready-Instant.now().getEpochSecond()),NamedTextColor.YELLOW)
+                    : available ? line("Доступно · копій: "+entry.copiesLeft(),NamedTextColor.GREEN)
+                    : line("Потрібен зразок",NamedTextColor.RED));
+                if (available) {
+                    lines.addAll(priceLines(rules.price(book,Items.anvilCost(book))));
+                    lines.add(duration(rules.seconds()));
+                }
+                lines.add(line("Першовідкривач: "+entry.discoverer(),NamedTextColor.AQUA));
+                menu.button(i,icon,lines,available ? ()->orderCopy(p,pool,book) : null);
+            }
+            if (entries.isEmpty()) menu.button(13,Material.MAP,"Каталог порожній",
+                List.of("Принеси з мандрівки чаровану книгу","і поділися нею з громадою."),null);
+            menu.button(29,Material.HOPPER,"Здати зразок",List.of("Візьми в руку книгу з одним чаром.",
+                "Перший, хто її приніс, отримає копію й репутацію."),()->giveSample(p,pool));
+            menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
+            menu.button(33,Material.BOOK,"Правила Скрипторію",List.of("Місць зайнято: "+shelf.used()+"/"+rules.slots(),
+                "Сьогодні ще копій для тебе: "+Math.max(0,rules.dailyCopies()-shelf.today()),
+                "Копій з одного зразка: "+rules.copiesPerSample()),null);
+            if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->scriptorium(p,pool,page-1));
+            if ((page+1)*27<entries.size()) menu.button(35,Material.ARROW,"Далі",List.of(),()->scriptorium(p,pool,page+1));
+            menu.open(p);
+        });
+    }
+    private void orderCopy(Player p,String pool,Book book) {
+        String actor=actor(p);
+        int cost=Items.anvilCost(book);
+        var rules=services.scriptorium();
+        runRead(p,()->{services.checkCopy(store,pool,actor,book);return null;},unused->{
+            var price=rules.price(book,cost);
+            var lines=new ArrayList<Component>();
+            lines.add(label(Items.name(book.key())));
+            lines.addAll(priceLines(price));
+            lines.add(duration(rules.seconds()));
+            confirmService(p,Items.stack(book.key()),lines,price,()->scriptorium(p,pool,0),
+                ()->{services.checkCopy(store,pool,actor,book);return null;},
+                ()->submit(()->services.orderCopy(store,pool,actor,book,cost),id->ordered(p,rules.seconds()),e->refused(p,e,true)));
+        });
+    }
+    private void giveSample(Player p,String pool) {
+        var held=p.getInventory().getItemInMainHand();
+        var book=Items.sample(held);
+        if (book==null) throw new IllegalArgumentException(
+            "Візьми в головну руку знайдену чаровану книгу рівно з одним чаром. Копії Скрипторію, перейменовані книги та книги з ковадла не підходять.");
+        var rules=services.scriptorium();
+        String actor=actor(p), name=p.getName();
+        int cost=Items.anvilCost(book);
+        runRead(p,()->services.checkSample(store,pool,book),sample->{
+            boolean first=sample.first();
+            var lines=new ArrayList<Component>();
+            lines.add(label(Items.name(book.key())));
+            lines.add(line("Книга залишиться в Скрипторії",NamedTextColor.RED));
+            if (first) {
+                lines.add(line("Ти отримаєш її копію",NamedTextColor.GREEN));
+                int reputation=rules.reputation(book,cost);
+                if (reputation>0) lines.add(line("Репутація тут: +"+reputation,NamedTextColor.GREEN));
+            } else lines.add(line("Копії для першовідкривача вже зроблено",NamedTextColor.GRAY));
+            lines.add(line("Громада зможе замовити копій: "+rules.copiesPerSample(),NamedTextColor.AQUA));
+            if (sample.replaces()!=null) lines.add(line("Замінить у каталозі, бо її давно не замовляли: ",NamedTextColor.YELLOW)
+                .append(Items.name(sample.replaces().key())));
+            lines.addAll(priceLines(rules.materials()));
+            if (first) lines.add(duration(rules.seconds()));
+            confirmService(p,Items.stack(book.key()),lines,rules.materials(),()->scriptorium(p,pool,0),
+                ()->services.checkSample(store,pool,book),
+                ()->transfer(p,book.key(),1,false,()->submit(()->{
+                    var before=store.standing(pool,actor).rank();
+                    boolean discovered=services.giveSample(store,pool,actor,name,book,cost);
+                    var rank=store.standing(pool,actor).rank();
+                    return new Sampled(discovered,Objects.equals(before,rank)?null:rank);
+                },done->{
+                    p.sendMessage(Component.text("Скрипторій прийняв зразок: ",NamedTextColor.GREEN).append(Items.name(book.key()))
+                        .append(Component.text(done.first() ? ". Твоя копія буде на «Моєму рахунку» через "+timeLeft(rules.seconds())+"." : ".")));
+                    if (done.reached()!=null) p.sendMessage(Component.text("Тебе тут тепер знають як «"+done.reached().name()
+                        +"». Подарунок чекає на «Моєму рахунку», а добовий ліміт зріс.",NamedTextColor.GREEN));
+                    p.playSound(p.getLocation(),Sound.ITEM_BOOK_PAGE_TURN,1f,1f);
+                },e->refused(p,e,true)),()->refused(p,new IllegalArgumentException("Книга вже не в руці."),true)));
+        });
+    }
+    private record Sampled(boolean first,OrderStore.Rank reached) {}
+
+    private record Counter(Map<String,Long> pending,Set<String> inStock) {}
+    private void goods(Player p,String pool) {
+        String actor=actor(p);
+        runRead(p,()->{
+            var inStock=new HashSet<String>();
+            for (var good:services.goods()) if (services.inStock(store,rotation,pool,good)) inStock.add(good.id());
+            return new Counter(store.pendingWork(pool,actor),inStock);
+        },counter->{
+            if (!p.isOnline()) return;
+            var menu=new OrdersMenu("Послуги села",27);
+            for (int i=0;i<services.goods().size();i++) {
+                var good=services.goods().get(i);
+                var ready=counter.pending().get(good.id());
+                boolean available=ready==null && counter.inStock().contains(good.id());
+                var lines=goodLines(good);
+                lines.add(1,ready!=null ? line("Виконується · "+timeLeft(ready-Instant.now().getEpochSecond()),NamedTextColor.YELLOW)
+                    : available ? line("Доступно",NamedTextColor.GREEN) : line("Громаді бракує запасів",NamedTextColor.RED));
+                menu.button(i,Templates.material(good.output()),lines,available ? ()->orderGood(p,pool,good) : null);
+            }
+            menu.button(22,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
+            menu.open(p);
+        });
+    }
+    private static Map<String,Integer> fee(Services.Good good) {
+        return good.emeralds()>0 ? Map.of(Services.EMERALD,good.emeralds()) : Map.of();
+    }
+    private static List<Component> goodLines(Services.Good good) {
+        var lines=new ArrayList<Component>();
+        lines.add(line(good.title(),NamedTextColor.WHITE));
+        lines.add(line("Отримаєш: ",NamedTextColor.GRAY).append(Items.count(good.output(),good.amount())));
+        lines.addAll(priceLines(fee(good)));
+        if (!good.stock().isEmpty()) {
+            lines.add(line("Громада дасть матеріали:",NamedTextColor.GRAY));
+            good.stock().forEach((item,n)->lines.add(line("  ",NamedTextColor.GRAY).append(Items.count(item,n))));
+        }
+        lines.add(duration(good.seconds()));
+        return lines;
+    }
+    private void orderGood(Player p,String pool,Services.Good good) {
+        String actor=actor(p);
+        runRead(p,()->{services.checkGood(store,rotation,pool,actor,good);return null;},unused->
+            confirmService(p,new ItemStack(Templates.material(good.output())),goodLines(good),fee(good),()->goods(p,pool),
+                ()->{services.checkGood(store,rotation,pool,actor,good);return null;},
+                ()->submit(()->services.orderGood(store,rotation,pool,actor,good),id->ordered(p,good.seconds()),e->refused(p,e,true))));
+    }
+    private static void ordered(Player p,long seconds) {
+        p.sendMessage(Component.text("Замовлення прийнято. Результат буде на «Моєму рахунку» через "+timeLeft(seconds)
+            +", навіть якщо ти вийдеш із гри.",NamedTextColor.GREEN));
+    }
+
+    /** moved: the player has already put something on the account for this and must learn that it is still there. */
+    private void refused(Player p,Exception error,boolean moved) {
+        report(p,error);
+        if (moved) kept(p);
+    }
+    private static void kept(Player p) { p.sendMessage("Нічого не списано. Внесені предмети чекають на «Моєму рахунку»."); }
+
+    /** The last screen before paying. check refuses again before anything is taken from the player. */
+    private void confirmService(Player p,ItemStack icon,List<Component> lines,Map<String,Integer> price,Runnable back,
+                                OrderStore.Work<?> check,Runnable paid) {
+        if (!p.isOnline()) return;
+        var menu=new OrdersMenu("Підтвердження",27);
+        menu.button(4,icon,lines,null);
+        menu.button(18,Material.ARROW,"Назад",List.of(),back);
+        menu.button(22,Material.LIME_DYE,"Підтвердити",
+            List.of("Спершу бере з «Мого рахунку», решту — з інвентаря.","Оплата не повертається."),()->{
+                p.closeInventory();
+                prepay(p,price,check,false,paid);
+            });
+        menu.open(p);
+    }
+    /** Tops the account up from the inventory, one stack per transfer, and goes on only when everything is there. */
+    private void prepay(Player p,Map<String,Integer> price,OrderStore.Work<?> check,boolean moved,Runnable paid) {
+        String actor=actor(p);
+        submitRead(()->{check.run();return store.wallet(actor);},rows->{
+            if (!p.isOnline()) return;
+            var owned=new HashMap<String,Long>();
+            rows.forEach(row->owned.put(row.item(),row.quantity()));
+            Component lacking=null;
+            String next=null;
+            int move=0;
+            for (var part:price.entrySet()) {
+                int missing=(int)Math.max(0,part.getValue()-owned.getOrDefault(part.getKey(),0L));
+                if (missing==0) continue;
+                var plain=Items.stack(part.getKey());
+                int held=0;
+                for (var stack:p.getInventory().getStorageContents()) if (stack!=null && stack.isSimilar(plain)) held+=stack.getAmount();
+                if (held<missing) lacking=(lacking==null ? Component.text("Бракує: ") : lacking.append(Component.text(", ")))
+                    .append(Items.count(part.getKey(),missing-held));
+                else if (next==null) {next=part.getKey();move=Math.min(missing,plain.getMaxStackSize());}
+            }
+            if (lacking!=null) {
+                p.sendMessage(lacking.append(Component.text(".")));
+                if (moved) kept(p);
+                return;
+            }
+            try {
+                if (next==null) paid.run();
+                else transfer(p,next,move,true,()->prepay(p,price,check,true,paid),
+                    ()->refused(p,new IllegalArgumentException("Предмети в інвентарі змінилися."),moved));
+            } catch (IllegalArgumentException error) {refused(p,error,moved);}
+        },e->refused(p,e,moved));
     }
 
     private static List<Component> offerLines(Spec spec,Component status) {
@@ -988,7 +1256,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
 
     private void settlementFund(Player p,String pool,int page) {
         String actor=actor(p);
-        runRead(p,()->new FundView(store.wallet(OrderStore.fund(pool)),store.wallet(actor),store.consumed(pool),
+        // Books belong to the scriptorium; a fund could do nothing with them.
+        runRead(p,()->new FundView(store.wallet(OrderStore.fund(pool)),
+            store.wallet(actor).stream().filter(row->!Book.is(row.item())).toList(),store.consumed(pool),
             rotation.needs(store,pool),rotation.nextUse(store,pool)), view->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Запаси й пожертви",36);
@@ -1301,11 +1571,16 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var menu=new OrdersMenu("Мій рахунок · "+(page+1),36);
             for (int i=0; i<27 && page*27+i<rows.size(); i++) {
                 var row=rows.get(page*27+i);
-                var material=Templates.material(row.item());
-                menu.button(i,material,List.of(label(itemCount(material,row.quantity()))),()->{
-                    int take=(int)Math.min(row.quantity(),Math.min(material.getMaxStackSize(),space(p,material)));
+                var item=Items.stack(row.item());
+                if (item==null) {
+                    menu.button(i,Material.BARRIER,List.of(label(Items.count(row.item(),row.quantity())),
+                        line("Цього предмета більше немає на сервері",NamedTextColor.RED)),null);
+                    continue;
+                }
+                menu.button(i,item,List.of(label(Items.count(row.item(),row.quantity()))),()->{
+                    int take=(int)Math.min(row.quantity(),Math.min(item.getMaxStackSize(),space(p,item)));
                     if (take<1) {p.sendMessage("В інвентарі немає місця.");return;}
-                    transfer(p,material,-take,()->wallet(p,page,backPool));
+                    transfer(p,row.item(),-take,false,()->wallet(p,page,backPool),null);
                 });
             }
             if (rows.isEmpty()) menu.button(13,Material.PAPER,"Рахунок порожній",List.of("Тут з’являться внесені предмети та нагороди."),null);
@@ -1318,8 +1593,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
 
-    private static int space(Player p,Material item) {
-        var plain=new ItemStack(item);int space=0;
+    private static int space(Player p,ItemStack plain) {
+        int space=0;
         for (var stack:p.getInventory().getStorageContents()) {
             if (stack==null || stack.getType().isAir()) space+=plain.getMaxStackSize();
             else if (stack.isSimilar(plain)) space+=plain.getMaxStackSize()-stack.getAmount();
@@ -1333,13 +1608,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         run(p,()->store.wallet(owner),rows->{
             if (!p.isOnline()) return;
             for (var row:rows) {
-                var item=Templates.material(row.item());
-                int n=(int)Math.min(row.quantity(),Math.min(item.getMaxStackSize(),space(p,item)));
+                var item=Items.stack(row.item());
+                int n=item==null ? 0 : (int)Math.min(row.quantity(),Math.min(item.getMaxStackSize(),space(p,item)));
                 if (n<1) continue;
-                try {transfer(p,item,-n,()->claimAll(p,taken+n));} catch (IllegalArgumentException error) {report(p,error);}
+                try {transfer(p,row.item(),-n,false,()->claimAll(p,taken+n),null);} catch (IllegalArgumentException error) {report(p,error);}
                 return;
             }
-            p.sendMessage("Забрано предметів: "+taken+"."+(rows.isEmpty()?"":" Решта лишилася на рахунку: в інвентарі немає місця."));
+            p.sendMessage("Забрано предметів: "+taken+"."+(rows.isEmpty() ? ""
+                : rows.stream().allMatch(row->Items.stack(row.item())==null) ? " Решти предметів зараз немає на сервері."
+                : " Решта лишилася на рахунку: в інвентарі немає місця."));
         });
     }
 
@@ -1451,21 +1728,28 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         e->{transfers.remove(uuid);report(p,e);});
     }
     private void transfer(Player p,Material item,int delta) { transfer(p,item,delta,null); }
-    /** then runs only when the items really moved; it replaces the usual transfer message. */
-    private void transfer(Player p,Material item,int delta,Runnable then) {
-        if(item.isAir() || Math.abs((long)delta)>item.getMaxStackSize())
+    private void transfer(Player p,Material item,int delta,Runnable then) { transfer(p,item.name(),delta,false,then,null); }
+    /**
+     * then runs only when the items really moved, undone only when they did not; each replaces the usual message.
+     * A deposit comes from the main hand, or with anywhere from the whole inventory.
+     */
+    private void transfer(Player p,String key,int delta,boolean anywhere,Runnable then,Runnable undone) {
+        var sample=Items.stack(key);
+        if(sample==null || Math.abs((long)delta)>sample.getMaxStackSize())
             throw new IllegalArgumentException("Одна операція переносить до одного стека.");
         UUID uuid=p.getUniqueId();String actor=uuid.toString();
         if(failedSaves.contains(uuid))throw new IllegalArgumentException("Увійдіть повторно для звірки збережених даних.");
         if(!transfers.add(uuid))throw new IllegalArgumentException("Дочекайтеся звірки рахунку.");
-        submit(()->store.prepare(actor,item.name(),delta),t->{
+        submit(()->store.prepare(actor,key,delta),t->{
             boolean applied=false;
             if(p.isOnline()){
                 PlayerInventory inv=p.getInventory();
-                var plain=new ItemStack(item);var hand=inv.getItemInMainHand();
+                var plain=sample.clone();var hand=inv.getItemInMainHand();
                 if(delta>0 && hand.isSimilar(plain) && hand.getAmount()>=delta){
                     var left=hand.clone();left.setAmount(hand.getAmount()-delta);
                     inv.setItemInMainHand(left.getAmount()==0?null:left);applied=true;
+                } else if(delta>0 && anywhere && inv.containsAtLeast(plain,delta)){
+                    plain.setAmount(delta);inv.removeItem(plain);applied=true;
                 } else if(delta<0){
                     int wanted=-delta;
                     ItemStack[] slots=inv.getStorageContents();
@@ -1490,9 +1774,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             boolean saved=applied;
             submit(()->{store.resolve(t,saved);return saved;},v->{
                 transfers.remove(uuid);
-                if(v && then!=null) then.run();
+                var next=v?then:undone;
+                if(next!=null) next.run();
                 else if(p.isOnline()) {
-                    if (v) p.sendMessage(Component.text(delta>0?"Покладено на «Мій рахунок»: ":"Забрано з рахунку: ").append(itemCount(item,Math.abs(delta))));
+                    if (v) p.sendMessage(Component.text(delta>0?"Покладено на «Мій рахунок»: ":"Забрано з рахунку: ").append(Items.count(key,Math.abs(delta))));
                     else p.sendMessage("Переказ скасовано. Перевірте звичайні предмети в руці або вільне місце.");
                 }
             },e->{transfers.remove(uuid);report(p,e);});

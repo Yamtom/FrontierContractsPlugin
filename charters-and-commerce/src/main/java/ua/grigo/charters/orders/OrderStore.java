@@ -40,7 +40,8 @@ final class OrderStore implements AutoCloseable {
             JOIN orders o ON o.id = l.order_id
             LEFT JOIN personal p ON p.order_id = l.order_id
             WHERE l.settlement_id=? AND l.actor=?
-            """, pool, actor);
+            """, pool, actor)
+            +number("SELECT coalesce(sum(reputation),0) FROM settlement_samples WHERE pool=? AND actor=?",pool,actor);
     }
     /** Remaining daily allowance at this settlement after subtracting cargo already carried there. */
     int deliveryAllowance(String pool,String actor) throws SQLException {
@@ -126,7 +127,7 @@ final class OrderStore implements AutoCloseable {
             s.execute("PRAGMA synchronous=FULL");
             s.execute("PRAGMA foreign_keys=ON");
             try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
-                if (version.next() && version.getInt(1) > 5) throw new SQLException("Unsupported orders database version");
+                if (version.next() && version.getInt(1) > 6) throw new SQLException("Unsupported orders database version");
             }
             db.setAutoCommit(false);
             s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
@@ -196,6 +197,9 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_due ON transcription_jobs(ready_at) WHERE completed_at IS NULL");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_actor ON transcription_jobs(actor,claimed_at)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_pool ON transcription_jobs(pool,job_id)");
+            // Version 5 allowed fewer kinds of entries, and SQLite cannot change a CHECK in place.
+            boolean widen=number("SELECT count(*) FROM sqlite_master WHERE name='economy_journal' AND sql NOT LIKE '%SERVICE_CREDIT%'")>0;
+            if (widen) s.executeUpdate("ALTER TABLE economy_journal RENAME TO economy_journal_v5");
             s.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS economy_journal(
                     id INTEGER PRIMARY KEY,
@@ -204,7 +208,8 @@ final class OrderStore implements AutoCloseable {
                     actor TEXT NOT NULL DEFAULT '',
                     kind TEXT NOT NULL CHECK(kind IN (
                         'SINK','CONSUMPTION','WORKSHOP_DEBIT','WORKSHOP_CREDIT',
-                        'TRANSCRIPTION_COST','PROJECT_CONSUME'
+                        'TRANSCRIPTION_COST','PROJECT_CONSUME',
+                        'TRANSCRIPTION_CREDIT','SERVICE_DEBIT','SERVICE_CREDIT'
                     )),
                     ref_id INTEGER NOT NULL DEFAULT 0,
                     item TEXT NOT NULL,
@@ -212,13 +217,60 @@ final class OrderStore implements AutoCloseable {
                     reason TEXT NOT NULL DEFAULT '',
                     utc INTEGER NOT NULL)
                 """);
+            if (widen) {
+                s.executeUpdate("INSERT INTO economy_journal SELECT * FROM economy_journal_v5");
+                s.executeUpdate("DROP TABLE economy_journal_v5");
+            }
             s.executeUpdate("CREATE INDEX IF NOT EXISTS economy_journal_pool ON economy_journal(pool,utc,id)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS economy_journal_kind ON economy_journal(kind,utc)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_book ON transcription_jobs(pool,enchantment_key,level)");
+            // Goods made to order from the settlement's stock; they are timed and handed over like transcriptions.
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS service_jobs(
+                    job_id INTEGER PRIMARY KEY,
+                    pool TEXT NOT NULL REFERENCES settlement_funds,
+                    actor TEXT NOT NULL,
+                    service TEXT NOT NULL,
+                    output TEXT NOT NULL,
+                    n INTEGER NOT NULL CHECK(n>0),
+                    started_at INTEGER NOT NULL,
+                    ready_at INTEGER NOT NULL CHECK(ready_at>started_at),
+                    completed_at INTEGER CHECK(completed_at>=ready_at),
+                    claimed_at INTEGER CHECK(claimed_at>=completed_at))
+                """);
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS service_due ON service_jobs(ready_at) WHERE completed_at IS NULL");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS service_actor ON service_jobs(actor,claimed_at)");
+            // job_id is the free copy for the first discoverer; every other transcription uses up one of the copies.
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS settlement_samples(
+                    sample_id INTEGER PRIMARY KEY,
+                    pool TEXT NOT NULL REFERENCES settlement_funds,
+                    enchantment_key TEXT NOT NULL,
+                    level INTEGER NOT NULL CHECK(level>0),
+                    actor TEXT NOT NULL,
+                    actor_name TEXT NOT NULL,
+                    copies INTEGER NOT NULL CHECK(copies>0),
+                    withdrawn INTEGER NOT NULL DEFAULT 0,
+                    reputation INTEGER NOT NULL,
+                    job_id INTEGER UNIQUE REFERENCES transcription_jobs,
+                    utc INTEGER NOT NULL)
+                """);
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS samples_by_book ON settlement_samples(pool,enchantment_key,level)");
+            // Nothing to keep in step: the catalog is what the samples allow minus the copies already ordered.
+            s.executeUpdate("""
+                CREATE VIEW IF NOT EXISTS settlement_catalog AS
+                SELECT s.pool,s.enchantment_key,s.level,
+                    (SELECT f.actor_name FROM settlement_samples f WHERE f.pool=s.pool
+                        AND f.enchantment_key=s.enchantment_key AND f.level=s.level ORDER BY f.sample_id LIMIT 1) AS discoverer,
+                    max(0,sum(s.copies-s.withdrawn)+count(s.job_id)-(SELECT count(*) FROM transcription_jobs j
+                        WHERE j.pool=s.pool AND j.enchantment_key=s.enchantment_key AND j.level=s.level)) AS copies_left
+                FROM settlement_samples s GROUP BY s.pool,s.enchantment_key,s.level
+                """);
             // Filled only while an administrator measures a playtest round.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_visits(id INTEGER PRIMARY KEY,round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,pool TEXT NOT NULL,utc INTEGER NOT NULL)");
-            s.execute("PRAGMA user_version=5");
+            s.execute("PRAGMA user_version=6");
             db.commit();
             db.setAutoCommit(true);
         } catch (SQLException e) {
@@ -436,7 +488,8 @@ final class OrderStore implements AutoCloseable {
             """,pool,except)!=0;
     }
 
-    enum JournalKind { SINK, CONSUMPTION, WORKSHOP_DEBIT, WORKSHOP_CREDIT, TRANSCRIPTION_COST, PROJECT_CONSUME }
+    enum JournalKind { SINK, CONSUMPTION, WORKSHOP_DEBIT, WORKSHOP_CREDIT, TRANSCRIPTION_COST, PROJECT_CONSUME,
+        TRANSCRIPTION_CREDIT, SERVICE_DEBIT, SERVICE_CREDIT }
     record JournalEntry(long id, String idempotencyKey, String pool, String actor, JournalKind kind,
                         long refId, String item, long delta, String reason, long utc) {}
     record TranscriptionJob(long id, String idempotencyKey, String pool, String actor, String enchantmentKey,
@@ -523,27 +576,35 @@ final class OrderStore implements AutoCloseable {
         }
         return transcriptionJob(jobId);
     }
+    /** Runs even when the scriptorium has been switched off: the work is already paid for. */
     List<TranscriptionJob> finishTranscriptions() throws SQLException {
         long time = now();
+        // A start in the future was written by a wrong system clock; the player must not wait for that date.
         var due = query("""
-            SELECT * FROM transcription_jobs WHERE completed_at IS NULL AND ready_at<=? ORDER BY ready_at,job_id
-            """, OrderStore::transcriptionRow, time);
+            SELECT * FROM transcription_jobs WHERE completed_at IS NULL AND (ready_at<=? OR started_at>?) ORDER BY ready_at,job_id
+            """, OrderStore::transcriptionRow, time, time);
         var finished = new ArrayList<TranscriptionJob>();
         for (var job : due) {
-            if (update("UPDATE transcription_jobs SET completed_at=? WHERE job_id=? AND completed_at IS NULL",
+            if (update("UPDATE transcription_jobs SET completed_at=max(?,ready_at) WHERE job_id=? AND completed_at IS NULL",
                     time, job.id()) == 1) {
                 finished.add(transcriptionJob(job.id()));
             }
         }
         return finished;
     }
+    /** Puts the finished copy on the account, once. */
     TranscriptionJob claimTranscription(long jobId, String actor) throws SQLException {
         long time = now();
         if (update("""
-            UPDATE transcription_jobs SET claimed_at=?
+            UPDATE transcription_jobs SET claimed_at=max(?,completed_at)
             WHERE job_id=? AND actor=? AND completed_at IS NOT NULL AND claimed_at IS NULL
             """, time, jobId, actor) == 1) {
-            return transcriptionJob(jobId);
+            var job = transcriptionJob(jobId);
+            String copy = new Book(job.enchantmentKey(), job.level(), true).key();
+            credit(actor, copy, 1);
+            appendJournal("tr:credit:" + jobId, job.pool(), actor, JournalKind.TRANSCRIPTION_CREDIT, jobId, copy, 1,
+                job.enchantmentKey() + "#" + job.level());
+            return job;
         }
         return null;
     }
@@ -562,17 +623,18 @@ final class OrderStore implements AutoCloseable {
         return query("SELECT * FROM transcription_jobs WHERE actor=? AND completed_at IS NOT NULL AND claimed_at IS NULL ORDER BY completed_at,job_id",
             OrderStore::transcriptionRow, actor);
     }
-    List<JournalEntry> journalEntries(String pool, JournalKind kind) throws SQLException {
-        if (kind == null) {
-            return query("SELECT * FROM economy_journal WHERE pool=? ORDER BY id", r -> new JournalEntry(
-                r.getLong("id"), r.getString("idempotency_key"), r.getString("pool"), r.getString("actor"),
-                JournalKind.valueOf(r.getString("kind")), r.getLong("ref_id"), r.getString("item"),
-                r.getLong("delta"), r.getString("reason"), r.getLong("utc")), pool);
-        }
-        return query("SELECT * FROM economy_journal WHERE pool=? AND kind=? ORDER BY id", r -> new JournalEntry(
-            r.getLong("id"), r.getString("idempotency_key"), r.getString("pool"), r.getString("actor"),
+    private static JournalEntry journalRow(ResultSet r) throws SQLException {
+        return new JournalEntry(r.getLong("id"), r.getString("idempotency_key"), r.getString("pool"), r.getString("actor"),
             JournalKind.valueOf(r.getString("kind")), r.getLong("ref_id"), r.getString("item"),
-            r.getLong("delta"), r.getString("reason"), r.getLong("utc")), pool, kind.name());
+            r.getLong("delta"), r.getString("reason"), r.getLong("utc"));
+    }
+    List<JournalEntry> journalEntries(String pool, JournalKind kind) throws SQLException {
+        if (kind == null) return query("SELECT * FROM economy_journal WHERE pool=? ORDER BY id", OrderStore::journalRow, pool);
+        return query("SELECT * FROM economy_journal WHERE pool=? AND kind=? ORDER BY id", OrderStore::journalRow, pool, kind.name());
+    }
+    /** Newest first; an empty pool means every settlement. */
+    List<JournalEntry> latestJournal(String pool, int limit) throws SQLException {
+        return query("SELECT * FROM economy_journal WHERE ?='' OR pool=? ORDER BY id DESC LIMIT ?", OrderStore::journalRow, pool, pool, limit);
     }
     long journalAbsTotal(String pool, JournalKind kind) throws SQLException {
         return number("SELECT coalesce(sum(abs(delta)),0) FROM economy_journal WHERE pool=? AND kind=?",
@@ -663,6 +725,8 @@ final class OrderStore implements AutoCloseable {
         update("UPDATE workshop_batches SET pool=? WHERE pool=?",pool,old);
         update("UPDATE transcription_jobs SET pool=? WHERE pool=?",pool,old);
         update("UPDATE economy_journal SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE service_jobs SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE settlement_samples SET pool=? WHERE pool=?",pool,old);
         update("INSERT OR IGNORE INTO workshop_contributors SELECT ?,item,actor FROM workshop_contributors WHERE pool=?",pool,old);
         update("DELETE FROM workshop_contributors WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_starter_grants SELECT ? FROM village_starter_grants WHERE pool=?",pool,old);
@@ -679,6 +743,9 @@ final class OrderStore implements AutoCloseable {
         if (starter.isEmpty() || update("INSERT OR IGNORE INTO village_starter_grants VALUES(?)",pool)==0) return false;
         for (var entry:starter.entrySet()) seed(pool,entry.getKey(),entry.getValue());
         return true;
+    }
+    boolean isSettlement(String pool) throws SQLException {
+        return number("SELECT count(*) FROM settlement_funds WHERE pool=?",pool)>0;
     }
     List<String> settlements() throws SQLException {
         return query("SELECT pool FROM settlement_funds ORDER BY pool",r -> r.getString(1));
@@ -745,6 +812,125 @@ final class OrderStore implements AutoCloseable {
     List<Balance> consumed(String pool) throws SQLException {
         return query("SELECT item,sum(n) FROM consumption WHERE pool=? AND utc>? AND utc<=? GROUP BY item ORDER BY item",
             r -> new Balance(r.getString(1),r.getLong(2)),pool,now()-86400,now());
+    }
+
+    record CatalogEntry(Book book,String discoverer,int copiesLeft) {}
+    private static CatalogEntry entry(ResultSet r) throws SQLException {
+        return new CatalogEntry(new Book(r.getString("enchantment_key"),r.getInt("level")),r.getString("discoverer"),r.getInt("copies_left"));
+    }
+    List<CatalogEntry> catalog(String pool) throws SQLException {
+        return query("SELECT * FROM settlement_catalog WHERE pool=? ORDER BY copies_left=0,enchantment_key,level",OrderStore::entry,pool);
+    }
+    CatalogEntry catalogEntry(String pool,Book book) throws SQLException {
+        return query("SELECT * FROM settlement_catalog WHERE pool=? AND enchantment_key=? AND level=?",OrderStore::entry,
+            pool,book.enchantment(),book.level()).stream().findFirst().orElse(null);
+    }
+    long booksInUse(String pool) throws SQLException {
+        return number("SELECT count(*) FROM settlement_catalog WHERE pool=? AND copies_left>0",pool);
+    }
+    /** The book with copies left that nobody has ordered or brought for the longest time, at least this long. A date from a clock once set ahead does not count. */
+    Book idleBook(String pool,long seconds) throws SQLException {
+        return query("""
+            SELECT * FROM (SELECT c.*,max(
+                    coalesce((SELECT max(s.utc) FROM settlement_samples s WHERE s.pool=c.pool
+                        AND s.enchantment_key=c.enchantment_key AND s.level=c.level AND s.utc<=?),0),
+                    coalesce((SELECT max(j.started_at) FROM transcription_jobs j WHERE j.pool=c.pool
+                        AND j.enchantment_key=c.enchantment_key AND j.level=c.level AND j.started_at<=?),0)) AS last_used
+                FROM settlement_catalog c WHERE c.pool=? AND c.copies_left>0)
+            WHERE last_used<=? ORDER BY last_used,enchantment_key,level LIMIT 1
+            """,r->entry(r).book(),now(),now(),pool,now()-seconds).stream().findFirst().orElse(null);
+    }
+    /** Gives up the copies nobody ordered; those already paid for are still made. */
+    void withdraw(String pool,Book book) throws SQLException {
+        update("""
+            UPDATE settlement_samples SET withdrawn=withdrawn+(SELECT copies_left FROM settlement_catalog c
+                WHERE c.pool=settlement_samples.pool AND c.enchantment_key=settlement_samples.enchantment_key AND c.level=settlement_samples.level)
+            WHERE sample_id=(SELECT max(sample_id) FROM settlement_samples WHERE pool=? AND enchantment_key=? AND level=?)
+            """,pool,book.enchantment(),book.level());
+    }
+    /** seconds above 0 also makes a copy for the player who brought the sample. */
+    void addSample(String pool,String actor,String name,Book book,int copies,int reputation,
+                   Map<String,Integer> materials,long seconds) throws SQLException {
+        long before=reputation(pool,actor);
+        var used=new TreeMap<>(materials);
+        used.put(book.key(),1);
+        Long job=null;
+        if (seconds>0) job=startTranscription(null,pool,actor,book.enchantment(),book.level(),used,Services.EMERALD,0,seconds).id();
+        else for (var part:used.entrySet()) {
+            debit(actor,part.getKey(),part.getValue());
+            appendJournal(null,pool,actor,JournalKind.TRANSCRIPTION_COST,0,part.getKey(),-part.getValue(),
+                "sample:"+book.enchantment()+"#"+book.level());
+        }
+        update("INSERT INTO settlement_samples(pool,enchantment_key,level,actor,actor_name,copies,reputation,job_id,utc) VALUES(?,?,?,?,?,?,?,?,?)",
+            pool,book.enchantment(),book.level(),actor,name,copies,reputation,job,now());
+        rankGifts(actor,before,reputation(pool,actor));
+    }
+    int copiesToday(String pool,String actor) throws SQLException {
+        return (int)number("""
+            SELECT count(*) FROM transcription_jobs j WHERE pool=? AND actor=? AND started_at>? AND started_at<=?
+                AND NOT EXISTS (SELECT 1 FROM settlement_samples s WHERE s.job_id=j.job_id)
+            """,pool,actor,now()-86400,now());
+    }
+
+    /** Takes the whole price and fixes the terms at once: materials from the fund, emeralds from the player. */
+    long startService(String pool,String actor,Services.Good good) throws SQLException {
+        long started=now();
+        update("INSERT INTO service_jobs(pool,actor,service,output,n,started_at,ready_at) VALUES(?,?,?,?,?,?,?)",
+            pool,actor,good.id(),good.output(),good.amount(),started,Math.addExact(started,good.seconds()));
+        long id=number("SELECT last_insert_rowid()");
+        for (var part:good.stock().entrySet()) {
+            debit(fund(pool),part.getKey(),part.getValue());
+            appendJournal("sv:debit:"+id+":"+part.getKey(),pool,"",JournalKind.SERVICE_DEBIT,id,part.getKey(),-part.getValue(),good.id());
+        }
+        if (good.emeralds()>0) {
+            debit(actor,Services.EMERALD,good.emeralds());
+            appendJournal("sv:sink:"+id,pool,actor,JournalKind.SINK,id,Services.EMERALD,-good.emeralds(),"service_fee:"+good.id());
+        }
+        return id;
+    }
+    /** The same rules as for {@link #finishTranscriptions()}. */
+    void finishServices() throws SQLException {
+        update("UPDATE service_jobs SET completed_at=max(?,ready_at) WHERE completed_at IS NULL AND (ready_at<=? OR started_at>?)",
+            now(),now(),now());
+    }
+    /** This player's unfinished work here: the key of the book or the id of the service, and when it will be ready. */
+    Map<String,Long> pendingWork(String pool,String actor) throws SQLException {
+        var result=new HashMap<String,Long>();
+        for (var job:pendingTranscriptions(actor))
+            if (job.pool().equals(pool)) result.put(new Book(job.enchantmentKey(),job.level()).key(),job.readyAt());
+        for (var job:query("SELECT service,ready_at FROM service_jobs WHERE pool=? AND actor=? AND completed_at IS NULL",
+            r->Map.entry(r.getString(1),r.getLong(2)),pool,actor)) result.put(job.getKey(),job.getValue());
+        return result;
+    }
+    boolean hasFinishedWork(String actor) throws SQLException {
+        return number("""
+            SELECT EXISTS(SELECT 1 FROM transcription_jobs WHERE actor=? AND claimed_at IS NULL AND completed_at IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM service_jobs WHERE actor=? AND claimed_at IS NULL AND completed_at IS NOT NULL)
+            """,actor,actor)!=0;
+    }
+    /** book: a transcription rather than a service. */
+    record Finished(long id,String pool,boolean book,String item,int n) {}
+    /** Puts everything that is ready on the account and returns each job once. */
+    List<Finished> claimFinishedWork(String actor) throws SQLException {
+        var result=new ArrayList<Finished>();
+        for (var ready:readyTranscriptions(actor)) {
+            var job=claimTranscription(ready.id(),actor);
+            result.add(new Finished(job.id(),job.pool(),true,new Book(job.enchantmentKey(),job.level(),true).key(),1));
+        }
+        for (var job:query("SELECT * FROM service_jobs WHERE actor=? AND completed_at IS NOT NULL AND claimed_at IS NULL ORDER BY job_id",
+            r->new Finished(r.getLong("job_id"),r.getString("pool"),false,r.getString("output"),r.getInt("n")),actor)) {
+            update("UPDATE service_jobs SET claimed_at=max(?,completed_at) WHERE job_id=?",now(),job.id());
+            credit(actor,job.item(),job.n());
+            appendJournal("sv:credit:"+job.id(),job.pool(),actor,JournalKind.SERVICE_CREDIT,job.id(),job.item(),job.n(),"service_complete");
+            result.add(job);
+        }
+        return result;
+    }
+
+    /** Emeralds destroyed since the given time; an empty pool means every settlement. */
+    long burned(String pool,long since) throws SQLException {
+        return number("SELECT -coalesce(sum(delta),0) FROM economy_journal WHERE kind='SINK' AND item=? AND utc>? AND (?='' OR pool=?)",
+            Services.EMERALD,since,pool,pool);
     }
     /** Returns true if this database already holds hand-ins or batches, which would skew the comparison. */
     boolean startPlaytest(String variant,Map<String,String> players) throws SQLException {
@@ -1018,13 +1204,14 @@ final class OrderStore implements AutoCloseable {
         }
         update("UPDATE orders SET done=done+? WHERE id=?",n,id);
         pay(o,actor,(long)o.spec.amount()*contributed(id,actor)/o.spec.goal());
-        long total=reputation(o.pool,actor);
-        for (var rank:rules.ranks()) {
-            // Reputation only grows, so each threshold is crossed exactly once.
-            if (reputationBefore<rank.items() && rank.items()<=total) credit(actor,rules.giftItem(),rank.gift());
-        }
+        rankGifts(actor,reputationBefore,reputation(o.pool,actor));
         if (o.done+n==o.spec.goal()) closeOrder(order(id),"COMPLETED");
         return n;
+    }
+    /** Reputation only grows, so each threshold is crossed exactly once. */
+    private void rankGifts(String actor,long before,long total) throws SQLException {
+        for (var rank:rules.ranks())
+            if (before<rank.items() && rank.items()<=total) credit(actor,rules.giftItem(),rank.gift());
     }
     void expire() throws SQLException {
         for (var o:query("SELECT * FROM orders WHERE state='OPEN' AND ends<=?",this::row,now())) closeOrder(o,"EXPIRED");
