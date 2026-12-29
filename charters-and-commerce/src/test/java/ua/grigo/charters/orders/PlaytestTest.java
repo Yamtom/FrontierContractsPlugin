@@ -154,4 +154,94 @@ class PlaytestTest {
         assertEquals("B",round.variant());
         assertEquals(List.of(new Playtest.Tester("Другий",0,-1,-1,-1,-1,0,1)),round.testers(),"the renamed village is still one village");
     }
+
+    @Test void multipleRoundsStayAccessibleByIdAndSummarizeAbMetrics() throws Exception {
+        var cand = List.of(new OrderRotation.Candidate("wheat",
+            new Spec("Пшениця",Spec.Kind.SUPPLY,"WHEAT","","",24,"OAK_LOG",15,48),64));
+        String tA1="v-taiga-a1", tB1="v-taiga-b1", tA2="v-taiga-a2", tB2="v-taiga-b2";
+        db.transaction(()->{
+            for (String p:List.of(tA1,tB1,tA2,tB2)) {
+                db.registerVillageTrade(p,VillageTrade.TAIGA);
+                db.seed(p,STONE,12);
+            }
+            return null;
+        });
+
+        // Pair 1: A (no 2nd material) -> B (2nd material in taiga).
+        var a1Players = new LinkedHashMap<String,String>(); a1Players.put("p1","Один"); a1Players.put("p2","Два");
+        rotation = new OrderRotation("system",2,cand,new OrderRotation.Income(0,Map.of()),0,0);
+        refresh();
+        db.transaction(()->db.startPlaytest("A",a1Players));
+        after(20); give("p1",tA1,4); // p1 first=20
+        after(40); // p2 never hands in
+
+        time.now += 1200;
+        var b1Players = new LinkedHashMap<String,String>(); b1Players.put("p1","Один"); b1Players.put("p2","Два");
+        rotation = new OrderRotation("system",2,cand,new OrderRotation.Income(0,Map.of()),0,300);
+        refresh();
+        db.transaction(()->db.startPlaytest("B",b1Players));
+        after(10); give("p1",tB1,2);
+        after(20); give("p2",tB1,2);
+        after(300); give("p1",tB1,8); give("p2",tB1,8);
+
+        // Pair 2: A (with second material) and B (with second material).
+        time.now += 1200;
+        var a2Players = new LinkedHashMap<String,String>(); a2Players.put("p3","Три"); a2Players.put("p4","Чотири");
+        rotation = new OrderRotation("system",2,cand,new OrderRotation.Income(0,Map.of()),0,0);
+        refresh();
+        db.transaction(()->db.startPlaytest("A",a2Players));
+        after(40); give("p3",tA2,4);
+        after(20); give("p4",tA2,12);
+
+        time.now += 1200;
+        var b2Players = new LinkedHashMap<String,String>(); b2Players.put("p3","Три"); b2Players.put("p4","Чотири");
+        rotation = new OrderRotation("system",2,cand,new OrderRotation.Income(0,Map.of()),0,300);
+        refresh();
+        db.transaction(()->db.startPlaytest("B",b2Players));
+        after(30); give("p3",tB2,2);
+        after(20); give("p4",tB2,2);
+        after(300); give("p3",tB2,16);
+
+        db.close();
+        open();
+        assertNull(db.playtest(99));
+        assertEquals("A",db.playtest(1).variant());
+        assertEquals("B",db.playtest(2).variant());
+        assertEquals("A",db.playtest(3).variant());
+        assertEquals("B",db.playtest(4).variant());
+
+        var summary = Playtest.summarize(db.playtests());
+        assertEquals(4,summary.rounds().size());
+        assertEquals(2,summary.a().rounds());
+        assertEquals(1,summary.a().secondMaterialRounds());
+        assertEquals(0.5,summary.a().p());
+        assertEquals(40,summary.a().medianFirstHandIn()); // [20, 40, 60] -> 40
+        assertEquals(2,summary.b().rounds());
+        assertEquals(2,summary.b().secondMaterialRounds());
+        assertEquals(1.0,summary.b().p());
+        assertEquals(30,summary.b().medianFirstHandIn()); // [10, 30, 30, 50] -> (30+30)/2 = 30
+        assertTrue(summary.verdict().contains("P_B >= P_A"));
+        assertTrue(summary.b().line().contains("P=2/2 (100%)"));
+    }
+
+    @Test void summaryVerdictRequiresTwoPairsPerVariantAndHandlesEmptyFirstHandIns() {
+        var empty = Playtest.summarize(List.of());
+        assertEquals(-1,empty.a().medianFirstHandIn());
+        assertEquals(0.0,empty.a().p());
+        assertEquals(0.0,empty.a().avgNeeds());
+        assertTrue(empty.verdict().contains("A=0, B=0"));
+
+        var rA1 = new Playtest(1,"A",900,List.of(new Playtest.Tester("p1",-1,-1,-1,-1,-1,0,0)),100,0,-1);
+        var rA2 = new Playtest(2,"A",900,List.of(new Playtest.Tester("p2",5,15,20,-1,-1,1,1)),120,0,-1);
+        var rB1 = new Playtest(3,"B",900,List.of(new Playtest.Tester("p3",5,25,30,-1,-1,1,1)),-1,1,320);
+        var rB2 = new Playtest(4,"B",900,List.of(new Playtest.Tester("p4",5,35,40,-1,-1,0,1)),-1,1,330);
+
+        var partial = Playtest.summarize(List.of(rA1,rB1));
+        assertTrue(partial.verdict().contains("A=1, B=1"));
+
+        var lower = Playtest.summarize(List.of(rA1,rA2,rB1,rB2));
+        assertEquals(15,lower.a().medianFirstHandIn());
+        assertEquals(30,lower.b().medianFirstHandIn());
+        assertTrue(lower.verdict().contains("P_B < P_A"));
+    }
 }

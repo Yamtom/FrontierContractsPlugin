@@ -1137,13 +1137,29 @@ final class OrderStore implements AutoCloseable {
         long utc=number(sql,args);
         return utc==0 ? -1 : utc-from;
     }
+    private record PlaytestRow(long id,String variant,long from) {}
     /** The latest round, or null. Only what happened inside its time counts. */
     Playtest playtest() throws SQLException {
-        record Round(long id,String variant,long from) {}
         var round=query("SELECT * FROM playtest_rounds ORDER BY round_id DESC LIMIT 1",
-            r->new Round(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at"))).stream().findFirst().orElse(null);
-        if (round==null) return null;
-        long id=round.id, from=round.from, to=from+Playtest.SECONDS;
+            r->new PlaytestRow(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at"))).stream().findFirst().orElse(null);
+        return round==null ? null : playtestByRow(round.id,round.variant,round.from);
+    }
+    /** A specific round by ID, or null if no such round exists. */
+    Playtest playtest(long roundId) throws SQLException {
+        var round=query("SELECT * FROM playtest_rounds WHERE round_id=?",
+            r->new PlaytestRow(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at")),roundId).stream().findFirst().orElse(null);
+        return round==null ? null : playtestByRow(round.id,round.variant,round.from);
+    }
+    /** Every recorded playtest round, oldest first. */
+    List<Playtest> playtests() throws SQLException {
+        var rows=query("SELECT * FROM playtest_rounds ORDER BY round_id",
+            r->new PlaytestRow(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at")));
+        var result=new ArrayList<Playtest>(rows.size());
+        for (var r:rows) result.add(playtestByRow(r.id,r.variant,r.from));
+        return result;
+    }
+    private Playtest playtestByRow(long id,String variant,long from) throws SQLException {
+        long to=from+Playtest.SECONDS;
         var testers=new ArrayList<Playtest.Tester>();
         for (var player:query("SELECT actor,name FROM playtest_players WHERE round_id=? ORDER BY rowid",
                 r->Map.entry(r.getString(1),r.getString(2)),id)) {
@@ -1174,7 +1190,7 @@ final class OrderStore implements AutoCloseable {
             WITH pair AS (SELECT * FROM ledger WHERE actor IN (SELECT actor FROM playtest_players WHERE round_id=?)
                 AND utc BETWEEN ? AND ?)
             """;
-        return new Playtest(id,round.variant,Math.max(0,now()-from),testers,since(from,pair+"""
+        return new Playtest(id,variant,Math.max(0,now()-from),testers,since(from,pair+"""
             SELECT coalesce(min(l.utc),0) FROM pair l JOIN pair e ON e.settlement_id=l.settlement_id AND e.item<>l.item AND e.id<l.id
             """,id,from,to),
             number(pair+"""

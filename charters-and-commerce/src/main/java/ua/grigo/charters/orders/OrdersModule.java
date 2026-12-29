@@ -509,27 +509,54 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             }
         });
     }
+    private void showPlaytestRound(CommandSender s, Playtest round) {
+        s.sendMessage(Component.text("Раунд #"+round.id()+" · варіант "+round.variant()+" · "
+            +(round.over()?"завершено":"триває, минуло "+round.elapsed()+" с з "+Playtest.SECONDS),NamedTextColor.GOLD));
+        for (var tester:round.testers()) {
+            String row=tester.row(round.variant());
+            s.sendMessage(Component.text(row,NamedTextColor.WHITE).clickEvent(ClickEvent.copyToClipboard(row))
+                .hoverEvent(HoverEvent.showText(Component.text("Натисни, щоб скопіювати рядок таблиці"))));
+        }
+        s.sendMessage(Component.text("Дошка / перша здача / закриття · повернення / новий внесок · виконаних потреб / сіл, час у секундах",NamedTextColor.DARK_GRAY));
+        s.sendMessage(Component.text("Другий матеріал в одному селі: "+(round.other()<0?"ні":"так, "+round.other()+" с")
+            +" · партій: "+round.batches()+(round.ready()<0?"":", перша готова на "+round.ready()+" с"),NamedTextColor.AQUA));
+    }
     /** Measures a round of docs/ORDER-ALPHA-PLAYTEST.uk.md. The testers are told nothing, so as not to prompt them. */
     private void playtest(CommandSender s,String[] args) {
         admin(s);
         if (args.length==1) {
             runRead(s,store::playtest,round->{
                 if (round==null) {s.sendMessage("Раундів ще не було. /orders playtest start <нік> [нік…]");return;}
-                s.sendMessage(Component.text("Раунд #"+round.id()+" · варіант "+round.variant()+" · "
-                    +(round.over()?"завершено":"триває, минуло "+round.elapsed()+" с з "+Playtest.SECONDS),NamedTextColor.GOLD));
-                for (var tester:round.testers()) {
-                    String row=tester.row(round.variant());
-                    s.sendMessage(Component.text(row,NamedTextColor.WHITE).clickEvent(ClickEvent.copyToClipboard(row))
-                        .hoverEvent(HoverEvent.showText(Component.text("Натисни, щоб скопіювати рядок таблиці"))));
+                showPlaytestRound(s,round);
+            });
+            return;
+        }
+        if (args.length==2 && args[1].equalsIgnoreCase("summary")) {
+            runRead(s,store::playtests,rounds->{
+                if (rounds.isEmpty()) {s.sendMessage("Раундів ще не було. /orders playtest start <нік> [нік…]");return;}
+                var summary=Playtest.summarize(rounds);
+                s.sendMessage(Component.text("=== Підсумок A/B-плейтесту ("+rounds.size()+") ===",NamedTextColor.GOLD));
+                s.sendMessage(Component.text(summary.a().line(),NamedTextColor.WHITE));
+                s.sendMessage(Component.text(summary.b().line(),NamedTextColor.WHITE));
+                s.sendMessage(Component.text(summary.verdict(),NamedTextColor.AQUA));
+                for (var r:summary.rounds()) {
+                    String names=String.join(", ",r.testers().stream().map(Playtest.Tester::name).toList());
+                    s.sendMessage(Component.text("#"+r.id()+" · "+r.variant()+" · "+names
+                        +" · 2-й матеріал: "+(r.other()<0?"ні":"так ("+r.other()+" с)"),NamedTextColor.GRAY));
                 }
-                s.sendMessage(Component.text("Дошка / перша здача / закриття · повернення / новий внесок · виконаних потреб / сіл, час у секундах",NamedTextColor.DARK_GRAY));
-                s.sendMessage(Component.text("Другий матеріал в одному селі: "+(round.other()<0?"ні":"так, "+round.other()+" с")
-                    +" · партій: "+round.batches()+(round.ready()<0?"":", перша готова на "+round.ready()+" с"),NamedTextColor.AQUA));
+            });
+            return;
+        }
+        if (args.length==2 && !args[1].equalsIgnoreCase("start")) {
+            long id=positive(args[1]);
+            runRead(s,()->store.playtest(id),round->{
+                if (round==null) {s.sendMessage("Раунд #"+id+" не знайдено.");return;}
+                showPlaytestRound(s,round);
             });
             return;
         }
         if (!args[1].equalsIgnoreCase("start") || args.length<3)
-            throw new IllegalArgumentException("Новий раунд: /orders playtest start <нік> [нік…]. Звіт: /orders playtest");
+            throw new IllegalArgumentException("Новий раунд: /orders playtest start <нік> [нік…]. Звіт: /orders playtest [summary|<id>]");
         if (rotation.candidates().isEmpty()) throw new IllegalArgumentException("Для порівняння ввімкніть orders.rotation.");
         var testers=new LinkedHashMap<String,String>();
         for (int i=2;i<args.length;i++) {
@@ -539,10 +566,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             // A board opened before the start would hide when this tester first looked at it.
             if (tester.getOpenInventory().getTopInventory().getHolder() instanceof OrdersMenu) tester.closeInventory();
         }
+        boolean lifeOn=plugin.getConfig().getBoolean("orders.life.enabled",false);
+        boolean engineOn=plugin.getConfig().getBoolean("orders.engine.enabled",false);
         String variant=rotation.hasCarpentry(VillageTrade.TAIGA)?"B":"A";
         run(s,()->store.startPlaytest(variant,testers),used->{
             s.sendMessage(Component.text("Почався раунд на "+Playtest.SECONDS/60+" хв · варіант "+variant+" · "
                 +String.join(", ",testers.values())+". Звіт: /orders playtest",NamedTextColor.GOLD));
+            if (lifeOn || engineOn) s.sendMessage(Component.text(
+                "Увага: для чистого A/B-порівняння вимкніть orders.life.enabled і orders.engine.enabled у config.yml (див. ORDER-ALPHA-PLAYTEST.uk.md).",
+                NamedTextColor.YELLOW));
             if (used) s.sendMessage(Component.text("У базі вже є внески або партії. Для чесного порівняння візьміть свіжу копію знімка.",NamedTextColor.RED));
         });
     }
@@ -563,7 +595,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
                     s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
                     s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
-                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>…] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд] · plaque [фонд]");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>… | summary | <id>] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд] · plaque [фонд]");
                 }
                 case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
                 case "engine" -> explain(s, args.length > 1 ? pool(args[1]) : sharedPool());
@@ -661,7 +693,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
         // null lets the server suggest player names.
-        if ("playtest".equals(sub)) return !s.hasPermission("orders.admin") ? List.of() : args.length == 2 ? List.of("start") : null;
+        if ("playtest".equals(sub)) {
+            if (!s.hasPermission("orders.admin")) return List.of();
+            if (args.length == 2) {
+                String prefix = args[1].toLowerCase(Locale.ROOT);
+                return List.of("start", "summary").stream().filter(x -> x.startsWith(prefix)).toList();
+            }
+            return null;
+        }
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
             if (List.of("list", "balance", "fund", "engine", "debug", "journal", "seed", "board", "plaque").contains(sub)) {
