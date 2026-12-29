@@ -489,6 +489,31 @@ class ServicesTest {
         }
         assertTrue(burned>0 && copies>5,"burned "+burned+", copies "+copies);
     }
+    @Test void eachBiomeKeepsItsOwnEnchantmentsAndEveryVillageTakesTheRest() throws Exception {
+        var plain=SERVICES.scriptorium();
+        var rules=new Services.Scriptorium(2,3,2,HALF_HOUR,4,2,MATERIALS,16,7*DAY,Map.of(
+            VillageTrade.PLAINS,java.util.Set.of("minecraft:efficiency"),
+            VillageTrade.DESERT,java.util.Set.of("minecraft:thorns","minecraft:sharpness"),
+            VillageTrade.SAVANNA,java.util.Set.of("minecraft:sharpness")));
+        var services=new Services(50,rules,List.of());
+        Book efficiency=new Book("minecraft:efficiency",1), thorns=new Book("minecraft:thorns",1);
+        assertNotNull(services.checkSample(db,POOL,efficiency),"Its own enchantment");
+        assertNotNull(services.checkSample(db,POOL,MENDING),"Nobody claims mending");
+        refused("пустельне село або саванове село",()->services.checkSample(db,POOL,SHARP));
+        assertTrue(plain.accepts(VillageTrade.PLAINS,"minecraft:sharpness"),"No lists, no limits");
+        assertTrue(rules.accepts(null,"minecraft:thorns"),"A settlement of an unknown biome takes everything");
+        assertFalse(rules.accepts(VillageTrade.SNOWY,"minecraft:thorns"),"A village without its own list takes only the rest");
+
+        // A refused sample takes nothing; a book the village already knows stays welcome.
+        equip("a",2,0,thorns);
+        refused("пустельне село",()->db.transaction(()->services.giveSample(db,POOL,"a","A",thorns,1)));
+        assertEquals(1,db.quantity("a",thorns.key()));
+        assertEquals(6,db.quantity("a","PAPER"));
+        db.transaction(()->SERVICES.giveSample(db,POOL,"a","A",thorns,1));
+        var known=assertThrows(IllegalArgumentException.class,()->services.checkSample(db,POOL,thorns));
+        assertTrue(known.getMessage().contains("вже є в каталозі"),known.getMessage());
+    }
+
     @Test void scriptoriumCardDescribesAllFourStatesAndQuotaLimit() {
         var rules=SERVICES.scriptorium();
         long now=1000L;

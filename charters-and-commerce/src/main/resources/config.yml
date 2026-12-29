@@ -46,6 +46,14 @@ orders:
       materials: {PAPER: 3, LEATHER: 1, LAPIS_LAZULI: 8}
       idle-days: 7               # коли місць немає, новий зразок замінить книгу, яку стільки діб ніхто не замовляв
       discovery-reputation: 8    # × вартість чару на ковадлі × рівень; одноразово тому, хто першим приніс цю книгу
+      # Біом села → чари, нові зразки яких беруть лише такі села. Чари поза всіма списками (mending, unbreaking,
+      # чари з датапаків) приймають усюди; книгу, яка вже є в каталозі, село бере й далі. specialization: {} вимикає.
+      specialization:
+        PLAINS: [efficiency, fortune, silk_touch]                          # праця в полі
+        DESERT: [protection, fire_protection, blast_protection, projectile_protection, thorns]   # захист
+        SAVANNA: [sharpness, smite, bane_of_arthropods, knockback, sweeping_edge, looting]      # ближній бій
+        SNOWY: [aqua_affinity, respiration, depth_strider, frost_walker, feather_falling, luck_of_the_sea, lure]  # вода й лід
+        TAIGA: [power, punch, flame, infinity, multishot, piercing, quick_charge, fire_aspect]  # лук і вогонь
     goods:                       # stock — що громада бере на роботу з власного фонду; goods: {} вимикає продаж виробів
       bread:
         title: Хліб у дорогу

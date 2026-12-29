@@ -319,8 +319,26 @@ final class Templates {
             between(s,"slots",1,54), between(s,"copies-per-sample",1,1000), between(s,"daily-copies",1,1000), between(s,"minutes",1,10080)*60L,
             between(s,"emeralds",0,2304), between(s,"emeralds-per-cost",0,2304),
             items(config,defaults,path+".scriptorium.materials"),
-            between(s,"discovery-reputation",0,10000), between(s,"idle-days",1,3650)*86400L);
+            between(s,"discovery-reputation",0,10000), between(s,"idle-days",1,3650)*86400L,
+            specialization(configuredSection(config,defaults,path+".scriptorium.specialization")));
         return new Services(keep, scriptorium, List.copyOf(goods));
+    }
+
+    private static Map<VillageTrade,Set<String>> specialization(ConfigurationSection section) {
+        var result = new EnumMap<VillageTrade,Set<String>>(VillageTrade.class);
+        if (section != null) for (String biome : section.getKeys(false)) {
+            var names = section.getStringList(biome);
+            var keys = new LinkedHashSet<String>();
+            for (String name : names) {
+                var key = NamespacedKey.fromString(name.toLowerCase(Locale.ROOT));
+                if (key != null) keys.add(key.toString());
+            }
+            if (names.isEmpty() || keys.size() != names.size() || Arrays.stream(VillageTrade.values()).noneMatch(v -> v.name().equals(biome)))
+                throw new IllegalArgumentException("Перевірте "+section.getCurrentPath()+"."+biome
+                    +": біом PLAINS, DESERT, SAVANNA, SNOWY або TAIGA і список чарів без повторів.");
+            result.put(VillageTrade.valueOf(biome), Collections.unmodifiableSet(keys));
+        }
+        return Collections.unmodifiableMap(result);
     }
 
     /** A key that is missing here and in the defaults is an error too: a forgotten price must not make the goods free. */

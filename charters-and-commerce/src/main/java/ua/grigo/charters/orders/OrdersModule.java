@@ -1299,13 +1299,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
 
-    private record Shelf(List<OrderStore.CatalogEntry> entries,Map<String,Long> pending,long used,int today) {}
+    private record Shelf(List<OrderStore.CatalogEntry> entries,Map<String,Long> pending,long used,int today,VillageTrade biome) {}
     /** The second level of the board: every known book in one of three states (plus ready-to-claim). */
     private void scriptorium(Player p,String pool,int page) {
         var rules=services.scriptorium();
         String actor=actor(p);
         String title="Каталог / Скрипторій"+(pool!=null && !pool.isEmpty()?" · "+poolDisplayName(pool):"");
-        runRead(p,()->new Shelf(store.catalog(pool),store.pendingWork(pool,actor),store.booksInUse(pool),store.copiesToday(pool,actor)),shelf->{
+        runRead(p,()->new Shelf(store.catalog(pool),store.pendingWork(pool,actor),store.booksInUse(pool),store.copiesToday(pool,actor),store.villageTrade(pool)),shelf->{
             if (!p.isOnline()) return;
             long now=Instant.now().getEpochSecond();
             var menu=new OrdersMenu(title,36);
@@ -1364,6 +1364,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             sampleLines.addAll(priceLines(rules.materials()));
             menu.button(29,Material.HOPPER,sampleLines,()->giveSample(p,pool));
             menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
+            if (!rules.specialization().isEmpty())
+                menu.button(30,Material.BOOKSHELF,specializationLines(rules,shelf.biome()),null);
             menu.button(33,Material.BOOK,"Правила Скрипторію",List.of("Місць зайнято: "+shelf.used()+"/"+rules.slots(),
                 "Сьогодні ще копій для тебе: "+Math.max(0,rules.dailyCopies()-shelf.today()),
                 "Копій з одного зразка: "+rules.copiesPerSample(),
@@ -1373,6 +1375,20 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             menu.open(p);
             p.playSound(p.getLocation(),Sound.ITEM_BOOK_PAGE_TURN,0.8f,1f);
         });
+    }
+    private static List<Component> specializationLines(Services.Scriptorium rules,VillageTrade biome) {
+        var lines=new ArrayList<Component>();
+        lines.add(line("Спеціалізація: "+(biome==null?"будь-які книги":biome.village()),NamedTextColor.WHITE));
+        if (biome==null) return lines;
+        var own=rules.specialization().getOrDefault(biome,Set.of());
+        if (!own.isEmpty()) lines.add(line("Особливі чари цього села:",NamedTextColor.GRAY));
+        for (var key:own) {
+            var name=Items.enchantmentName(key);
+            if (name!=null) lines.add(line("• ",NamedTextColor.AQUA).append(name));
+        }
+        lines.add(line("Чари інших сіл тут не приймають.",NamedTextColor.GRAY));
+        lines.add(line("Решту книг приймають усюди.",NamedTextColor.GRAY));
+        return lines;
     }
     private void orderCopy(Player p,String pool,Book book) {
         String actor=actor(p);

@@ -4,6 +4,7 @@ import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What a settlement does for a player who pays in advance. The result waits on the account when the time is up,
@@ -22,9 +23,25 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
     /**
      * One sample allows a fixed number of copies. A book that has run out frees its slot and asks for a new sample.
      * reputation is per level and anvil cost, so a rare find counts for more than a common one.
+     * specialization: enchantments that only villages of the listing biomes take samples of; the rest are taken everywhere.
      */
     record Scriptorium(int slots,int copiesPerSample,int dailyCopies,long seconds,int emeralds,int emeraldsPerCost,
-                       Map<String,Integer> materials,int reputation,long idleSeconds) {
+                       Map<String,Integer> materials,int reputation,long idleSeconds,
+                       Map<VillageTrade,Set<String>> specialization) {
+        Scriptorium(int slots,int copiesPerSample,int dailyCopies,long seconds,int emeralds,int emeraldsPerCost,
+                    Map<String,Integer> materials,int reputation,long idleSeconds) {
+            this(slots,copiesPerSample,dailyCopies,seconds,emeralds,emeraldsPerCost,materials,reputation,idleSeconds,Map.of());
+        }
+        /** A settlement of an unknown biome takes everything. */
+        boolean accepts(VillageTrade biome,String enchantment) {
+            return biome==null || specialization.getOrDefault(biome,Set.of()).contains(enchantment)
+                || takenBy(enchantment).isEmpty();
+        }
+        /** The biomes that claim this enchantment; none means that every village takes it. */
+        List<VillageTrade> takenBy(String enchantment) {
+            return java.util.Arrays.stream(VillageTrade.values())
+                .filter(biome->specialization.getOrDefault(biome,Set.of()).contains(enchantment)).toList();
+        }
         int reputation(Book book,int anvilCost) {
             return (int)Math.min(Integer.MAX_VALUE,(long)reputation*anvilCost*book.level());
         }
@@ -93,6 +110,10 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
         var entry=store.catalogEntry(pool,book);
         if (entry!=null && entry.copiesLeft()>0)
             throw new IllegalArgumentException("Ця книга вже є в каталозі. Залишилося копій: "+entry.copiesLeft()+".");
+        // A book the settlement already knows stays welcome, whatever the lists say now.
+        if (entry==null && !scriptorium.accepts(store.villageTrade(pool),book.enchantment()))
+            throw new IllegalArgumentException("Тут такі книги не збирають. Їх приймає "
+                +String.join(" або ",scriptorium.takenBy(book.enchantment()).stream().map(VillageTrade::village).toList())+".");
         Book replaces=null;
         if (store.booksInUse(pool)>=scriptorium.slots()) {
             replaces=store.idleBook(pool,scriptorium.idleSeconds());

@@ -21,6 +21,16 @@ enum VillageTrade {
         this.reason=reason;
     }
 
+    String village() {
+        return switch (this) {
+            case PLAINS -> "рівнинне село";
+            case DESERT -> "пустельне село";
+            case SAVANNA -> "саванове село";
+            case SNOWY -> "засніжене село";
+            case TAIGA -> "тайгове село";
+        };
+    }
+
     private String id() { return "region-"+name().toLowerCase(java.util.Locale.ROOT); }
 
     OrderRotation.Candidate purchase(int desiredStock) {
