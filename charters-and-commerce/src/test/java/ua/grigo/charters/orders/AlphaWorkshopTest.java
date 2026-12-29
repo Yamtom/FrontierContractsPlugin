@@ -521,4 +521,67 @@ class AlphaWorkshopTest {
         assertThrows(IllegalArgumentException.class, () -> OrderRotation.configuredCarpentry(true, 120, 2, 8, 0));
         assertEquals(0, OrderRotation.configuredCarpentry(false, 0, 2, 8, 10).seconds());
     }
+
+    @Test void workshopStatusIndicationCoversAllStatesAndActionBar() {
+        assertEquals("менше хвилини", OrderRotation.formatDuration(0));
+        assertEquals("менше хвилини", OrderRotation.formatDuration(59));
+        assertEquals("5 хв", OrderRotation.formatDuration(300));
+        assertEquals("1 год 5 хв", OrderRotation.formatDuration(3900));
+        assertEquals("2 д 3 год", OrderRotation.formatDuration(2 * 86400 + 3 * 3600));
+
+        var waitingEmpty = OrderRotation.describeWorkshop(new OrderRotation.Workshop(null, 0, 0, 0), 4, 1000);
+        assertEquals(OrderRotation.WorkshopState.WAITING_LOGS, waitingEmpty.state());
+        assertEquals("Очікує матеріалів", waitingEmpty.headline());
+        assertEquals("Ялинові колоди: 0/4", waitingEmpty.detail());
+        assertEquals("", waitingEmpty.actionBar());
+
+        var waitingPartial = OrderRotation.describeWorkshop(new OrderRotation.Workshop(null, 2, 0, 0), 4, 1000);
+        assertEquals(OrderRotation.WorkshopState.WAITING_LOGS, waitingPartial.state());
+        assertEquals("Очікує матеріалів", waitingPartial.headline());
+        assertEquals("Ялинові колоди: 2/4", waitingPartial.detail());
+        assertEquals("", waitingPartial.actionBar());
+
+        var preparing = OrderRotation.describeWorkshop(new OrderRotation.Workshop(null, 6, 0, 0), 4, 1000);
+        assertEquals(OrderRotation.WorkshopState.PREPARING, preparing.state());
+        assertEquals("Готується до роботи", preparing.headline());
+        assertEquals("Ялинові колоди: 4/4", preparing.detail());
+        assertEquals("Майстерня: запуск партії", preparing.actionBar());
+
+        var workingShort = OrderRotation.describeWorkshop(
+            new OrderRotation.Workshop(new OrderStore.Batch(1, POOL, PLANK, 16, 1030), 0, 0, 0),
+            4, 1000);
+        assertEquals(OrderRotation.WorkshopState.WORKING, workingShort.state());
+        assertEquals("У роботі · менше хвилини", workingShort.headline());
+        assertEquals("Очікуємо дощок: 16", workingShort.detail());
+        assertEquals("Майстерня: менше хвилини", workingShort.actionBar());
+
+        var workingPastDue = OrderRotation.describeWorkshop(
+            new OrderRotation.Workshop(new OrderStore.Batch(1, POOL, PLANK, 16, 1030), 0, 0, 0),
+            4, 1200);
+        assertEquals("У роботі · менше хвилини", workingPastDue.headline());
+
+        var working5m = OrderRotation.describeWorkshop(
+            new OrderRotation.Workshop(new OrderStore.Batch(1, POOL, PLANK, 16, 1300), 0, 0, 0),
+            4, 1000);
+        assertEquals("У роботі · 5 хв", working5m.headline());
+        assertEquals("Майстерня: 5 хв", working5m.actionBar());
+
+        var workingLong = OrderRotation.describeWorkshop(
+            new OrderRotation.Workshop(new OrderStore.Batch(1, POOL, PLANK, 16, 4900), 0, 0, 0),
+            4, 1000);
+        assertEquals("У роботі · 1 год 5 хв", workingLong.headline());
+        assertEquals("Майстерня: 1 год 5 хв", workingLong.actionBar());
+
+        var readyFree = OrderRotation.describeWorkshop(new OrderRotation.Workshop(null, 0, 16, 0), 4, 1000);
+        assertEquals(OrderRotation.WorkshopState.READY, readyFree.state());
+        assertEquals("Готово · ялинові дошки", readyFree.headline());
+        assertEquals("Вільно: 16 · На оплату: 0", readyFree.detail());
+        assertEquals("Майстерня: готово (16 дощок)", readyFree.actionBar());
+
+        var readyReserved = OrderRotation.describeWorkshop(new OrderRotation.Workshop(null, 0, 4, 12), 4, 1000);
+        assertEquals(OrderRotation.WorkshopState.READY, readyReserved.state());
+        assertEquals("Готово · ялинові дошки", readyReserved.headline());
+        assertEquals("Вільно: 4 · На оплату: 12", readyReserved.detail());
+        assertEquals("Майстерня: готово (16 дощок)", readyReserved.actionBar());
+    }
 }

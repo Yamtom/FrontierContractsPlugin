@@ -131,6 +131,41 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
         return trade==VillageTrade.TAIGA && carpentrySeconds>0 && !candidates.isEmpty();
     }
     record Workshop(OrderStore.Batch batch,long logs,long planks,long reserved) {}
+    enum WorkshopState { WAITING_LOGS, PREPARING, WORKING, READY }
+    record WorkshopStatus(WorkshopState state, String headline, String detail, String actionBar) {}
+    static String formatDuration(long seconds) {
+        if (seconds<60) return "менше хвилини";
+        long days=seconds/86400, hours=seconds%86400/3600, minutes=seconds%3600/60;
+        if (days>0) return days+" д "+hours+" год";
+        return hours>0 ? hours+" год "+minutes+" хв" : minutes+" хв";
+    }
+    static WorkshopStatus describeWorkshop(Workshop workshop,int needed,long nowEpochSeconds) {
+        var batch=workshop.batch();
+        if (batch!=null) {
+            String left=formatDuration(Math.max(0,batch.readyAt()-nowEpochSeconds));
+            return new WorkshopStatus(WorkshopState.WORKING,
+                "У роботі · "+left,
+                "Очікуємо дощок: "+batch.produced(),
+                "Майстерня: "+left);
+        }
+        if (workshop.planks()+workshop.reserved()>0) {
+            long total=workshop.planks()+workshop.reserved();
+            return new WorkshopStatus(WorkshopState.READY,
+                "Готово · ялинові дошки",
+                "Вільно: "+workshop.planks()+" · На оплату: "+workshop.reserved(),
+                "Майстерня: готово ("+total+" дощок)");
+        }
+        if (workshop.logs()>=needed) {
+            return new WorkshopStatus(WorkshopState.PREPARING,
+                "Готується до роботи",
+                "Ялинові колоди: "+Math.min(needed,workshop.logs())+"/"+needed,
+                "Майстерня: запуск партії");
+        }
+        return new WorkshopStatus(WorkshopState.WAITING_LOGS,
+            "Очікує матеріалів",
+            "Ялинові колоди: "+Math.min(needed,workshop.logs())+"/"+needed,
+            "");
+    }
     Workshop workshop(OrderStore store,String pool) throws SQLException {
         if (pool==null || !hasCarpentry(store.villageTrade(pool))) return null;
         return new Workshop(store.pendingBatch(pool),store.quantity(OrderStore.fund(pool),carpentry.input()),
@@ -175,17 +210,22 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
         if (upkeep.periodSeconds()>0 && store.upkeepDue(pool,upkeep.periodSeconds())) store.consume(pool,needs(store,pool));
     }
 
-    /** What the settlement would use up now. The logs of a working workshop are its input, so only its planks count. */
-    Map<String,Integer> needs(OrderStore store,String pool) throws SQLException {
-        if (upkeep.periodSeconds()<=0 || candidates.isEmpty()) return Map.of();
+    /** Stock goals by item. The logs of a working workshop are its input, so only its planks count. */
+    Map<String,Integer> goals(OrderStore store,String pool) throws SQLException {
         var goals=new TreeMap<String,Integer>();
         for (var candidate:candidates) goals.merge(candidate.spec().itemKey(),candidate.desiredStock(),Math::max);
         var trade=store.villageTrade(pool);
         if (hasCarpentry(trade)) goals.merge(carpentry.output(),carpentry.produced(),Math::max);
         else if (trade!=null) for (var candidate:trade.catalog())
             goals.merge(candidate.spec().itemKey(),candidate.desiredStock(),Math::max);
+        return goals;
+    }
+
+    /** What the settlement would use up now. */
+    Map<String,Integer> needs(OrderStore store,String pool) throws SQLException {
+        if (upkeep.periodSeconds()<=0 || candidates.isEmpty()) return Map.of();
         var needs=new TreeMap<String,Integer>();
-        for (var goal:goals.entrySet()) {
+        for (var goal:goals(store,pool).entrySet()) {
             long keep=((long)goal.getValue()*upkeep.keepPercent()+99)/100;
             long spare=store.quantity(OrderStore.fund(pool),goal.getKey())-keep;
             long use=Math.min(spare,Math.max(1,(long)goal.getValue()*upkeep.percent()/100));

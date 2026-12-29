@@ -30,6 +30,51 @@ orders:
         - {title: Книжкові полиці для архіву, target: BOOKSHELF, goal: 8}
         - {title: Хліб для комори, target: BREAD, goal: 48}
         - {title: Цегла для печі, target: BRICKS, goal: 32}
+  # Послуги поселення. Гравець платить наперед, результат чекає на «Моєму рахунку». Смарагди з оплати зникають із гри.
+  # У спільному фонді послуг немає.
+  services:
+    enabled: true
+    keep-percent: 50             # громада не продає останні стільки відсотків цілі кожного запасу
+    scriptorium:
+      enabled: true
+      slots: 8                   # скільки книг із доступними копіями тримає одне поселення
+      copies-per-sample: 8       # потім потрібен новий зразок; копії зразками не бувають
+      daily-copies: 2            # на гравця в одному поселенні за 24 години
+      minutes: 30
+      emeralds: 4                # ціна копії = emeralds + emeralds-per-cost × вартість чару на ковадлі × рівень
+      emeralds-per-cost: 2
+      materials: {PAPER: 3, LEATHER: 1, LAPIS_LAZULI: 8}
+      idle-days: 7               # коли місць немає, новий зразок замінить книгу, яку стільки діб ніхто не замовляв
+      discovery-reputation: 8    # × вартість чару на ковадлі × рівень; одноразово тому, хто першим приніс цю книгу
+    goods:                       # stock — що громада бере на роботу з власного фонду; goods: {} вимикає продаж виробів
+      bread:
+        title: Хліб у дорогу
+        stock: {WHEAT: 24}
+        emeralds: 1
+        output: BREAD
+        amount: 8
+        minutes: 30
+      stone-bricks:
+        title: Кам’яна цегла від муляра
+        stock: {COBBLESTONE: 32}
+        emeralds: 1
+        output: STONE_BRICKS
+        amount: 32
+        minutes: 30
+      chests:
+        title: Скрині від столяра
+        stock: {OAK_LOG: 16}
+        emeralds: 1
+        output: CHEST
+        amount: 8
+        minutes: 30
+      iron-pickaxe:
+        title: Кирка від коваля
+        stock: {IRON_INGOT: 3, OAK_LOG: 1}
+        emeralds: 2
+        output: IRON_PICKAXE
+        amount: 1
+        minutes: 60
   delivery:
     minutes: 30            # після цього вантаж повертається на рахунок; 0 вимикає строк
     max-load-percent: 50   # ліміт лише для доставки, відкритої попередньою версією

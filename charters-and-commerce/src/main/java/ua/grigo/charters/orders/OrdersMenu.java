@@ -37,7 +37,10 @@ final class OrdersMenu implements InventoryHolder {
 
     /** The first line is the item name, the rest is its lore. */
     void button(int slot, Material type, List<Component> lines, Runnable action) {
-        var icon = new ItemStack(type);
+        button(slot, new ItemStack(type), lines, action);
+    }
+    void button(int slot, ItemStack item, List<Component> lines, Runnable action) {
+        var icon = item.clone();
         var meta = icon.getItemMeta();
         meta.displayName(lines.getFirst());
         meta.lore(lines.subList(1,lines.size()));
