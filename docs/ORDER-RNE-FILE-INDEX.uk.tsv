@@ -1,0 +1,372 @@
+Архів	Файл усередині архіву	Розмір у байтах	Роль	Ознаки статичного аналізу
+Merchant Orders 1.4.1	assets/merchant_orders/blockstates/order_sack.json	89	Варіанти стану блока	1 ключів · variants
+Merchant Orders 1.4.1	assets/merchant_orders/blockstates/order_terminal.json	859	Варіанти стану блока	1 ключів · multipart
+Merchant Orders 1.4.1	assets/merchant_orders/blockstates/trade_crate.json	64	Варіанти стану блока	1 ключів · variants
+Merchant Orders 1.4.1	assets/merchant_orders/lang/de_de.json	5026	Локалізація	68 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/en_us.json	4860	Локалізація	69 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/es_es.json	5090	Локалізація	68 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/fr_fr.json	5167	Локалізація	68 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/ja_jp.json	5494	Локалізація	68 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/pl_pl.json	5064	Локалізація	68 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/pt_br.json	5072	Локалізація	68 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/ru_ru.json	6373	Локалізація	69 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/uk_ua.json	6362	Локалізація	68 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/lang/zh_cn.json	4919	Локалізація	68 ключів · block.merchant_orders.order_terminal, block.merchant_orders.order_sack, item.merchant_orders.order_sack, container.merchant_orders.order_terminal, container.merchant_orders.order_sack, creative_tab.merchant_orders.main, screen.merchant_orders.level, tooltip.merchant_orders.claim, tooltip.merchant_orders.empty_basket
+Merchant Orders 1.4.1	assets/merchant_orders/models/block/order_board.json	29229	Модель предмета або блока	9 ключів · format_version, credit, ambientocclusion, gui_light, texture_size, textures, elements, display, groups
+Merchant Orders 1.4.1	assets/merchant_orders/models/block/order_sack.json	2740	Модель предмета або блока	6 ключів · format_version, credit, texture_size, textures, elements, display
+Merchant Orders 1.4.1	assets/merchant_orders/models/block/order_terminal.json	37424	Модель предмета або блока	6 ключів · credit, ambientocclusion, gui_light, textures, elements, render_type
+Merchant Orders 1.4.1	assets/merchant_orders/models/block/trade_crate.json	93	Модель предмета або блока	2 ключів · parent, textures
+Merchant Orders 1.4.1	assets/merchant_orders/models/item/order_board_debug_stick.json	100	Модель предмета або блока	2 ключів · parent, textures
+Merchant Orders 1.4.1	assets/merchant_orders/models/item/order_sack.json	51	Модель предмета або блока	1 ключів · parent
+Merchant Orders 1.4.1	assets/merchant_orders/models/item/order_terminal.json	1024	Модель предмета або блока	2 ключів · parent, display
+Merchant Orders 1.4.1	assets/merchant_orders/models/item/trade_crate.json	47	Модель предмета або блока	1 ключів · parent
+Merchant Orders 1.4.1	assets/merchant_orders/particles/delivery_sparkle.json	326	Опис частинки	1 ключів · textures
+Merchant Orders 1.4.1	assets/merchant_orders/sounds.json	821	Реєстр звуків	7 ключів · ui.order_add, ui.order_claim, bag.open, bag.close, delivery.incoming, delivery.wait_tick, delivery.wait_tock
+Merchant Orders 1.4.1	assets/merchant_orders/sounds/bag/zipper.ogg	13613	Звуковий ресурс	OGG · аудіо не відтворювалося
+Merchant Orders 1.4.1	assets/merchant_orders/sounds/delivery/incoming_1.ogg	52474	Черга доставки, час або індикація	OGG · аудіо не відтворювалося
+Merchant Orders 1.4.1	assets/merchant_orders/sounds/delivery/incoming_2.ogg	62376	Черга доставки, час або індикація	OGG · аудіо не відтворювалося
+Merchant Orders 1.4.1	assets/merchant_orders/sounds/delivery/incoming_3.ogg	36679	Черга доставки, час або індикація	OGG · аудіо не відтворювалося
+Merchant Orders 1.4.1	assets/merchant_orders/sounds/delivery/waiting_tick.ogg	8223	Черга доставки, час або індикація	OGG · аудіо не відтворювалося
+Merchant Orders 1.4.1	assets/merchant_orders/sounds/delivery/waiting_tock.ogg	8408	Черга доставки, час або індикація	OGG · аудіо не відтворювалося
+Merchant Orders 1.4.1	assets/merchant_orders/sounds/ui/order_add.ogg	3709	Звуковий ресурс	OGG · аудіо не відтворювалося
+Merchant Orders 1.4.1	assets/merchant_orders/sounds/ui/order_claim.ogg	3886	Звуковий ресурс	OGG · аудіо не відтворювалося
+Merchant Orders 1.4.1	assets/merchant_orders/textures/block/order_board.png	5621	Клієнтська текстура	128 × 128 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/block/order_sack.png	1689	Клієнтська текстура	64 × 64 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/block/order_terminal_front.png	190	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/block/order_terminal_side.png	138	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/block/order_terminal_top.png	141	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/block/trade_crate.png	121	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/effect/delivery_marker.png	668	Клієнтська текстура	32 × 36 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/basket_panel_hover.png	11306	Клієнтська текстура	71 × 81 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/basket_panel.png	11381	Клієнтська текстура	71 × 81 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/current_trade_panel.png	21902	Клієнтська текстура	103 × 81 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/order_basket.png	28750	Клієнтська текстура	187 × 130 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/order_sack.png	45508	Клієнтська текстура	187 × 223 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/order_terminal.png	171201	Клієнтська текстура	380 × 240 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/scrollbar_thumb.png	322	Клієнтська текстура	4 × 24 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/scrollbar_track.png	936	Клієнтська текстура	4 × 192 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/send_order_button_disabled.png	5739	Клієнтська текстура	176 × 22 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/send_order_button_hover.png	8263	Клієнтська текстура	176 × 22 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/send_order_button.png	8587	Клієнтська текстура	176 × 22 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/tier_frame.png	2508	Клієнтська текстура	38 × 36 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/tier_locked_overlay.png	3228	Клієнтська текстура	38 × 36 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/tier_selected_overlay.png	907	Клієнтська текстура	38 × 36 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/background.png	1059	Клієнтська текстура	380 × 240 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/clock.png	260	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/left_panel.png	727	Клієнтська текстура	178 × 219 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/progress_background.png	134	Клієнтська текстура	100 × 8 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/progress_fill.png	116	Клієнтська текстура	91 × 4 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/reward_panel.png	390	Клієнтська текстура	182 × 91 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/reward_slot.png	139	Клієнтська текстура	18 × 18 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/sell_button_disabled.png	208	Клієнтська текстура	182 × 22 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/sell_button_hover.png	212	Клієнтська текстура	182 × 22 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/sell_button.png	215	Клієнтська текстура	182 × 22 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/slot.png	142	Клієнтська текстура	18 × 18 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/status_panel.png	220	Клієнтська текстура	182 × 27 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_crate/value_panel.png	319	Клієнтська текстура	182 × 64 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_row_selected.png	6179	Клієнтська текстура	128 × 24 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/trade_row.png	5777	Клієнтська текстура	128 × 24 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/xp_bar_background.png	1278	Клієнтська текстура	176 × 7 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/gui/xp_bar_fill.png	2465	Клієнтська текстура	174 × 5 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/item/order_sack.png	205	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/item/order_terminal.png	190	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/item/trade_crate.png	121	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/particle/delivery_sparkle_0.png	103	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/particle/delivery_sparkle_1.png	137	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/particle/delivery_sparkle_2.png	152	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/particle/delivery_sparkle_3.png	173	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/particle/delivery_sparkle_4.png	260	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/particle/delivery_sparkle_5.png	128	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	assets/merchant_orders/textures/particle/delivery_sparkle_6.png	140	Клієнтська текстура	16 × 16 px
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/client/MOClientEvents.class	6520	Вхід мода або спільні константи	3 назв методів · registerMenuScreens, registerParticles, registerRenderers
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/client/particle/DeliverySparkleParticle.class	2677	Клієнтські частинки	3 назв методів · tick, getRenderType, getLightColor
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/client/particle/DeliverySparkleParticle$Provider.class	1817	Клієнтські частинки	1 назв методів · createParticle
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/client/renderer/DeliveryIndicatorRenderer.class	7591	Візуалізація блока	5 назв методів · createClockFrames, render, shouldRenderOffScreen, drawQuad, vertex
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/client/renderer/OrderSackRenderer.class	4491	Візуалізація блока	1 назв методів · render
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/client/screen/OrderSackScreen.class	2593	Клієнтське меню	3 назв методів · renderBg, render, renderLabels
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/client/screen/OrderTerminalScreen.class	19411	Клієнтське меню	26 назв методів · gui, renderBg, blit, renderTierTabs, renderProgressBar, renderTradeRows, renderBasketCounters, renderOrderButton, renderScrollBar, renderLabels
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/client/screen/TradeCrateScreen.class	10462	Клієнтське меню	14 назв методів · gui, renderBg, renderSlots, renderProgress, renderButton, renderLabels, gradeComponent, gradeColor, formatOfferRefresh, statusText
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/advancement/MOAdvancements.class	2862	Прогрес і критерії	3 назв методів · onPurchase, syncUnlockedTiers, award
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/block/entity/OrderSackBlockEntity.class	9254	Стан блока та його збереження	16 назв методів · getContainerSize, getDefaultName, getItems, getStoredItems, setItems, canPlaceItem, hasAnyItem, scheduleEmptyRemoval, consumeEmptyRemovalRequest, applyImplicitComponents
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/block/entity/OrderTerminalBlockEntity.class	8290	Стан блока та його збереження	17 назв методів · getDisplayName, createMenu, hasPendingDelivery, canScheduleDelivery, scheduleDelivery, dropPendingDelivery, serverTick, syncDeliveryIndicator, getUpdateTag, getUpdatePacket
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/block/entity/TradeCrateBlockEntity.class	7311	Стан блока та його збереження	16 назв методів · getContainerSize, getDefaultName, getItems, getStoredItems, setItems, isEmptyBatch, clearBatch, hasPendingDelivery, deliveryTicks, scheduleDelivery
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/block/OrderSackBlock.class	9199	Взаємодія з блоком	9 назв методів · codec, getRenderShape, getShape, getCollisionShape, newBlockEntity, getMenuProvider, useWithoutItem, tick, getDrops
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/block/OrderTerminalBlock.class	17401	Взаємодія з блоком	19 назв методів · codec, getRenderShape, getShape, getCollisionShape, shapeFor, getStateForPlacement, setPlacedBy, createBlockStateDefinition, rotate, mirror
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/block/OrderTerminalBlock$1.class	837	Взаємодія з блоком	Константи або службові члени
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/block/TradeCrateBlock.class	7450	Взаємодія з блоком	7 назв методів · codec, getRenderShape, newBlockEntity, getMenuProvider, getTicker, onRemove, useWithoutItem
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/CatalogSettings.class	4588	Конфігурація та валідація	9 назв методів · defaults, validateThresholds, isNamespace, isProfessionId, excludes, unlockedTier, thresholds, excludedMods, excludedProfessions
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/CustomTradeFile.class	10559	Конфігурація та валідація	8 назв методів · parse, stack, required, string, bool, integer, checkKeys, error
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/CustomTradeFile$Definition.class	3060	Конфігурація та валідація	8 назв методів · id, enabled, level, cost, costB, result, maxUses, xp
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/CustomTradeFile$Parsed.class	2642	Конфігурація та валідація	3 назв методів · enabled, definitions, errors
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/CustomTradeFile$Signature.class	2506	Конфігурація та валідація	4 назв методів · level, cost, costB, result
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/CustomTradeFile$Stack.class	2100	Конфігурація та валідація	3 назв методів · item, count, components
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/CustomTradesConfig.class	10858	Конфігурація та валідація	6 назв методів · startServer, refreshForCycle, tradesForTier, reload, maxStackSize, stack
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/CustomTradesConfig$Entry.class	2397	Конфігурація та валідація	2 назв методів · definition, trade
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/MOConfig.class	14940	Конфігурація та валідація	10 назв методів · catalogSettings, emeraldReplacement, resolveEmeraldReplacement, loadCatalogSettings, catalogRefreshTicks, restockTicks, purchaseDeliveryDelayTicks, saleDeliveryDelayTicks, randomDeliveryDelayTicks, saleCooldownTicks
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/config/MOConfig$DeliveryMode.class	1449	Конфігурація та валідація	2 назв методів · values, valueOf
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/delivery/DeliveryIndicatorState.class	1111	Черга доставки, час або індикація	4 назв методів · update, tick, opacity, frame
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/delivery/DeliveryQueue.class	7842	Черга доставки, час або індикація	9 назв методів · dayTime, isEmpty, hasCapacity, add, remaining, tick, dropAll, save, load
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/delivery/DeliveryQueue$Entry.class	1368	Черга доставки, час або індикація	Константи або службові члени
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/delivery/DeliveryUtil.class	6169	Черга доставки, час або індикація	6 назв методів · playWaitingSound, playIncomingSound, placeSack, spawnDeliveryParticles, findPosition, isValid
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/event/CommonEvents.class	12467	Обробники подій	11 назв методів · onServerAboutToStart, onVillagerTrades, onWandererTrades, onPlayerLoggedIn, onPlayerTick, onPlayerClone, queueCatalogWarmup, queueCatalogWarmupDelayed, isCatalogMarketReady, buildWarmupTiers
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/event/CommonEvents$CatalogWarmup.class	2969	Обробники подій	2 назв методів · startNextBuild, pauseBackgroundBuild
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/event/CommonEvents$WarmupKey.class	2247	Обробники подій	2 назв методів · dimension, catalogCycle
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/event/ProfessionReport.class	6246	Обробники подій	1 назв методів · write
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/inventory/SackItemContainer.class	2498	Правила інвентарю	2 назв методів · canPlaceItem, setChanged
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/inventory/SackRules.class	1285	Правила інвентарю	1 назв методів · canStore
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/item/OrderBoardDebugStickItem.class	7012	Поведінка предмета	3 назв методів · use, findOrderBoards, spawnMarker
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/item/OrderSackItem.class	4475	Поведінка предмета	2 назв методів · getMaxStackSize, use
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/menu/OrderSackMenu.class	9402	Серверне меню і слоти	7 назв методів · forItem, clicked, isViewingPlacedSack, quickMoveStack, stillValid, removed, playBagSound
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/menu/OrderSackMenu$LockedPlayerSlot.class	1299	Серверне меню і слоти	1 назв методів · mayPickup
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/menu/OrderSackMenu$SackSlot.class	1120	Серверне меню і слоти	1 назв методів · mayPlace
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/menu/OrderTerminalMenu.class	20582	Серверне меню і слоти	36 назв методів · addPlayerInventory, refreshCatalog, syncCatalogSlots, updateTrackedData, syncDeliveryState, broadcastChanges, applyPendingTierIfReady, syncBasketContents, clickMenuButton, selectOffer
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/menu/OrderTerminalMenu$PaymentSlot.class	2271	Серверне меню і слоти	2 назв методів · mayPlace, setChanged
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/menu/OrderTerminalMenu$ReadOnlySlot.class	1041	Серверне меню і слоти	2 назв методів · mayPlace, mayPickup
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/menu/TradeCrateMenu.class	12019	Серверне меню і слоти	16 назв методів · refreshOffer, setWide, getWide, slotsChanged, clickMenuButton, value, cooldownTicks, pendingTicks, rareOffer, approxEmeraldMin
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/menu/TradeCrateMenu$RewardSlot.class	1023	Серверне меню і слоти	2 назв методів · mayPlace, mayPickup
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/MOConstants.class	919	Вхід мода або спільні константи	1 назв методів · unlockedTier
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/player/PlayerOrderData.class	8253	Персональний прогрес і кошик	19 назв методів · load, save, restockIfNeeded, xp, addXp, selectedTier, setSelectedTier, refreshCycle, catalogCycle, uses
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/sale/PlayerSaleData.class	1858	Оцінка товарів і стан продажів	4 назв методів · lastSale, setLastSale, remainingCooldown, copy
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/sale/TradeCrateValuation.class	9323	Оцінка товарів і стан продажів	5 назв методів · evaluate, baseUnitValue, dominantTag, fallbackReward, randomTaggedItem
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/sale/TradeCrateValuation$Offer.class	3581	Оцінка товарів і стан продажів	7 назв методів · empty, isEmpty, value, rewards, rare, day, contentHash
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/CatalogHistory.class	7782	Каталог, угоди та його версії	5 назв методів · get, load, save, saveTrades, loadTrades
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/CatalogHistory$Snapshot.class	2447	Каталог, угоди та його версії	3 назв методів · cycle, previous, current
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/StoredTrade.class	3671	Каталог, угоди та його версії	12 назв методів · isValid, satisfiedBy, matchesCost, sameDefinition, sameExchange, sameItemAndComponents, sameStack, costA, costB, result
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/TradePoolRegistry.class	22627	Каталог, угоди та його версії	13 назв методів · clearCatalogCache, createTierLists, capture, createCatalog, beginCatalogBuild, isCatalogCached, refreshCustomTrades, getCandidate, replaceEmeraldCost, isKnownSlowListing
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/TradePoolRegistry$1.class	1583	Каталог, угоди та його версії	1 назв методів · removeEldestEntry
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/TradePoolRegistry$Candidate.class	2190	Каталог, угоди та його версії	3 назв методів · groupId, trade, familyKey
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/TradePoolRegistry$CatalogBuild.class	8420	Каталог, угоди та його версії	4 назв методів · completed, step, catalog, finish
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/TradePoolRegistry$CatalogKey.class	2244	Каталог, угоди та його версії	5 назв методів · levelSeed, tier, cycle, targetSize, sourceVersion
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/TradePoolRegistry$NormalizedStack.class	1920	Каталог, угоди та його версії	2 назв методів · signature, colorVariant
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/trade/TradePoolRegistry$TradeSource.class	3415	Каталог, угоди та його версії	4 назв методів · groupId, profession, listing, customTrade
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/worldgen/IntegratedVillageBoardState.class	285	Інтеграція світу і пули структур	Константи або службові члени
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/worldgen/IntegratedVillagesPlacement.class	22939	Інтеграція світу і пули структур	7 назв методів · place, surfacePlan, canPlace, isVerge, clear, findPlans, loadLayouts
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/worldgen/IntegratedVillagesPlacement$Layout.class	2839	Інтеграція світу і пули структур	3 назв методів · village, sites, roadBlocks
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/worldgen/IntegratedVillagesPlacement$Plan.class	2676	Інтеграція світу і пули структур	4 назв методів · anchor, facing, terrainMatching, roadBlocks
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/worldgen/IntegratedVillagesPlacement$Site.class	2067	Інтеграція світу і пули структур	2 назв методів · offset, facing
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/worldgen/RepurposedStructuresIntegration.class	2968	Інтеграція світу і пули структур	1 назв методів · register
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/common/worldgen/VillagePoolIntegrations.class	4176	Інтеграція світу і пули структур	4 назв методів · registerVanilla, register, replacementFor, isTownsAndTowersVillageBuildingPool
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/core/registry/MOBlockEntities.class	5252	Реєстрація компонентів	1 назв методів · register
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/core/registry/MOBlocks.class	5723	Реєстрація компонентів	1 назв методів · register
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/core/registry/MOCreativeTabs.class	4397	Реєстрація компонентів	1 назв методів · register
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/core/registry/MOItems.class	2362	Реєстрація компонентів	1 назв методів · register
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/core/registry/MOMenuTypes.class	4223	Реєстрація компонентів	1 назв методів · register
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/core/registry/MOParticles.class	2299	Реєстрація компонентів	1 назв методів · register
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/core/registry/MOSoundEvents.class	3345	Реєстрація компонентів	1 назв методів · register
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/MerchantOrdersMod.class	3285	Вхід мода або спільні константи	1 назв методів · commonSetup
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/mixin/IntegratedVillagesStructureStartMixin.class	4835	Точка втручання NeoForge/Mixin	Константи або службові члени
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/mixin/JigsawPlacementPlacerMixin.class	7848	Точка втручання NeoForge/Mixin	Константи або службові члени
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/mixin/MerchantOrdersMixinHooks.class	379	Точка втручання NeoForge/Mixin	Константи або службові члени
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/mixin/SinglePoolElementAccessor.class	700	Точка втручання NeoForge/Mixin	Константи або службові члени
+Merchant Orders 1.4.1	com/overyourhead/merchant_orders/mixin/StructureTemplatePoolAccessor.class	1473	Точка втручання NeoForge/Mixin	Константи або службові члени
+Merchant Orders 1.4.1	data/merchant_orders/advancement/first_trade.json	566	Досягнення або відкриття рецепта	4 ключів · criteria, display, parent, requirements
+Merchant Orders 1.4.1	data/merchant_orders/advancement/recipes/order_terminal.json	612	Досягнення або відкриття рецепта	4 ключів · rewards, criteria, parent, requirements
+Merchant Orders 1.4.1	data/merchant_orders/advancement/root.json	759	Досягнення або відкриття рецепта	3 ключів · criteria, display, requirements
+Merchant Orders 1.4.1	data/merchant_orders/advancement/tier_2.json	568	Досягнення або відкриття рецепта	4 ключів · criteria, display, parent, requirements
+Merchant Orders 1.4.1	data/merchant_orders/advancement/tier_3.json	561	Досягнення або відкриття рецепта	4 ключів · criteria, display, parent, requirements
+Merchant Orders 1.4.1	data/merchant_orders/advancement/tier_4.json	561	Досягнення або відкриття рецепта	4 ключів · criteria, display, parent, requirements
+Merchant Orders 1.4.1	data/merchant_orders/advancement/tier_5.json	563	Досягнення або відкриття рецепта	4 ключів · criteria, display, parent, requirements
+Merchant Orders 1.4.1	data/merchant_orders/compat/integrated_villages_anchors.json	71644	Розміщення сумісних структур	77 записів
+Merchant Orders 1.4.1	data/merchant_orders/loot_table/blocks/order_sack.json	372	Таблиця предметів	3 ключів · type, pools, random_sequence
+Merchant Orders 1.4.1	data/merchant_orders/loot_table/blocks/order_terminal.json	380	Таблиця предметів	3 ключів · type, pools, random_sequence
+Merchant Orders 1.4.1	data/merchant_orders/loot_table/blocks/trade_crate.json	184	Таблиця предметів	2 ключів · type, pools
+Merchant Orders 1.4.1	data/merchant_orders/recipe/order_terminal.json	496	Рецепт створення блока	5 ключів · type, category, pattern, key, result
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_badlands.json	262	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_bamboo.json	260	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_birch.json	259	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_cherry.json	260	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_dark_forest.json	265	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_giant_taiga.json	265	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_jungle.json	260	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_mountains.json	263	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_mushroom.json	262	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_oak.json	257	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_ocean.json	259	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pieces_spawn_counts/village_swamp.json	259	Кількість структурних частин Repurposed Structures	2 ключів · target_structure, pieces_spawn_counts
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/badlands/houses.json	457	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/badlands/zombie/houses.json	471	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/bamboo/houses.json	453	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/bamboo/zombie/houses.json	467	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/birch/houses.json	451	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/birch/zombie/houses.json	465	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/cherry/houses.json	453	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/cherry/zombie/houses.json	467	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/dark_forest/houses.json	463	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/dark_forest/zombie/houses.json	477	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/giant_taiga/houses.json	463	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/giant_taiga/zombie/houses.json	477	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/jungle/houses.json	453	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/jungle/zombie/houses.json	467	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/mountains/houses.json	459	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/mountains/zombie/houses.json	473	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/mushroom/houses.json	457	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/oak/houses.json	447	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/oak/zombie/houses.json	461	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/ocean/houses.json	451	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/swamp/houses.json	451	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/rs_pool_additions/villages/swamp/zombie/houses.json	465	Додавання до пулів Repurposed Structures	3 ключів · target_pool, fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/structure/village/luki/desert/order_board.nbt	368	Шаблон споруди NBT	GZIP/NBT · 988 байт без стиснення
+Merchant Orders 1.4.1	data/merchant_orders/structure/village/luki/plains/order_board.nbt	366	Шаблон споруди NBT	GZIP/NBT · 988 байт без стиснення
+Merchant Orders 1.4.1	data/merchant_orders/structure/village/luki/savanna/order_board.nbt	369	Шаблон споруди NBT	GZIP/NBT · 989 байт без стиснення
+Merchant Orders 1.4.1	data/merchant_orders/structure/village/luki/snowy/order_board.nbt	368	Шаблон споруди NBT	GZIP/NBT · 987 байт без стиснення
+Merchant Orders 1.4.1	data/merchant_orders/structure/village/luki/taiga/order_board.nbt	368	Шаблон споруди NBT	GZIP/NBT · 987 байт без стиснення
+Merchant Orders 1.4.1	data/merchant_orders/structure/village/order_board.nbt	377	Шаблон споруди NBT	GZIP/NBT · 986 байт без стиснення
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/compat/order_board.json	309	Інтеграція світу і пули структур	2 ключів · fallback, elements
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/desert/order_board.json	346	Інтеграція світу і пули структур	2 ключів · elements, fallback
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/luki/desert/order_board.json	475	Інтеграція світу і пули структур	3 ключів · fallback, elements, neoforge:conditions
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/luki/plains/order_board.json	468	Інтеграція світу і пули структур	3 ключів · fallback, elements, neoforge:conditions
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/luki/savanna/order_board.json	477	Інтеграція світу і пули структур	3 ключів · fallback, elements, neoforge:conditions
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/luki/snowy/order_board.json	473	Інтеграція світу і пули структур	3 ключів · fallback, elements, neoforge:conditions
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/luki/taiga/order_board.json	473	Інтеграція світу і пули структур	3 ключів · fallback, elements, neoforge:conditions
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/plains/order_board.json	346	Інтеграція світу і пули структур	2 ключів · elements, fallback
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/savanna/order_board.json	347	Інтеграція світу і пули структур	2 ключів · elements, fallback
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/snowy/order_board.json	345	Інтеграція світу і пули структур	2 ключів · elements, fallback
+Merchant Orders 1.4.1	data/merchant_orders/worldgen/template_pool/village/taiga/order_board.json	345	Інтеграція світу і пули структур	2 ключів · elements, fallback
+Merchant Orders 1.4.1	data/minecraft/tags/block/mineable/axe.json	79	Тег для групування	2 ключів · replace, values
+Merchant Orders 1.4.1	merchant_orders-custom-trades.toml	4901	Метадані або налаштування пакета	custom_trades_enabled, id, enabled, level, cost, result, max_uses, xp, cost_b
+Merchant Orders 1.4.1	merchant_orders.mixins.json	381	Метадані або налаштування пакета	7 ключів · required, minVersion, package, compatibilityLevel, mixins, client, injectors
+Merchant Orders 1.4.1	META-INF/MANIFEST.MF	25	Метадані або налаштування пакета	Метадані · 1 непорожніх рядків
+Merchant Orders 1.4.1	META-INF/neoforge.mods.toml	599	Метадані або налаштування пакета	modLoader, loaderVersion, license, modId, version, displayName, authors, description, config, type, versionRange, ordering, side
+Merchant Orders 1.4.1	pack.mcmeta	89	Метадані або налаштування пакета	1 ключів · pack
+Villagers Tasks 3.4.0	data/minecraft/tags/function/load.json	35	Точка входу datapack	1 ключів · values
+Villagers Tasks 3.4.0	data/minecraft/tags/function/tick.json	35	Точка входу datapack	1 ключів · values
+Villagers Tasks 3.4.0	data/villagers_tasks/function/_menu.mcfunction	4402	Диспетчеризація, конфігурація або життєвий цикл datapack	47 команд · data, execute · виклики: mv/detect, ui/show_mv, ui/show
+Villagers Tasks 3.4.0	data/villagers_tasks/function/disable_mv.mcfunction	569	Диспетчеризація, конфігурація або життєвий цикл datapack	11 команд · scoreboard, title
+Villagers Tasks 3.4.0	data/villagers_tasks/function/disable.mcfunction	1130	Диспетчеризація, конфігурація або життєвий цикл datapack	23 команд · scoreboard, title
+Villagers Tasks 3.4.0	data/villagers_tasks/function/enable_mv.mcfunction	570	Диспетчеризація, конфігурація або життєвий цикл datapack	11 команд · scoreboard, title
+Villagers Tasks 3.4.0	data/villagers_tasks/function/enable.mcfunction	1131	Диспетчеризація, конфігурація або життєвий цикл datapack	23 команд · scoreboard, title
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/butcher_check.mcfunction	292	Базова професія	3 команд · scoreboard, execute · виклики: jobs/butcher_kill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/butcher_do.mcfunction	235	Базова професія	3 команд · scoreboard, execute · виклики: jobs/butcher_check
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/butcher_kill.mcfunction	177	Базова професія	1 команд · execute · виклики: jobs/butcher_strike
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/butcher_strike.mcfunction	150	Базова професія	3 команд · particle, playsound, damage
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/butcher.mcfunction	141	Базова професія	1 команд · execute · виклики: jobs/butcher_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/cartographer_do.mcfunction	206	Базова професія	2 команд · execute · виклики: jobs/cartographer_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/cartographer_work.mcfunction	227	Базова професія	4 команд · scoreboard, loot, playsound, particle
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/cartographer.mcfunction	151	Базова професія	1 команд · execute · виклики: jobs/cartographer_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/cleric_heal_check.mcfunction	267	Базова професія	3 команд · execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/cleric_scan.mcfunction	110	Базова професія	1 команд · execute · виклики: jobs/cleric_heal_check
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/cleric.mcfunction	141	Базова професія	1 команд · execute · виклики: jobs/cleric_scan
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/farmer_action.mcfunction	255	Базова професія	3 команд · scoreboard, execute · виклики: jobs/farmer_breed
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/farmer_breed.mcfunction	477	Базова професія	4 команд · execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/farmer_do.mcfunction	241	Базова професія	3 команд · scoreboard, execute · виклики: jobs/farmer_action
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/farmer.mcfunction	139	Базова професія	1 команд · execute · виклики: jobs/farmer_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/fisherman_catch.mcfunction	11587	Базова професія	73 команд · scoreboard, execute · виклики: jobs/fisherman_deposit
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/fisherman_deposit.mcfunction	238	Базова професія	4 команд · scoreboard, loot, particle, playsound
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/fisherman_do.mcfunction	253	Базова професія	2 команд · execute · виклики: jobs/fisherman_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/fisherman_work.mcfunction	141	Базова професія	2 команд · scoreboard, execute · виклики: jobs/fisherman_catch
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/fisherman.mcfunction	145	Базова професія	1 команд · execute · виклики: jobs/fisherman_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/leatherworker_do.mcfunction	147	Базова професія	2 команд · scoreboard, execute · виклики: jobs/leatherworker_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/leatherworker_player.mcfunction	14843	Базова професія	112 команд · scoreboard, execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/leatherworker_work.mcfunction	154	Базова професія	2 команд · scoreboard, execute · виклики: jobs/leatherworker_player
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/leatherworker.mcfunction	153	Базова професія	1 команд · execute · виклики: jobs/leatherworker_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/librarian_do.mcfunction	552	Базова професія	4 команд · execute · виклики: jobs/librarian_drop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/librarian_drop.mcfunction	196	Базова професія	4 команд · tag, loot, playsound, particle
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/librarian.mcfunction	145	Базова професія	1 команд · execute · виклики: jobs/librarian_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/mason_break.mcfunction	230	Базова професія	4 команд · scoreboard, playsound, particle, loot
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/mason_do.mcfunction	250	Базова професія	2 команд · execute · виклики: jobs/mason_break
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/mason.mcfunction	137	Базова професія	1 команд · execute · виклики: jobs/mason_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/nitwit_do.mcfunction	236	Базова професія	3 команд · scoreboard, execute · виклики: jobs/nitwit_silly
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/nitwit_hop.mcfunction	153	Базова професія	3 команд · data, particle, playsound
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/nitwit_laugh.mcfunction	122	Базова професія	2 команд · playsound, particle
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/nitwit_notes.mcfunction	112	Базова професія	2 команд · particle, playsound
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/nitwit_silly.mcfunction	421	Базова професія	5 команд · execute · виклики: jobs/nitwit_hop, jobs/nitwit_laugh, jobs/nitwit_spin, jobs/nitwit_notes
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/nitwit_spin.mcfunction	145	Базова професія	3 команд · execute, particle, playsound
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/nitwit.mcfunction	139	Базова професія	1 команд · execute · виклики: jobs/nitwit_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/shepherd_action.mcfunction	389	Базова професія	4 команд · execute · виклики: jobs/shepherd_shear_check, jobs/shepherd_repel_wolf
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/shepherd_do.mcfunction	239	Базова професія	3 команд · scoreboard, execute · виклики: jobs/shepherd_action
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/shepherd_repel_wolf.mcfunction	782	Базова професія	12 команд · execute, scoreboard, playsound, particle
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/shepherd_shear_age.mcfunction	172	Базова професія	2 команд · execute · виклики: jobs/shepherd_shear_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/shepherd_shear_check.mcfunction	95	Базова професія	1 команд · execute · виклики: jobs/shepherd_shear_age
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/shepherd_shear_do.mcfunction	2374	Базова професія	19 команд · execute, data, playsound, function · виклики: jobs/shepherd_shear_drop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/shepherd_shear_drop.mcfunction	32	Базова професія	1 команд · loot
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/shepherd.mcfunction	143	Базова професія	1 команд · execute · виклики: jobs/shepherd_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/toolsmith_do.mcfunction	287	Базова професія	3 команд · scoreboard, execute · виклики: jobs/toolsmith_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/toolsmith_player.mcfunction	10250	Базова професія	39 команд · scoreboard, execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/toolsmith_work.mcfunction	149	Базова професія	2 команд · scoreboard, execute · виклики: jobs/toolsmith_player
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/toolsmith.mcfunction	145	Базова професія	1 команд · execute · виклики: jobs/toolsmith_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/weaponsmith_buff.mcfunction	203	Базова професія	4 команд · effect, scoreboard, particle, playsound
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/weaponsmith_check.mcfunction	473	Базова професія	4 команд · scoreboard, execute · виклики: jobs/weaponsmith_buff
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/weaponsmith_do.mcfunction	167	Базова професія	3 команд · tag, scoreboard, execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/weaponsmith_fast.mcfunction	156	Базова професія	1 команд · execute · виклики: jobs/weaponsmith_check
+Villagers Tasks 3.4.0	data/villagers_tasks/function/jobs/weaponsmith.mcfunction	222	Базова професія	2 команд · tag, execute · виклики: jobs/weaponsmith_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/load.mcfunction	3506	Диспетчеризація, конфігурація або життєвий цикл datapack	43 команд · scoreboard, execute, tellraw
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/chop.mcfunction	522	Дія або інтеграція More Villagers	5 команд · execute, data · виклики: mv/drop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/chorus_try.mcfunction	225	Дія або інтеграція More Villagers	2 команд · execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/detect_check.mcfunction	111	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/detect
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/detect.mcfunction	583	Дія або інтеграція More Villagers	6 команд · scoreboard, summon, execute, tp, kill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/drop.mcfunction	61	Дія або інтеграція More Villagers	1 команд · summon
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/enderologist_do.mcfunction	297	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/enderologist_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/enderologist_work.mcfunction	867	Дія або інтеграція More Villagers	11 команд · scoreboard, execute, data, function · виклики: mv/drop, mv/sample_loop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/enderologist.mcfunction	304	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/enderologist_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/engineer_do.mcfunction	578	Дія або інтеграція More Villagers	5 команд · execute · виклики: mv/engineer_release, mv/engineer_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/engineer_lever_off.mcfunction	1712	Дія або інтеграція More Villagers	12 команд · fill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/engineer_lever_on.mcfunction	1712	Дія або інтеграція More Villagers	12 команд · fill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/engineer_press.mcfunction	27016	Дія або інтеграція More Villagers	168 команд · fill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/engineer_release.mcfunction	27016	Дія або інтеграція More Villagers	168 команд · fill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/engineer_work.mcfunction	535	Дія або інтеграція More Villagers	7 команд · scoreboard, function, execute, playsound · виклики: mv/engineer_press, mv/engineer_lever_on, mv/engineer_lever_off
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/engineer.mcfunction	146	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/engineer_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/explorer_do.mcfunction	293	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/explorer_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/explorer_drop.mcfunction	249	Дія або інтеграція More Villagers	4 команд · scoreboard, loot, playsound, particle
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/explorer_work.mcfunction	445	Дія або інтеграція More Villagers	7 команд · scoreboard, execute · виклики: mv/explorer_drop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/explorer.mcfunction	146	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/explorer_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/florist_do.mcfunction	292	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/florist_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/florist_grow.mcfunction	4424	Дія або інтеграція More Villagers	49 команд · fill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/florist_honey.mcfunction	2539	Дія або інтеграція More Villagers	24 команд · scoreboard, execute, data · виклики: mv/drop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/florist_work.mcfunction	249	Дія або інтеграція More Villagers	5 команд · scoreboard, function, particle, playsound · виклики: mv/florist_grow, mv/florist_honey
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/florist.mcfunction	144	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/florist_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/forester_at_site.mcfunction	81	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/forester_chop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/forester_chop.mcfunction	2122	Дія або інтеграція More Villagers	27 команд · execute, scoreboard, data, function, playsound · виклики: mv/chop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/forester_do.mcfunction	293	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/forester_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/forester_work.mcfunction	773	Дія або інтеграція More Villagers	6 команд · scoreboard, execute · виклики: mv/forester_at_site, mv/forester_chop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/forester.mcfunction	294	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/forester_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/hunter_fast.mcfunction	105	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/hunter_strike
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/hunter_kill.mcfunction	151	Дія або інтеграція More Villagers	3 команд · particle, playsound, damage
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/hunter_strike.mcfunction	128	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/hunter_kill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/hunter.mcfunction	164	Дія або інтеграція More Villagers	2 команд · tag
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/iceman_do.mcfunction	291	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/iceman_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/iceman_work.mcfunction	223	Дія або інтеграція More Villagers	4 команд · scoreboard, function, playsound, particle · виклики: mv/drop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/iceman.mcfunction	142	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/iceman_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/miner_do.mcfunction	290	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/miner_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/miner_work.mcfunction	232	Дія або інтеграція More Villagers	4 команд · scoreboard, playsound, particle, loot
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/miner.mcfunction	140	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/miner_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/nether_try.mcfunction	122	Дія або інтеграція More Villagers	1 команд · execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/netherologist_do.mcfunction	298	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/netherologist_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/netherologist_work.mcfunction	863	Дія або інтеграція More Villagers	11 команд · scoreboard, execute, data, function · виклики: mv/drop, mv/sample_loop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/netherologist.mcfunction	308	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/netherologist_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/ocean_fill.mcfunction	635	Дія або інтеграція More Villagers	6 команд · execute, data · виклики: mv/drop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/oceanographer_do.mcfunction	298	Дія або інтеграція More Villagers	2 команд · execute · виклики: mv/oceanographer_work
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/oceanographer_work.mcfunction	1139	Дія або інтеграція More Villagers	15 команд · scoreboard, execute, data, function · виклики: mv/ocean_fill
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/oceanographer.mcfunction	156	Дія або інтеграція More Villagers	1 команд · execute · виклики: mv/oceanographer_do
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/sample_loop.mcfunction	480	Дія або інтеграція More Villagers	6 команд · execute, function, scoreboard · виклики: mv/sample_try, mv/sample_loop
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/sample_try.mcfunction	60	Дія або інтеграція More Villagers	1 команд · execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/mv/tick.mcfunction	912	Дія або інтеграція More Villagers	10 команд · execute · виклики: mv/florist, mv/forester, mv/oceanographer, mv/iceman, mv/netherologist, mv/enderologist, mv/miner, mv/engineer, mv/explorer, mv/hunter
+Villagers Tasks 3.4.0	data/villagers_tasks/function/read_daytime.mcfunction	71	Диспетчеризація, конфігурація або життєвий цикл datapack	1 команд · execute
+Villagers Tasks 3.4.0	data/villagers_tasks/function/tick_jobs.mcfunction	1281	Диспетчеризація, конфігурація або життєвий цикл datapack	15 команд · function, execute · виклики: read_daytime, jobs/butcher, jobs/cleric, jobs/farmer, jobs/mason, jobs/fisherman, jobs/shepherd, jobs/nitwit, jobs/weaponsmith, jobs/toolsmith, jobs/librarian, jobs/cartographer, jobs/leatherworker, mv/detect_check, mv/tick
+Villagers Tasks 3.4.0	data/villagers_tasks/function/tick.mcfunction	1515	Диспетчеризація, конфігурація або життєвий цикл datapack	11 команд · scoreboard, execute · виклики: jobs/weaponsmith_fast, tick_jobs, mv/hunter_fast
+Villagers Tasks 3.4.0	data/villagers_tasks/function/ui/job.mcfunction	79	Побудова або дія адміністративного меню	2 команд · scoreboard, function · виклики: _menu
+Villagers Tasks 3.4.0	data/villagers_tasks/function/ui/run.mcfunction	61	Побудова або дія адміністративного меню	2 команд · function · виклики: _menu
+Villagers Tasks 3.4.0	data/villagers_tasks/function/ui/show_mv.mcfunction	12249	Побудова або дія адміністративного меню	1 команд · dialog · виклики: _menu, ui/run, ui/job
+Villagers Tasks 3.4.0	data/villagers_tasks/function/ui/show.mcfunction	6796	Побудова або дія адміністративного меню	1 команд · dialog · виклики: _menu, ui/run, ui/job
+Villagers Tasks 3.4.0	data/villagers_tasks/function/uninstall.mcfunction	1246	Диспетчеризація, конфігурація або життєвий цикл datapack	25 команд · scoreboard, tag, data, tellraw
+Villagers Tasks 3.4.0	data/villagers_tasks/item_modifier/minus_four.json	56	Перетворення предмета	3 ключів · function, count, add
+Villagers Tasks 3.4.0	data/villagers_tasks/item_modifier/repair.json	59	Перетворення предмета	3 ключів · function, damage, add
+Villagers Tasks 3.4.0	data/villagers_tasks/loot_table/cartographer.json	325	Таблиця предметів	1 ключів · pools
+Villagers Tasks 3.4.0	data/villagers_tasks/loot_table/explorer_map.json	1377	Таблиця предметів	1 ключів · pools
+Villagers Tasks 3.4.0	data/villagers_tasks/loot_table/librarian.json	5685	Таблиця предметів	1 ключів · pools
+Villagers Tasks 3.4.0	data/villagers_tasks/loot_table/mason_mine.json	623	Таблиця предметів	1 ключів · pools
+Villagers Tasks 3.4.0	data/villagers_tasks/loot_table/miner_mine.json	602	Таблиця предметів	1 ключів · pools
+Villagers Tasks 3.4.0	data/villagers_tasks/predicate/is_baby.json	98	Предикат відбору	3 ключів · condition, entity, predicate
+Villagers Tasks 3.4.0	data/villagers_tasks/tags/entity_type/breed_targets.json	82	Тег для групування	1 ключів · values
+Villagers Tasks 3.4.0	data/villagers_tasks/tags/entity_type/butcher_targets.json	82	Тег для групування	1 ключів · values
+Villagers Tasks 3.4.0	data/villagers_tasks/tags/entity_type/hunter_ignore.json	145	Тег для групування	1 ключів · values
+Villagers Tasks 3.4.0	data/villagers_tasks/tags/entity_type/zombies.json	96	Тег для групування	1 ключів · values
+Villagers Tasks 3.4.0	data/villagers_tasks/tags/item/tools.json	894	Тег для групування	1 ключів · values
+Villagers Tasks 3.4.0	format_111/data/villagers_tasks/item_modifier/minus_four.json	52	Перетворення предмета · оверлей версії	3 ключів · type, count, add
+Villagers Tasks 3.4.0	format_111/data/villagers_tasks/item_modifier/repair.json	55	Перетворення предмета · оверлей версії	3 ключів · type, damage, add
+Villagers Tasks 3.4.0	format_111/data/villagers_tasks/loot_table/cartographer.json	318	Таблиця предметів · оверлей версії	1 ключів · pools
+Villagers Tasks 3.4.0	format_111/data/villagers_tasks/loot_table/explorer_map.json	1509	Таблиця предметів · оверлей версії	1 ключів · pools
+Villagers Tasks 3.4.0	format_111/data/villagers_tasks/loot_table/librarian.json	5454	Таблиця предметів · оверлей версії	1 ключів · pools
+Villagers Tasks 3.4.0	format_111/data/villagers_tasks/predicate/is_baby.json	93	Предикат відбору · оверлей версії	3 ключів · type, entity, predicate
+Villagers Tasks 3.4.0	format_97/data/villagers_tasks/function/read_daytime.mcfunction	77	Диспетчеризація, конфігурація або життєвий цикл datapack · оверлей версії	1 команд · execute
+Villagers Tasks 3.4.0	pack.mcmeta	423	Метадані або налаштування пакета	2 ключів · pack, overlays
+Villagers Tasks 3.4.0	pack.png	84083	Іконка пакета	400 × 400 px

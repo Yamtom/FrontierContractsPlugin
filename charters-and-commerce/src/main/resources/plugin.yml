@@ -1,0 +1,13 @@
+name: ChartersAndCommerce
+main: ua.grigo.charters.ChartersAndCommercePlugin
+version: 0.2.0
+api-version: '26.3'
+description: Charters & Commerce — замовлення з предметними фондами та спільними внесками
+commands:
+  orders:
+    description: Замовлення та предметний рахунок
+    usage: /orders help
+permissions:
+  orders.admin:
+    default: op
+    description: Створення та скасування замовлень і прив’язка дошки

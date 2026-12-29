@@ -1,0 +1,780 @@
+package ua.grigo.charters.orders;
+
+import java.sql.*;
+import java.util.*;
+import java.time.Clock;
+import java.nio.file.Path;
+
+/** All calls belong to one database executor. Amounts are integer item counts. */
+final class OrderStore implements AutoCloseable {
+    record Order(long id, Spec spec, String pool, long end, int done, String state) {}
+    record Transfer(String actor, String token, String item, int delta) {}
+    interface Work<T> { T run() throws SQLException; }
+    interface Row<T> { T read(ResultSet rs) throws SQLException; }
+    private final Connection db;
+    private final Clock clock;
+
+    record Rank(String name,int items,int gift) {}
+    /** Ranks are sorted by items; a daily limit of 0 means no limit. */
+    record Rules(int dailyLimit,int limitPerRank,List<Rank> ranks,String giftItem) {
+        static final Rules NONE=new Rules(0,0,List.of(),"");
+    }
+    record Standing(long items,Rank rank,Rank next,int today) {}
+    private Rules rules=Rules.NONE;
+    void rules(Rules value) { rules=value; }
+    /** Weighted reputation earned by this player at one settlement. */
+    long reputation(String pool,String actor) throws SQLException {
+        return number("""
+            SELECT coalesce(sum(
+                (CASE
+                    WHEN o.kind='EXPLORE' THEN l.n * 32
+                    WHEN o.kind='CRAFT' THEN l.n * 4
+                    WHEN o.kind='HUNT' THEN l.n * 3
+                    WHEN o.kind='FISH' THEN l.n * 2
+                    WHEN o.kind='DELIVER' THEN l.n * 2
+                    WHEN o.target='COBBLESTONE' THEN max(1, l.n / 2)
+                    ELSE l.n
+                END) * (1 + coalesce(p.special, 0))
+            ), 0)
+            FROM ledger l
+            JOIN orders o ON o.id = l.order_id
+            LEFT JOIN personal p ON p.order_id = l.order_id
+            WHERE l.settlement_id=? AND l.actor=?
+            """, pool, actor);
+    }
+    /** Remaining daily allowance at this settlement after subtracting cargo already carried there. */
+    int deliveryAllowance(String pool,String actor) throws SQLException {
+        int allowed=allowance(pool,actor);
+        if (allowed==Integer.MAX_VALUE) return allowed;
+        long carriedToPool=number("""
+            SELECT coalesce(sum(c.n),0) FROM cargo c JOIN orders o ON c.order_id=o.id
+            WHERE o.pool=? AND c.actor=?
+            """,pool,actor);
+        return (int)Math.max(0,allowed-carriedToPool);
+    }
+    /** Items this player may still hand in here during the rolling day. */
+    int allowance(String pool,String actor) throws SQLException {
+        if (rules.dailyLimit()<=0) return Integer.MAX_VALUE;
+        long total=reputation(pool,actor);
+        long ranked=rules.ranks().stream().filter(r->r.items()<=total).count();
+        long used=number("""
+            SELECT coalesce(sum(l.n),0) FROM ledger l JOIN orders o ON o.id=l.order_id
+            WHERE l.settlement_id=? AND l.actor=? AND l.utc>?
+              AND (o.kind IN ('SUPPLY','CRAFT','DELIVER') OR o.target LIKE 'ITEM:%')
+            """,pool,actor,now()-86400);
+        return (int)Math.clamp(rules.dailyLimit()+ranked*rules.limitPerRank()-used,0,Integer.MAX_VALUE);
+    }
+    /** 0 for a stranger, then 1 for the first rank and so on. */
+    int rankIndex(String pool,String actor) throws SQLException {
+        long total=reputation(pool,actor);
+        return (int)rules.ranks().stream().filter(r->r.items()<=total).count();
+    }
+    Standing standing(String pool,String actor) throws SQLException {
+        long total=reputation(pool,actor);
+        Rank rank=null, next=null;
+        for (var r:rules.ranks()) {
+            if (r.items()<=total) rank=r;
+            else {next=r;break;}
+        }
+        return new Standing(total,rank,next,allowance(pool,actor));
+    }
+    private int cargoMinutes=0, cargoPercent=100;
+    /** minutes 0 keeps cargo until the order closes; percent 100 lets one player load everything. */
+    void delivery(int minutes,int percent) { cargoMinutes=minutes; cargoPercent=percent; }
+    record Load(String actor,String item,int n,boolean village) {}
+    /** Takes this player's cargo off the road; returned to the account or handed back to the caller to drop. */
+    List<Load> takeCargo(String actor,boolean toAccount) throws SQLException {
+        var loads=query("""
+            SELECT c.actor,o.target,c.n,d.order_id IS NOT NULL FROM cargo c JOIN orders o ON c.order_id=o.id
+            LEFT JOIN village_delivery d ON d.order_id=o.id WHERE c.actor=?
+            """,r->new Load(r.getString(1),r.getString(2),r.getInt(3),r.getBoolean(4)),actor);
+        if (toAccount) for (var load:loads) if (!load.village) credit(load.actor,load.item,load.n);
+        update("DELETE FROM cargo WHERE actor=?",actor);
+        update("DELETE FROM cargo_deadline WHERE actor=?",actor);
+        return loads;
+    }
+    /** Returns overdue cargo to its owners, which frees that part of the order for others. */
+    List<Load> expireCargo() throws SQLException {
+        var loads=query("""
+            SELECT c.actor,o.target,c.n,c.order_id,v.order_id IS NOT NULL FROM cargo c JOIN orders o ON c.order_id=o.id
+            JOIN cargo_deadline d ON d.order_id=c.order_id AND d.actor=c.actor
+            LEFT JOIN village_delivery v ON v.order_id=o.id WHERE d.until<=?
+            """,r->new Object[]{new Load(r.getString(1),r.getString(2),r.getInt(3),r.getBoolean(5)),r.getLong(4)},now());
+        var result=new ArrayList<Load>();
+        for (var row:loads) {
+            var load=(Load)row[0];
+            if (!load.village) credit(load.actor,load.item,load.n);
+            update("DELETE FROM cargo WHERE order_id=? AND actor=?",row[1],load.actor);
+            update("DELETE FROM cargo_deadline WHERE order_id=? AND actor=?",row[1],load.actor);
+            result.add(load);
+        }
+        return result;
+    }
+    /** How much more this player may load for one order. */
+    private long loadRoom(Order o,String actor) throws SQLException {
+        long mode=deliveryMode(o.id);
+        long cap=mode==2 ? Math.min(o.spec.goal()-1,(o.spec.goal()+1L)/2)
+            : mode==1 ? o.spec.goal() : ((long)o.spec.goal()*cargoPercent+99)/100;
+        if (mode==2) cap-=contributed(o.id,actor);
+        return Math.max(0,cap-number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",o.id,actor));
+    }
+    OrderStore(Path file, Clock clock) throws SQLException {
+        this.clock = clock;
+        db = DriverManager.getConnection("jdbc:sqlite:" + file.toAbsolutePath());
+        try (Statement s = db.createStatement()) {
+            s.execute("PRAGMA journal_mode=WAL");
+            s.execute("PRAGMA synchronous=FULL");
+            s.execute("PRAGMA foreign_keys=ON");
+            try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
+                if (version.next() && version.getInt(1) > 4) throw new SQLException("Unsupported orders database version");
+            }
+            db.setAutoCommit(false);
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY,title TEXT,kind TEXT,target TEXT,origin TEXT,destination TEXT,goal INTEGER,reward TEXT,amount INTEGER,hours INTEGER,pool TEXT,ends INTEGER,done INTEGER DEFAULT 0,state TEXT DEFAULT 'OPEN')");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS deadlines ON orders(state,ends)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY,order_id INTEGER REFERENCES orders,actor TEXT,settlement_id TEXT,item TEXT,n INTEGER CHECK(n>0),utc INTEGER)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS contributions ON ledger(order_id,actor)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo(order_id INTEGER REFERENCES orders,actor TEXT,n INTEGER CHECK(n>0),PRIMARY KEY(order_id,actor))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS transfers(actor TEXT PRIMARY KEY,token TEXT UNIQUE,item TEXT,delta INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS rotating_orders(order_id INTEGER PRIMARY KEY REFERENCES orders, pool TEXT NOT NULL, template TEXT NOT NULL)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS rotation_history ON rotating_orders(pool,template,order_id)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS settlement_funds(pool TEXT PRIMARY KEY)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_trade(pool TEXT PRIMARY KEY REFERENCES settlement_funds,profile TEXT NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_starter_grants(pool TEXT PRIMARY KEY REFERENCES settlement_funds)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS payouts(order_id INTEGER REFERENCES orders,actor TEXT,n INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY,actor TEXT NOT NULL,order_id INTEGER REFERENCES orders,reward INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_income(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo_deadline(order_id INTEGER,actor TEXT,until INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_delivery(order_id INTEGER PRIMARY KEY REFERENCES orders,mode INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS personal(order_id INTEGER PRIMARY KEY REFERENCES orders,owner TEXT NOT NULL,pool TEXT NOT NULL,special INTEGER NOT NULL,created INTEGER NOT NULL)");
+            if (number("SELECT count(*) FROM pragma_table_info('orders') WHERE name='reason'")==0)
+                s.executeUpdate("ALTER TABLE orders ADD COLUMN reason TEXT NOT NULL DEFAULT ''");
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS workshop_batches(
+                    batch_id INTEGER PRIMARY KEY, pool TEXT NOT NULL REFERENCES settlement_funds,
+                    recipe TEXT NOT NULL, input TEXT NOT NULL, consumed INTEGER NOT NULL CHECK(consumed>0),
+                    output TEXT NOT NULL, produced INTEGER NOT NULL CHECK(produced>0),
+                    started_at INTEGER NOT NULL, ready_at INTEGER NOT NULL CHECK(ready_at>started_at),
+                    completed_at INTEGER CHECK(completed_at>=ready_at))
+                """);
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS workshop_due ON workshop_batches(ready_at) WHERE completed_at IS NULL");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS workshop_history ON workshop_batches(pool,batch_id)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS workshop_active ON workshop_batches(pool) WHERE completed_at IS NULL");
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS workshop_contributors(
+                    pool TEXT NOT NULL REFERENCES settlement_funds,
+                    item TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    PRIMARY KEY(pool, item, actor))
+                """);
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS workshop_notices(
+                    batch_id INTEGER NOT NULL REFERENCES workshop_batches,
+                    actor TEXT NOT NULL,
+                    PRIMARY KEY(batch_id, actor))
+                """);
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS workshop_notices_actor ON workshop_notices(actor)");
+            // One row per item and period. It is not a player's contribution, so it stays out of ledger and reputation.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS consumption(id INTEGER PRIMARY KEY,pool TEXT NOT NULL,item TEXT NOT NULL,n INTEGER NOT NULL CHECK(n>0),utc INTEGER NOT NULL)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS consumption_history ON consumption(pool,utc)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_upkeep(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
+            s.execute("PRAGMA user_version=4");
+            db.commit();
+            db.setAutoCommit(true);
+        } catch (SQLException e) {
+            db.close();
+            throw e;
+        }
+    }
+    public void close() throws SQLException { db.close(); }
+    private long now() { return clock.instant().getEpochSecond(); }
+
+    <T> T read(Work<T> work) throws SQLException {
+        return work.run();
+    }
+    <T> T transaction(Work<T> work) throws SQLException {
+        db.setAutoCommit(false);
+        try {
+            T value = work.run();
+            db.commit();
+            return value;
+        } catch (SQLException | RuntimeException ex) {
+            db.rollback();
+            throw ex;
+        } finally { db.setAutoCommit(true); }
+    }
+    private PreparedStatement statement(String sql, Object... args) throws SQLException {
+        PreparedStatement ps = db.prepareStatement(sql);
+        for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
+        return ps;
+    }
+    private int update(String sql, Object... args) throws SQLException {
+        try (var ps = statement(sql,args)) { return ps.executeUpdate(); }
+    }
+    private <T> List<T> query(String sql, Row<T> mapper, Object... args) throws SQLException {
+        try (var ps = statement(sql,args); var rows = ps.executeQuery()) {
+            var result = new ArrayList<T>();
+            while (rows.next()) result.add(mapper.read(rows));
+            return result;
+        }
+    }
+    private long number(String sql, Object... args) throws SQLException {
+        return query(sql, r -> r.getLong(1), args).getFirst();
+    }
+    private static void require(boolean condition,String message) {
+        if (!condition) throw new IllegalArgumentException(message);
+    }
+    private static void positive(int n) { require(n > 0,"Кількість має бути додатною."); }
+    static boolean breaksHaul(String causeName, boolean sameWorld, double distanceSquared) {
+        if (!sameWorld) return true;
+        return switch (causeName == null ? "" : causeName) {
+            case "ENDER_PEARL", "CHORUS_FRUIT", "CONSUMABLE_EFFECT", "NETHER_PORTAL", "END_PORTAL", "END_GATEWAY" -> true;
+            case "COMMAND", "PLUGIN" -> distanceSquared >= 32.0 * 32.0;
+            default -> false;
+        };
+    }
+    static boolean hasWalkedEnough(String startWorld, double sx, double sy, double sz,
+                                   String curWorld, double cx, double cy, double cz, int minDistance) {
+        if (startWorld == null || !startWorld.equals(curWorld)) return false;
+        double dx = cx - sx, dy = cy - sy, dz = cz - sz;
+        return dx * dx + dy * dy + dz * dz >= (double) minDistance * minDistance;
+    }
+    private void credit(String owner,String item,long n) throws SQLException {
+        if (n == 0) return;
+        update("INSERT INTO balance VALUES(?,?,?) ON CONFLICT(owner,item) DO UPDATE SET n=n+excluded.n",owner,item,n);
+    }
+    private void debit(String owner,String item,int n) throws SQLException {
+        positive(n);
+        require(update("UPDATE balance SET n=n-? WHERE owner=? AND item=? AND n>=?",n,owner,item,n)==1,"На рахунку бракує предметів.");
+    }
+    record Balance(String item, long quantity) {}
+    List<Balance> wallet(String owner) throws SQLException {
+        return query("SELECT item,n FROM balance WHERE owner=? AND n>0 ORDER BY item",
+            r -> new Balance(r.getString(1), r.getLong(2)), owner);
+    }
+    List<String> balances(String owner) throws SQLException {
+        return wallet(owner).stream().map(b -> b.item()+" × "+b.quantity()).toList();
+    }
+    long quantity(String owner, String item) throws SQLException {
+        return number("SELECT coalesce(sum(n),0) FROM balance WHERE owner=? AND item=?", owner,item);
+    }
+    long activeRotationCount(String pool) throws SQLException {
+        return number("""
+            SELECT count(*) FROM rotating_orders r JOIN orders o ON r.order_id=o.id
+            WHERE r.pool=? AND o.state='OPEN'
+            """,pool);
+    }
+    long projectedStock(String pool,String item,long replacedOrder) throws SQLException {
+        long incoming=number("""
+            SELECT coalesce(sum(goal-done),0) FROM orders
+            WHERE pool=? AND target IN (?,?) AND kind IN ('SUPPLY','CRAFT','HUNT','FISH','DELIVER')
+                AND (kind NOT IN ('HUNT','FISH') OR target=?) AND state='OPEN' AND ends>? AND id<>?
+            """,pool,item,"ITEM:"+item,"ITEM:"+item,now(),replacedOrder);
+        long inProduction=number("""
+            SELECT coalesce(sum(produced),0) FROM workshop_batches
+            WHERE pool=? AND output=? AND completed_at IS NULL
+            """,pool,item);
+        return quantity(fund(pool),item)+incoming+inProduction;
+    }
+    long lastRotationOrder(String pool,String template) throws SQLException {
+        return number("SELECT coalesce(max(order_id),0) FROM rotating_orders WHERE pool=? AND template=?",pool,template);
+    }
+    /** Open rotation cards at least this old with no contribution, oldest first. */
+    List<Order> untouchedRotation(String pool,long age) throws SQLException {
+        return query("""
+            SELECT o.* FROM rotating_orders r JOIN orders o ON r.order_id=o.id
+            WHERE r.pool=? AND o.state='OPEN' AND o.done=0 AND o.ends>? AND o.ends-o.hours*3600<=?
+            ORDER BY o.id
+            """,this::row,pool,now(),now()-age);
+    }
+    /** This player's own open requests in one settlement, the ordinary one first. */
+    List<Order> personal(String pool,String owner) throws SQLException {
+        return query("""
+            SELECT o.* FROM personal p JOIN orders o ON p.order_id=o.id
+            WHERE p.pool=? AND p.owner=? AND o.state='OPEN' AND o.ends>? ORDER BY p.special,o.id
+            """,this::row,pool,owner,now());
+    }
+    boolean isSpecial(long id) throws SQLException {
+        return number("SELECT count(*) FROM personal WHERE order_id=? AND special=1",id)>0;
+    }
+    long specialCount(String pool,String owner) throws SQLException {
+        return number("SELECT count(*) FROM personal WHERE pool=? AND owner=? AND special=1",pool,owner);
+    }
+    /** True if a request of this kind is open or was made less than every seconds ago. */
+    boolean askedRecently(String pool,String owner,boolean special,long every) throws SQLException {
+        return number("""
+            SELECT count(*) FROM personal p JOIN orders o ON p.order_id=o.id
+            WHERE p.pool=? AND p.owner=? AND p.special=? AND (o.state='OPEN' OR p.created>?)
+            """,pool,owner,special?1:0,now()-every)>0;
+    }
+    /** A special reward is a bonus on top of the fund; an ordinary one is reserved from it. */
+    long personalBudget(String pool,String item,int percent) throws SQLException {
+        long free=quantity(fund(pool),item);
+        long reserved=reservedRewards(pool,item,true);
+        return Math.max(0,(free+reserved)*percent/100-reserved);
+    }
+    long reservedRewards(String pool,String item,boolean personalOnly) throws SQLException {
+        return number("""
+            SELECT coalesce(sum(o.amount-coalesce((SELECT sum(n) FROM payouts WHERE order_id=o.id),0)),0)
+            FROM orders o LEFT JOIN personal p ON p.order_id=o.id
+            WHERE o.pool=? AND o.reward=? AND o.state='OPEN' AND coalesce(p.special,0)=0
+                AND (?=0 OR p.order_id IS NOT NULL)
+            """,pool,item,personalOnly?1:0);
+    }
+    long publishPersonal(String pool,String owner,boolean special,Spec spec) throws SQLException {
+        long id=special?insert(pool,spec):publish(pool,spec);
+        update("INSERT INTO personal VALUES(?,?,?,?,?)",id,owner,pool,special?1:0,now());
+        return id;
+    }
+    void publishRotating(String pool,String template,Spec spec) throws SQLException {
+        long id=publish(pool,spec);
+        update("INSERT INTO rotating_orders VALUES(?,?,?)",id,pool,template);
+    }
+    int available(Order o, String actor, boolean pickup) throws SQLException {
+        long remaining = o.spec.goal() - o.done;
+        if (pickup) {
+            remaining = loadable(o,actor);
+            if (deliveryMode(o.id)>0) return (int)remaining;
+        } else if (o.spec.kind() == Spec.Kind.DELIVER) {
+            remaining = Math.min(remaining, allowance(o.pool,actor));
+            return (int)Math.min(remaining, number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",o.id,actor));
+        }
+        long owned = number("SELECT coalesce(sum(n),0) FROM balance WHERE owner=? AND item=?",actor,o.spec.itemKey());
+        if (!pickup) remaining = Math.min(remaining, allowance(o.pool,actor));
+        return (int)Math.min(remaining, owned);
+    }
+    /** How much this player could still load for one delivery, whatever they own. */
+    int loadable(Order o,String actor) throws SQLException {
+        long free=o.spec.goal()-o.done-number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",o.id);
+        long room=Math.min(loadRoom(o,actor),deliveryAllowance(o.pool,actor));
+        return (int)Math.max(0,Math.min(free,room));
+    }
+    /** What this player has on the road for one order. */
+    int carried(long id,String actor) throws SQLException {
+        return (int)number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",id,actor);
+    }
+    static String fund(String pool) { return "fund/"+pool; }
+    /** Human-readable Ukrainian label derived from a village pool ID ({@code v-<hex>_<x36>_<z36>}). */
+    static String villageLabel(String pool) {
+        if (pool == null || !pool.startsWith("v-")) return "Сільські замовлення";
+        String[] parts = pool.split("_");
+        if (parts.length != 3) return "Сільські замовлення";
+        try {
+            int chunkX = Integer.parseInt(parts[1], 36);
+            int chunkZ = Integer.parseInt(parts[2], 36);
+            int ax = chunkX * 16 + 48;
+            int az = chunkZ * 16 + 48;
+            if (Math.hypot(ax, az) <= 120) return "Село · Центр";
+            int rx = (int) Math.round(ax / 10.0) * 10;
+            int rz = (int) Math.round(az / 10.0) * 10;
+            String[] dirs = {"Пн", "Пн-Сх", "Сх", "Пд-Сх", "Пд", "Пд-Зх", "Зх", "Пн-Зх"};
+            int idx = Math.floorMod((int) Math.round(Math.toDegrees(Math.atan2(ax, -az)) / 45.0), 8);
+            return "Село · " + dirs[idx] + " (" + rx + ", " + rz + ")";
+        } catch (NumberFormatException ignored) {
+            return "Сільські замовлення";
+        }
+    }
+    void registerSettlement(String pool) throws SQLException {
+        update("INSERT OR IGNORE INTO settlement_funds VALUES(?)",pool);
+    }
+    boolean registerVillageTrade(String pool,VillageTrade profile) throws SQLException {
+        registerSettlement(pool);
+        return update("INSERT OR IGNORE INTO village_trade VALUES(?,?)",pool,profile.name())==1;
+    }
+    VillageTrade villageTrade(String pool) throws SQLException {
+        return query("SELECT profile FROM village_trade WHERE pool=?",r->VillageTrade.valueOf(r.getString(1)),pool)
+            .stream().findFirst().orElse(null);
+    }
+    List<OrderRotation.Candidate> villageCatalog(String pool) throws SQLException {
+        var profile=villageTrade(pool);
+        return profile==null ? List.of() : profile.catalog();
+    }
+    boolean regionalOrderOpen(String pool,long except) throws SQLException {
+        return number("""
+            SELECT EXISTS(SELECT 1 FROM rotating_orders r JOIN orders o ON o.id=r.order_id
+              WHERE r.pool=? AND r.template LIKE 'region-%' AND o.state='OPEN' AND o.id<>?)
+            """,pool,except)!=0;
+    }
+
+    record Batch(long id,String pool,String output,int produced,long readyAt) {}
+    private static Batch batch(ResultSet r) throws SQLException {
+        return new Batch(r.getLong("batch_id"),r.getString("pool"),r.getString("output"),
+            r.getInt("produced"),r.getLong("ready_at"));
+    }
+    Batch pendingBatch(String pool) throws SQLException {
+        return query("""
+            SELECT * FROM workshop_batches WHERE pool=? AND completed_at IS NULL ORDER BY ready_at LIMIT 1
+            """,OrderStore::batch,pool).stream().findFirst().orElse(null);
+    }
+    long completedBatchCount(String pool) throws SQLException {
+        return number("SELECT count(*) FROM workshop_batches WHERE pool=? AND completed_at IS NOT NULL",pool);
+    }
+    /** Called on the SQLite writer inside the rotation transaction. Only free stock can be consumed. */
+    void startBatch(String pool,OrderRotation.Recipe recipe,long seconds) throws SQLException {
+        long started=now();
+        int inserted=update("""
+            INSERT INTO workshop_batches(pool,recipe,input,consumed,output,produced,started_at,ready_at)
+            SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS
+              (SELECT 1 FROM workshop_batches WHERE pool=? AND completed_at IS NULL)
+            """,pool,recipe.id(),recipe.input(),recipe.consumed(),recipe.output(),recipe.produced(),
+                started,Math.addExact(started,seconds),pool);
+        if (inserted==1) {
+            long batchId=number("SELECT last_insert_rowid()");
+            debit(fund(pool),recipe.input(),recipe.consumed());
+            update("""
+                INSERT OR IGNORE INTO workshop_notices(batch_id,actor)
+                SELECT ?,actor FROM workshop_contributors WHERE pool=? AND item=?
+                """,batchId,pool,recipe.input());
+            if (quantity(fund(pool),recipe.input())<recipe.consumed()) {
+                update("DELETE FROM workshop_contributors WHERE pool=? AND item=?",pool,recipe.input());
+            }
+        }
+    }
+    /** Settle even empty or disabled pools. The recipe and deadline were fixed at debit time. */
+    void finishBatches() throws SQLException {
+        long time=now();
+        var due=query("""
+            SELECT * FROM workshop_batches WHERE completed_at IS NULL AND ready_at<=? ORDER BY ready_at,batch_id
+            """,OrderStore::batch,time);
+        for (var batch:due) {
+            if (update("UPDATE workshop_batches SET completed_at=? WHERE batch_id=? AND completed_at IS NULL",
+                    time,batch.id())==1) credit(fund(batch.pool()),batch.output(),batch.produced());
+        }
+    }
+    /** Moves everything recorded under an old settlement ID to its current one; does nothing the second time. */
+    void adoptPool(String old,String pool) throws SQLException {
+        if (old.equals(pool) || number("SELECT count(*) FROM settlement_funds WHERE pool=?",old)==0) return;
+        registerSettlement(pool);
+        for (var row:wallet(fund(old))) credit(fund(pool),row.item(),row.quantity());
+        update("DELETE FROM balance WHERE owner=?",fund(old));
+        update("UPDATE orders SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE ledger SET settlement_id=? WHERE settlement_id=?",pool,old);
+        update("UPDATE rotating_orders SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE personal SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE workshop_batches SET pool=? WHERE pool=?",pool,old);
+        update("INSERT OR IGNORE INTO workshop_contributors SELECT ?,item,actor FROM workshop_contributors WHERE pool=?",pool,old);
+        update("DELETE FROM workshop_contributors WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_starter_grants SELECT ? FROM village_starter_grants WHERE pool=?",pool,old);
+        update("DELETE FROM village_starter_grants WHERE pool=?",old);
+        update("DELETE FROM village_income WHERE pool=?",old);
+        update("UPDATE consumption SET pool=? WHERE pool=?",pool,old);
+        update("DELETE FROM village_upkeep WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_trade SELECT ?,profile FROM village_trade WHERE pool=?",pool,old);
+        update("DELETE FROM village_trade WHERE pool=?",old);
+        update("DELETE FROM settlement_funds WHERE pool=?",old);
+    }
+    boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
+        if (starter.isEmpty() || update("INSERT OR IGNORE INTO village_starter_grants VALUES(?)",pool)==0) return false;
+        for (var entry:starter.entrySet()) seed(pool,entry.getKey(),entry.getValue());
+        return true;
+    }
+    List<String> settlements() throws SQLException {
+        return query("SELECT pool FROM settlement_funds ORDER BY pool",r -> r.getString(1));
+    }
+    record PoolSummary(String pool, boolean settlement, long openOrders, long openPersonal, List<Balance> stock) {}
+    List<PoolSummary> poolSummaries(String sharedPool) throws SQLException {
+        var settled = new HashSet<>(settlements());
+        var ids = new TreeSet<String>(settled);
+        if (sharedPool != null && !sharedPool.isEmpty()) ids.add(sharedPool);
+        ids.addAll(query("SELECT DISTINCT pool FROM orders", r -> r.getString(1)));
+        ids.addAll(query("SELECT DISTINCT substr(owner,6) FROM balance WHERE owner LIKE 'fund/%' AND n>0", r -> r.getString(1)));
+        var result = new ArrayList<PoolSummary>();
+        long t = now();
+        for (var id : ids) {
+            long open = number("SELECT count(*) FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id NOT IN (SELECT order_id FROM personal)", t, id);
+            long own = number("SELECT count(*) FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id IN (SELECT order_id FROM personal)", t, id);
+            result.add(new PoolSummary(id, settled.contains(id), open, own, wallet(fund(id))));
+        }
+        return result;
+    }
+    List<Order> openOrdersInPool(String pool) throws SQLException {
+        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? ORDER BY id", this::row, now(), pool);
+    }
+    /** Missed periods do not pile up; a pool seen for the first time starts its first period now. */
+    void income(String pool,OrderRotation.Income income) throws SQLException {
+        var last=query("SELECT last FROM village_income WHERE pool=?",r -> r.getLong(1),pool);
+        if (!last.isEmpty() && now()-last.getFirst()<income.periodSeconds()) return;
+        if (!last.isEmpty()) for (var entry:income.items().entrySet()) {
+            var stock=entry.getValue();
+            long room=stock.cap()-quantity(fund(pool),entry.getKey());
+            if (room>0) credit(fund(pool),entry.getKey(),Math.min(room,stock.amount()));
+        }
+        update("INSERT INTO village_income VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,now());
+    }
+    /**
+     * True once per period. Like income, missed periods do not pile up. The first sight only starts the clock, and so
+     * does a time from the future, left by a wrong system clock.
+     */
+    boolean upkeepDue(String pool,long periodSeconds) throws SQLException {
+        long last=lastUpkeep(pool), age=now()-last;
+        if (last!=0 && age>=0 && age<periodSeconds) return false;
+        update("INSERT INTO village_upkeep VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,now());
+        return last!=0 && age>=0;
+    }
+    /** 0 for a settlement whose clock has not started. */
+    long lastUpkeep(String pool) throws SQLException {
+        return number("SELECT coalesce(max(last),0) FROM village_upkeep WHERE pool=?",pool);
+    }
+    /** Called inside the rotation transaction. Takes free stock only: reserved rewards have already left the fund. */
+    void consume(String pool,Map<String,Integer> needs) throws SQLException {
+        for (var need:needs.entrySet()) {
+            debit(fund(pool),need.getKey(),need.getValue());
+            update("INSERT INTO consumption(pool,item,n,utc) VALUES(?,?,?,?)",pool,need.getKey(),need.getValue(),now());
+        }
+    }
+    /** What the settlement used up on itself during the last day. */
+    List<Balance> consumed(String pool) throws SQLException {
+        return query("SELECT item,sum(n) FROM consumption WHERE pool=? AND utc>? AND utc<=? GROUP BY item ORDER BY item",
+            r -> new Balance(r.getString(1),r.getLong(2)),pool,now()-86400,now());
+    }
+    List<String> fundedSettlements() throws SQLException {
+        return query("""
+            SELECT pool FROM settlement_funds s
+            WHERE EXISTS (SELECT 1 FROM balance b WHERE b.owner='fund/'||s.pool AND b.n>0)
+            ORDER BY pool
+            """,r -> r.getString(1));
+    }
+    void fund(String actor,String pool,String item,int n) throws SQLException {
+        debit(actor,item,n);
+        credit(fund(pool),item,n);
+    }
+    void seed(String pool,String item,int n) throws SQLException {
+        require(pool.matches("[a-z0-9_-]{1,48}"),"Некоректний ID фонду.");
+        positive(n);
+        credit(fund(pool),item,n);
+    }
+    Transfer pending(String actor) throws SQLException {
+        return query("SELECT actor,token,item,delta FROM transfers WHERE actor=?",r -> new Transfer(r.getString(1),r.getString(2),r.getString(3),r.getInt(4)),actor).stream().findFirst().orElse(null);
+    }
+    Transfer prepare(String actor,String item,int delta) throws SQLException {
+        require(pending(actor)==null,"Попередній переказ ще звіряється. Спробуй ще раз або зайди на сервер повторно.");
+        require(delta!=0 && delta!=Integer.MIN_VALUE,"Некоректна кількість.");
+        if (delta<0) debit(actor,item,-delta);
+        var transfer = new Transfer(actor,UUID.randomUUID().toString(),item,delta);
+        update("INSERT INTO transfers VALUES(?,?,?,?)",actor,transfer.token,item,delta);
+        return transfer;
+    }
+    void resolve(Transfer t,boolean applied) throws SQLException {
+        if (update("DELETE FROM transfers WHERE actor=? AND token=?",t.actor,t.token)==0) return;
+        if (t.delta>0 && applied || t.delta<0 && !applied) credit(t.actor,t.item,Math.abs(t.delta));
+    }
+    long publish(String pool,Spec s) throws SQLException {
+        require(pool.matches("[a-z0-9_-]{1,48}"),"Некоректний ID фонду.");
+        debit(fund(pool),s.reward(),s.amount());
+        if (s.kind()==Spec.Kind.DELIVER) debit(fund(pool),s.itemKey(),s.goal());
+        long id=insert(pool,s);
+        if (s.kind()==Spec.Kind.DELIVER)
+            update("INSERT INTO village_delivery VALUES(?,?)",id,s.team()?2:1);
+        return id;
+    }
+    int deliveryMode(long id) throws SQLException {
+        return (int)number("SELECT coalesce(max(mode),0) FROM village_delivery WHERE order_id=?",id);
+    }
+    private long insert(String pool,Spec s) throws SQLException {
+        update("INSERT INTO orders(title,kind,target,origin,destination,goal,reward,amount,hours,pool,ends,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            s.title(),s.kind().name(),s.target(),s.origin(),s.destination(),s.goal(),s.reward(),s.amount(),s.hours(),pool,now()+s.hours()*3600L,s.reason());
+        return number("SELECT last_insert_rowid()");
+    }
+    private Order row(ResultSet r) throws SQLException {
+        return new Order(r.getLong("id"),new Spec(r.getString("title"),Spec.Kind.valueOf(r.getString("kind")),r.getString("target"),
+            r.getString("origin"),r.getString("destination"),r.getInt("goal"),r.getString("reward"),r.getInt("amount"),r.getInt("hours"),
+            r.getString("kind").equals("DELIVER") && deliveryMode(r.getLong("id"))==2,r.getString("reason")),
+            r.getString("pool"),r.getLong("ends"),r.getInt("done"),r.getString("state"));
+    }
+    List<Order> board(int page) throws SQLException {
+        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND id NOT IN (SELECT order_id FROM personal) ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),27L*page);
+    }
+    List<Order> board(int page, String pool) throws SQLException {
+        if (pool == null || pool.isEmpty()) return board(page);
+        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id NOT IN (SELECT order_id FROM personal) ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),pool,27L*page);
+    }
+    Order order(long id) throws SQLException {
+        var list=query("SELECT * FROM orders WHERE id=?",this::row,id);
+        require(!list.isEmpty(),"Замовлення не знайдено.");
+        return list.getFirst();
+    }
+    private Order open(long id) throws SQLException {
+        var o=order(id);
+        require(o.state.equals("OPEN") && now()<o.end,"Замовлення закрите.");
+        return o;
+    }
+    void pickup(long id,String actor,int n) throws SQLException {
+        positive(n);
+        var o=open(id);
+        require(o.spec.kind()==Spec.Kind.DELIVER,"Потрібне замовлення доставки.");
+        long assigned=number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=?",id);
+        require(n<=o.spec.goal()-o.done-assigned,"Цю кількість уже розподілено.");
+        int canDeliver=deliveryAllowance(o.pool,actor);
+        require(n<=canDeliver,canDeliver==0
+            ? "У поселенні призначення на сьогодні вичерпано добовий ліміт здачі."
+            : "У поселенні призначення сьогодні можна здати ще лише "+canDeliver+".");
+        require(n<=loadRoom(o,actor),"Перевищено ліміт вантажу на цього перевізника.");
+        if (deliveryMode(id)==0) debit(actor,o.spec.target(),n);
+        // The clock starts with the first load and is not reset by adding to it.
+        if (cargoMinutes>0) update("INSERT OR IGNORE INTO cargo_deadline VALUES(?,?,?)",id,actor,now()+cargoMinutes*60L);
+        update("INSERT INTO cargo VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",id,actor,n);
+    }
+    /** Reward already credited to this player for one order. */
+    long paid(long id,String actor) throws SQLException {
+        return number("SELECT coalesce(sum(n),0) FROM payouts WHERE order_id=? AND actor=?",id,actor);
+    }
+    private long contributed(long id,String actor) throws SQLException {
+        return number("SELECT coalesce(sum(n),0) FROM ledger WHERE order_id=? AND actor=?",id,actor);
+    }
+    /** Fewest items that earn this player one more reward unit; the last items of an order are always accepted. */
+    int minimum(Order o,String actor) throws SQLException {
+        long amount=o.spec.amount(), goal=o.spec.goal(), units=contributed(o.id,actor);
+        long next=amount*units/goal+1;
+        long needed=(next*goal+amount-1)/amount-units;
+        return (int)Math.max(1,Math.min(needed,goal-o.done));
+    }
+    record HandInQuote(int quantity,long reward) {}
+
+    HandInQuote quoteHandIn(long id,String actor,int available) throws SQLException {
+        var order=open(id);
+        require(order.spec.itemSubmission(),"Це замовлення не приймає предмети.");
+        require(number("SELECT count(*) FROM personal WHERE order_id=? AND owner<>?",id,actor)==0,
+            "Це прохання звернене до іншого гравця.");
+        int n=Math.min(available,Math.min(allowance(order.pool,actor),order.spec.goal()-order.done));
+        int least=minimum(order,actor);
+        if (n<least) return new HandInQuote(0,0);
+        long units=contributed(id,actor)+n;
+        long due=units*order.spec.amount()/order.spec.goal();
+        if (order.done+n==order.spec.goal()) {
+            var shares=shares(id);
+            shares.removeIf(share->share.actor.equals(actor));
+            shares.add(new Share(actor,units));
+            due=apportion(order.spec,order.done+n,shares).get(actor);
+        }
+        return new HandInQuote(n,Math.max(0,due-paid(id,actor)));
+    }
+    private void pay(Order o,String actor,long total) throws SQLException {
+        long due=total-paid(o.id,actor);
+        if (due<=0) return;
+        credit(actor,o.spec.reward(),due);
+        update("INSERT INTO payouts VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",o.id,actor,due);
+    }
+    record Notice(Order order,long reward) {}
+    record WorkshopNotice(long batchId,String pool,String output,int produced) {}
+    boolean hasNotices(String actor) throws SQLException {
+        return number("SELECT count(*) FROM notices WHERE actor=?",actor)>0;
+    }
+    /** Returns and removes the closing messages waiting for this player. */
+    List<Notice> takeNotices(String actor) throws SQLException {
+        var rows=query("SELECT order_id,reward FROM notices WHERE actor=? ORDER BY id",r->new long[]{r.getLong(1),r.getLong(2)},actor);
+        var result=new ArrayList<Notice>();
+        for (var row:rows) result.add(new Notice(order(row[0]),row[1]));
+        if (!rows.isEmpty()) update("DELETE FROM notices WHERE actor=?",actor);
+        return result;
+    }
+    boolean hasWorkshopNotices(String actor) throws SQLException {
+        return number("""
+            SELECT count(*) FROM workshop_notices n
+            JOIN workshop_batches b ON b.batch_id=n.batch_id
+            WHERE n.actor=? AND b.completed_at IS NOT NULL
+            """,actor)>0;
+    }
+    /** Returns and removes finished workshop notices waiting for this player. */
+    List<WorkshopNotice> takeWorkshopNotices(String actor) throws SQLException {
+        var rows=query("""
+            SELECT b.batch_id,b.pool,b.output,b.produced
+            FROM workshop_notices n JOIN workshop_batches b ON b.batch_id=n.batch_id
+            WHERE n.actor=? AND b.completed_at IS NOT NULL
+            ORDER BY b.completed_at,b.batch_id
+            """,r->new WorkshopNotice(r.getLong(1),r.getString(2),r.getString(3),r.getInt(4)),actor);
+        for (var row:rows) {
+            update("DELETE FROM workshop_notices WHERE batch_id=? AND actor=?",row.batchId(),actor);
+        }
+        return rows;
+    }
+    int contribute(long id,String actor,Spec.Kind kind,int requested) throws SQLException {
+        positive(requested);
+        var o=open(id);
+        require(o.spec.kind()==kind,"Тип замовлення змінився.");
+        require(number("SELECT count(*) FROM personal WHERE order_id=? AND owner<>?",id,actor)==0,"Це прохання звернене до іншого гравця.");
+        int n=Math.min(requested,o.spec.goal()-o.done);
+        // Only items are refused: a kill, a craft or a visit costs the player nothing extra.
+        if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
+            int least=minimum(o,actor);
+            int allowed=allowance(o.pool,actor);
+            require(n<=allowed,allowed==0 ? "Сьогодні це поселення більше від тебе не прийме. Повернися пізніше."
+                : "Сьогодні тут можна здати ще "+allowed+".");
+            if (kind!=Spec.Kind.DELIVER || deliveryMode(id)==0)
+                require(n>=least,"Замало для нагороди: потрібно щонайменше "+least+".");
+        }
+        if (o.spec.itemSubmission()) {
+            require(n==requested,"Оновіть кількість за залишком.");
+            debit(actor,o.spec.itemKey(),n);
+        } else switch (kind) {
+            case DELIVER -> {
+                long held=number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",id,actor);
+                require(n==requested && held>=n,"Бракує вантажу в накладній.");
+                update("DELETE FROM cargo WHERE order_id=? AND actor=?",id,actor);
+                if (held>n) update("INSERT INTO cargo VALUES(?,?,?)",id,actor,held-n);
+                else update("DELETE FROM cargo_deadline WHERE order_id=? AND actor=?",id,actor);
+            }
+            case EXPLORE -> {
+                if (number("SELECT count(*) FROM ledger WHERE order_id=? AND actor=?",id,actor)>0) return 0;
+                n=1;
+            }
+            default -> { }
+        }
+        long reputationBefore=reputation(o.pool,actor);
+        update("INSERT INTO ledger(order_id,actor,settlement_id,item,n,utc) VALUES(?,?,?,?,?,?)",id,actor,o.pool,o.spec.itemKey(),n,now());
+        if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
+            credit(fund(o.pool),o.spec.itemKey(),n);
+            update("""
+                INSERT OR IGNORE INTO workshop_contributors(pool,item,actor)
+                SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM settlement_funds WHERE pool=?)
+                """,o.pool,o.spec.itemKey(),actor,o.pool);
+        }
+        update("UPDATE orders SET done=done+? WHERE id=?",n,id);
+        pay(o,actor,(long)o.spec.amount()*contributed(id,actor)/o.spec.goal());
+        long total=reputation(o.pool,actor);
+        for (var rank:rules.ranks()) {
+            // Reputation only grows, so each threshold is crossed exactly once.
+            if (reputationBefore<rank.items() && rank.items()<=total) credit(actor,rules.giftItem(),rank.gift());
+        }
+        if (o.done+n==o.spec.goal()) closeOrder(order(id),"COMPLETED");
+        return n;
+    }
+    void expire() throws SQLException {
+        for (var o:query("SELECT * FROM orders WHERE state='OPEN' AND ends<=?",this::row,now())) closeOrder(o,"EXPIRED");
+    }
+    void cancel(long id) throws SQLException { closeOrder(open(id),"CANCELLED"); }
+
+    private record Share(String actor,long units) {}
+    private List<Share> shares(long id) throws SQLException {
+        return query("SELECT actor,sum(n) FROM ledger WHERE order_id=? GROUP BY actor",r->new Share(r.getString(1),r.getLong(2)),id);
+    }
+    private static Map<String,Long> apportion(Spec spec,int done,List<Share> shares) {
+        long amount=spec.amount(), goal=spec.goal(), earned=amount*done/goal;
+        long floors=0;
+        var due=new HashMap<String,Long>();
+        for (Share s:shares) {
+            long units=amount*s.units/goal;
+            due.put(s.actor,units);
+            floors+=units;
+        }
+        shares.sort(Comparator.<Share>comparingLong(s->amount*s.units%goal).reversed().thenComparing(Share::actor));
+        for (int i=0;i<earned-floors;i++) due.merge(shares.get(i).actor,1L,Long::sum);
+        return due;
+    }
+    private void closeOrder(Order o,String state) throws SQLException {
+        require(update("UPDATE orders SET state=? WHERE id=? AND state='OPEN'",state,o.id)==1,"Вже закрито.");
+        var shares=shares(o.id);
+        var due=apportion(o.spec,o.done,shares);
+        long earned=(long)o.spec.amount()*o.done/o.spec.goal();
+        for (Share s:shares) {
+            pay(o,s.actor,due.get(s.actor));
+            update("INSERT INTO notices(actor,order_id,reward) VALUES(?,?,?)",s.actor,o.id,paid(o.id,s.actor));
+        }
+        // Nothing was reserved for a special request, so nothing goes back.
+        if (!isSpecial(o.id)) credit(fund(o.pool),o.spec.reward(),o.spec.amount()-earned);
+        if (deliveryMode(o.id)>0) credit(fund(o.pool),o.spec.target(),o.spec.goal()-o.done);
+        else for (var cargo:query("SELECT actor,n FROM cargo WHERE order_id=?",r->new Share(r.getString(1),r.getLong(2)),o.id))
+            credit(cargo.actor,o.spec.target(),cargo.units);
+        update("DELETE FROM cargo WHERE order_id=?",o.id);
+        update("DELETE FROM cargo_deadline WHERE order_id=?",o.id);
+    }
+}

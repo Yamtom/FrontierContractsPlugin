@@ -1,0 +1,1412 @@
+package ua.grigo.charters.orders;
+
+import org.bukkit.*;
+import org.bukkit.block.Block;
+import org.bukkit.block.Sign;
+import org.bukkit.block.Bell;
+import org.bukkit.block.TileState;
+import org.bukkit.command.*;
+import org.bukkit.entity.*;
+import org.bukkit.event.*;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.inventory.*;
+import org.bukkit.event.player.*;
+import org.bukkit.inventory.*;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+import java.util.logging.Level;
+
+public final class OrdersModule implements Listener, CommandExecutor, TabCompleter {
+    private final JavaPlugin plugin;
+
+    public OrdersModule(JavaPlugin plugin) {
+        this.plugin = plugin;
+    }
+    private final ExecutorService writer=Executors.newSingleThreadExecutor(r->new Thread(r,"orders-sqlite"));
+    private OrderStore store;
+    private Map<String,Spec> templates;
+    private OrderRotation rotation;
+    private OrderRotation.Personal personal;
+    private final Map<UUID,OrderStore.Order> tracking=new HashMap<>();
+    private final Set<UUID> transfers=new HashSet<>();
+    private final Set<UUID> failedSaves=new HashSet<>();
+    private final Set<UUID> surveying=new HashSet<>();
+    private final Map<UUID,Location> surveyStart=new HashMap<>();
+    private final Set<UUID> walked=new HashSet<>();
+    private record CachedPool(String pool, long untilMs) {}
+    private final Map<Location,CachedPool> bellPools=new HashMap<>();
+    private volatile List<String> knownPools=List.of("system");
+    /** Cargo of the tracked delivery, refreshed with the guidance line. */
+    private final Map<UUID,Integer> carried=new HashMap<>();
+    private NamespacedKey receipt, selected, boardKey, boardPoolKey, surveyKey;
+
+    public void enable() throws ClassNotFoundException, java.sql.SQLException {
+        templates=Templates.load(plugin.getConfig());
+        rotation=Templates.rotation(plugin.getConfig(),templates);
+        personal=Templates.personal(plugin.getConfig());
+        Class.forName("org.sqlite.JDBC");
+        store=new OrderStore(plugin.getDataFolder().toPath().resolve("orders.db"),Clock.systemUTC());
+        store.rules(Templates.reputation(plugin.getConfig()));
+        store.delivery(plugin.getConfig().getInt("orders.delivery.minutes"),
+            Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
+        store.transaction(this::refreshOrders);
+        // These keys also occur in playerdata and signs created by the first preview.
+        receipt=NamespacedKey.fromString("chartersorders:inventory_receipt");
+        selected=NamespacedKey.fromString("chartersorders:selected");
+        boardKey=NamespacedKey.fromString("chartersorders:board");
+        boardPoolKey=NamespacedKey.fromString("chartersorders:board_pool");
+        surveyKey=NamespacedKey.fromString("chartersorders:survey_start");
+        var cmd=Objects.requireNonNull(plugin.getCommand("orders"));
+        cmd.setExecutor(this);
+        cmd.setTabCompleter(this);
+        plugin.getServer().getPluginManager().registerEvents(this,plugin);
+        for(Player p:Bukkit.getOnlinePlayers()) restore(p);
+        plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
+            submit(this::refreshOrders,unused->{},this::logFailure);
+            submit(store::expireCargo,loads->loads.forEach(load->{
+                var uuid=UUID.fromString(load.actor());
+                carried.remove(uuid);
+                var owner=Bukkit.getPlayer(uuid);
+                if (owner!=null) owner.sendMessage(Component.text(load.village()
+                    ? "Строк перевезення минув. Вантаж знову доступний на старті: "
+                    : "Строк перевезення минув. Вантаж повернуто на «Мій рахунок»: ")
+                    .append(itemCount(Templates.material(load.item()),load.n())));
+            }),this::logFailure);
+            for(var p:Bukkit.getOnlinePlayers()) {survey(p);deliverNotices(p);}
+        },20,20*5);
+        plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
+            for(var p:Bukkit.getOnlinePlayers()) if(!preview(p)) lead(p);
+        },20,20);
+    }
+    private Void refreshOrders() throws java.sql.SQLException {
+        store.expire();
+        rotation.refillSettlements(store);
+        knownPools=store.poolSummaries(sharedPool()).stream().map(OrderStore.PoolSummary::pool).toList();
+        return null;
+    }
+    public void disable() {
+        if(store!=null) writer.execute(()->{try {store.close();} catch(Exception e){logFailure(e);} });
+        writer.shutdown();
+        try {writer.awaitTermination(30,TimeUnit.SECONDS);} catch(InterruptedException e){Thread.currentThread().interrupt();}
+    }
+    private void logFailure(Exception e) { plugin.getLogger().log(Level.SEVERE,"Помилка операції Orders",e); }
+    private void main(Runnable callback) {
+        if(plugin.isEnabled()) plugin.getServer().getScheduler().runTask(plugin,callback);
+    }
+    private <T> void submit(OrderStore.Work<T> work,Consumer<T> ok, Consumer<Exception> error) {
+        writer.execute(()->{
+            try { T result=store.transaction(work); main(()->ok.accept(result)); }
+            catch(Exception e) {main(()->error.accept(e));}
+        });
+    }
+    private <T> void submitRead(OrderStore.Work<T> work,Consumer<T> ok, Consumer<Exception> error) {
+        writer.execute(()->{
+            try { T result=store.read(work); main(()->ok.accept(result)); }
+            catch(Exception e) {main(()->error.accept(e));}
+        });
+    }
+    private void report(CommandSender who,Exception e) {
+        if(e instanceof IllegalArgumentException) who.sendMessage(e.getMessage());
+        else {logFailure(e);who.sendMessage("Помилка сховища. Перевірте журнал сервера.");}
+    }
+    private <T> void run(CommandSender who,OrderStore.Work<T> work,Consumer<T> ok) {
+        submit(work,ok,e->report(who,e));
+    }
+    private <T> void runRead(CommandSender who,OrderStore.Work<T> work,Consumer<T> ok) {
+        submitRead(work,ok,e->report(who,e));
+    }
+    private record PendingNotices(List<OrderStore.Notice> orders, List<OrderStore.WorkshopNotice> workshop) {}
+    private void deliverNotices(Player p) {
+        String actor=actor(p);
+        submitRead(()->store.hasNotices(actor) || store.hasWorkshopNotices(actor),has->{
+            if (!has || !p.isOnline()) return;
+            submit(()->new PendingNotices(store.takeNotices(actor),store.takeWorkshopNotices(actor)),pending->{
+                for (var notice:pending.orders()) {
+                    var o=notice.order();
+                    String how=switch(o.state()){case "COMPLETED" -> "виконано";case "EXPIRED" -> "закрито за строком";default -> "скасовано";};
+                    p.sendMessage(Component.text("#"+o.id()+" "+o.spec().title()+": "+how+". ",NamedTextColor.GREEN)
+                        .append(notice.reward()>0
+                            ? rewardText("Ваша нагорода: ",notice.reward(),o.spec()).append(Component.text(". Забрати: дошка → «Мій рахунок»."))
+                            : Component.text("Нагороди за ваш внесок немає.")));
+                }
+                for (var wn:pending.workshop()) {
+                    p.sendMessage(Component.text(poolDisplayName(wn.pool())+" · Теслярська майстерня підготувала ",NamedTextColor.GREEN)
+                        .append(itemCount(Templates.material(wn.output()),wn.produced()).color(NamedTextColor.GOLD))
+                        .append(Component.text(". Перевір дошку — з’явилася нова оплата.",NamedTextColor.GRAY)));
+                }
+                if (!pending.workshop().isEmpty()) {
+                    p.playSound(p.getLocation(),Sound.UI_STONECUTTER_TAKE_RESULT,0.7f,1.1f);
+                }
+            },this::logFailure);
+        },this::logFailure);
+    }
+    private static Component itemName(Material item) { return Component.translatable(item.translationKey()); }
+    private static Component itemCount(Material item,long n) { return itemName(item).append(Component.text(" × "+n)); }
+    /** An item name in white, not purple italic, for a menu button. */
+    private static Component label(Component text) {
+        return text.colorIfAbsent(NamedTextColor.WHITE).decoration(TextDecoration.ITALIC,false);
+    }
+    private static Component rewardText(String prefix,long amount,Spec s) {
+        return Component.text(prefix+amount+" × ",NamedTextColor.GOLD)
+            .append(Component.translatable(Templates.material(s.reward()).translationKey()));
+    }
+    private record Given(int amount,long reward,OrderStore.Order order,OrderStore.Rank reached) {}
+    /** Contributes and reports how much reward that very contribution brought. */
+    private Given give(long id,String actor,Spec.Kind kind,int n) throws java.sql.SQLException {
+        long before=store.paid(id,actor);
+        String pool=store.order(id).pool();
+        var old=store.standing(pool,actor).rank();
+        int accepted=store.contribute(id,actor,kind,n);
+        var rank=store.standing(pool,actor).rank();
+        return new Given(accepted,store.paid(id,actor)-before,store.order(id),Objects.equals(old,rank)?null:rank);
+    }
+    private void announce(Player p,Given given) {
+        var o=given.order();
+        var text=Component.text(o.spec().title()+": +"+given.amount()+" ("+o.done()+"/"+o.spec().goal()+")");
+        if (given.reward()>0) text=text.append(rewardText(" · на рахунок +",given.reward(),o.spec()));
+        p.sendMessage(text);
+        if (given.reached()!=null) p.sendMessage(Component.text("Тебе тут тепер знають як «"+given.reached().name()
+            +"». Подарунок чекає на «Моєму рахунку», а добовий ліміт зріс.",NamedTextColor.GREEN));
+        if (o.state().equals("COMPLETED") || given.reached()!=null) {
+            p.getWorld().spawnParticle(Particle.HAPPY_VILLAGER,p.getLocation().add(0,1,0),40,1,0.8,1);
+            p.playSound(p.getLocation(),Sound.ENTITY_VILLAGER_CELEBRATE,1f,1f);
+        }
+    }
+    private record Restored(OrderStore.Order order, int cargo) {}
+    private void restore(Player p) {
+        recover(p);
+        Long id=p.getPersistentDataContainer().get(selected,PersistentDataType.LONG);
+        if(id!=null) {
+            String actor=actor(p);
+            runRead(p,()->{
+                var o=store.order(id);
+                int cargo=o.spec().kind()==Spec.Kind.DELIVER ? store.carried(id,actor) : 0;
+                return new Restored(o,cargo);
+            },res->{
+                var o=res.order();
+                if(p.isOnline() && Objects.equals(id,p.getPersistentDataContainer().get(selected,PersistentDataType.LONG)) && open(o)) {
+                    tracking.put(p.getUniqueId(),o);
+                    if (o.spec().kind()==Spec.Kind.DELIVER) carried.put(p.getUniqueId(),res.cargo());
+                    else if (o.spec().kind()==Spec.Kind.EXPLORE) restoreSurveyState(p,o.id());
+                } else {
+                    p.getPersistentDataContainer().remove(surveyKey);
+                }
+            });
+        }
+    }
+    private void saveSurveyState(Player p,long orderId,Location start,boolean doneWalking) {
+        if (start==null || start.getWorld()==null) return;
+        String encoded=orderId+"\n"+start.getWorld().getName()+"\n"+start.getX()+"\n"+start.getY()+"\n"+start.getZ()+"\n"+(doneWalking?"1":"0");
+        p.getPersistentDataContainer().set(surveyKey,PersistentDataType.STRING,encoded);
+    }
+    private void restoreSurveyState(Player p,long expectedOrderId) {
+        String raw=p.getPersistentDataContainer().get(surveyKey,PersistentDataType.STRING);
+        if (raw==null) return;
+        String[] parts=raw.split("\n");
+        if (parts.length!=6) return;
+        try {
+            if (Long.parseLong(parts[0])!=expectedOrderId) return;
+            World w=Bukkit.getWorld(parts[1]);
+            if (w==null) return;
+            var loc=new Location(w,Double.parseDouble(parts[2]),Double.parseDouble(parts[3]),Double.parseDouble(parts[4]));
+            surveyStart.put(p.getUniqueId(),loc);
+            if ("1".equals(parts[5])) walked.add(p.getUniqueId());
+            else walked.remove(p.getUniqueId());
+        } catch (NumberFormatException ignored) {}
+    }
+    private boolean open(OrderStore.Order o) {
+        return o.state().equals("OPEN") && Instant.now().getEpochSecond()<o.end();
+    }
+    private static String actor(Player p) {return p.getUniqueId().toString();}
+    private static int positive(String arg) {
+        try {int n=Integer.parseInt(arg); if(n>0)return n;} catch(NumberFormatException ignored){}
+        throw new IllegalArgumentException("Введіть додатну цілу кількість.");
+    }
+    private static String pool(String name) {
+        if(!name.matches("[a-z0-9_-]{1,48}")) throw new IllegalArgumentException("ID фонду: a–z, 0–9, _ або -.");
+        return name;
+    }
+    private static String arg(String[] args,int i) {
+        if(i>=args.length) throw new IllegalArgumentException("Бракує аргументу. /orders help");
+        return args[i];
+    }
+    private static void admin(CommandSender s) {
+        if(!s.hasPermission("orders.admin")) throw new IllegalArgumentException("Потрібен дозвіл orders.admin.");
+    }
+    private record PoolDetail(boolean settlement, VillageTrade trade, OrderRotation.Workshop workshop,
+                              long completedBatches, List<OrderStore.Balance> stock, List<OrderStore.Order> openOrders) {}
+    private static Component clickablePool(String id) {
+        return Component.text(id, NamedTextColor.AQUA)
+            .clickEvent(ClickEvent.copyToClipboard(id))
+            .hoverEvent(HoverEvent.showText(Component.text("Натисни, щоб скопіювати ID фонду")));
+    }
+    private static String stockSummary(List<OrderStore.Balance> stock) {
+        if (stock.isEmpty()) return "порожній";
+        var parts = stock.stream().limit(6).map(b -> b.item() + " × " + b.quantity()).toList();
+        return String.join(", ", parts) + (stock.size() > 6 ? " … (+" + (stock.size() - 6) + ")" : "");
+    }
+    private void debug(CommandSender s, String targetPool) {
+        admin(s);
+        if (targetPool != null) {
+            int neededLogs = rotation.carpentry().consumed();
+            runRead(s, () -> new PoolDetail(
+                store.settlements().contains(targetPool),
+                store.villageTrade(targetPool),
+                rotation.workshop(store, targetPool),
+                store.completedBatchCount(targetPool),
+                store.wallet(OrderStore.fund(targetPool)),
+                store.openOrdersInPool(targetPool)
+            ), detail -> {
+                String profileTag = detail.trade() == null ? "" : " · профіль: " + detail.trade().name();
+                s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
+                    .append(clickablePool(targetPool))
+                    .append(Component.text((detail.settlement() ? " [село]" : " [фонд]") + profileTag, NamedTextColor.DARK_GRAY)));
+                s.sendMessage(Component.text("Запаси: " + stockSummary(detail.stock()), NamedTextColor.GRAY));
+                if (detail.workshop() != null) {
+                    var w = detail.workshop();
+                    String wState = w.batch() != null
+                        ? "у роботі (#" + w.batch().id() + ", +" + w.batch().produced() + " дощок через "
+                            + timeLeft(w.batch().readyAt() - Instant.now().getEpochSecond()) + ")"
+                        : (w.planks() + w.reserved() > 0)
+                            ? "готово (вільно: " + w.planks() + ", резерв: " + w.reserved() + ")"
+                            : "очікує колод (" + Math.min(neededLogs, w.logs()) + "/" + neededLogs + ")";
+                    s.sendMessage(Component.text("Майстерня: " + wState
+                        + " · завершено партій: " + detail.completedBatches(), NamedTextColor.AQUA));
+                }
+                if (detail.openOrders().isEmpty()) {
+                    s.sendMessage(Component.text("Відкритих замовлень немає.", NamedTextColor.GRAY));
+                } else {
+                    for (var o : detail.openOrders()) {
+                        s.sendMessage(Component.text("#" + o.id() + " " + o.spec().title()
+                            + " (" + o.done() + "/" + o.spec().goal() + ", " + o.spec().kind() + ")", NamedTextColor.YELLOW));
+                    }
+                }
+            });
+            return;
+        }
+        if (s instanceof Player p) {
+            var block = p.getTargetBlockExact(5);
+            var state = block == null ? null : block.getState();
+            if (state instanceof Bell || state instanceof Sign) {
+                var tile = (TileState) state;
+                boolean marked = tile.getPersistentDataContainer().has(boardKey, PersistentDataType.BYTE);
+                String explicit = tile.getPersistentDataContainer().get(boardPoolKey, PersistentDataType.STRING);
+                String kind = state instanceof Bell ? "Дзвін" : "Табличка";
+                s.sendMessage(Component.text("Блок у прицілі: " + kind + " ("
+                    + block.getX() + ", " + block.getY() + ", " + block.getZ() + ")"
+                    + (marked ? " · board=1" : ""), NamedTextColor.GOLD));
+                if (explicit != null) {
+                    s.sendMessage(Component.text("Явна прив’язка: ", NamedTextColor.GRAY).append(clickablePool(explicit)));
+                } else {
+                    s.sendMessage(Component.text("Явна прив’язка: немає", NamedTextColor.GRAY));
+                }
+                String effective = explicit;
+                if (state instanceof Bell) {
+                    var village = VillageFunds.find(block);
+                    if (village == null) {
+                        s.sendMessage(Component.text("Село: поза межами ванільного села", NamedTextColor.GRAY));
+                    } else {
+                        s.sendMessage(Component.text("Село: ", NamedTextColor.GRAY)
+                            .append(clickablePool(village.pool()))
+                            .append(Component.text(" (" + village.type().getKey().getKey() + ", центр "
+                                + village.x() + ", " + village.z() + ")", NamedTextColor.DARK_GRAY)));
+                        if (!village.legacyPool().equals(village.pool())) {
+                            s.sendMessage(Component.text("Старий chunk-ID: ", NamedTextColor.DARK_GRAY)
+                                .append(clickablePool(village.legacyPool())));
+                        }
+                        if (effective == null) effective = village.pool();
+                    }
+                }
+                s.sendMessage(Component.text("Ефективний фонд блока: ", NamedTextColor.GRAY)
+                    .append(clickablePool(effective == null ? sharedPool() : effective)));
+            } else {
+                s.sendMessage(Component.text("Підказка: наведи погляд на дзвін або табличку (до 5 блоків), щоб перевірити прив’язку.", NamedTextColor.DARK_GRAY));
+            }
+        }
+        String shared = sharedPool();
+        runRead(s, () -> store.poolSummaries(shared), rows -> {
+            if (rows.isEmpty()) {
+                s.sendMessage(Component.text("Фондів поки немає.", NamedTextColor.GRAY));
+                return;
+            }
+            s.sendMessage(Component.text("=== Фонди (" + rows.size() + ") ===", NamedTextColor.GOLD));
+            for (var r : rows) {
+                String tag = r.settlement() ? "[село] " : "[фонд] ";
+                String orders = "відкр: " + r.openOrders()
+                    + (r.openPersonal() > 0 ? " (перс: " + r.openPersonal() + ")" : "");
+                s.sendMessage(Component.text(tag, r.settlement() ? NamedTextColor.GREEN : NamedTextColor.DARK_GRAY)
+                    .append(clickablePool(r.pool()))
+                    .append(Component.text(" · " + orders + " · " + stockSummary(r.stock()), NamedTextColor.GRAY)));
+            }
+        });
+    }
+    private static Player player(CommandSender s) {
+        if(s instanceof Player p) return p;
+        throw new IllegalArgumentException("Команда доступна гравцю.");
+    }
+    @Override public boolean onCommand(CommandSender s,Command command,String alias,String[] args) {
+        try {
+            String action=args.length==0?"list":args[0].toLowerCase(Locale.ROOT);
+            switch(action) {
+                case "guide" -> guide(s);
+                case "help" -> {
+                    s.sendMessage("/orders guide — перше замовлення крок за кроком");
+                    s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
+                    s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
+                    s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · debug [фонд] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
+                }
+                case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
+                case "debug" -> debug(s, args.length > 1 ? pool(args[1]) : null);
+                case "list" -> list(player(s),0,args.length>1?pool(args[1]):null);
+                case "info","track" -> {
+                    long id=positive(arg(args,1));
+                    if(action.equals("info")) runRead(s,()->store.order(id),o->describe(o).forEach(s::sendMessage));
+                    else track(player(s),id);
+                }
+                case "board" -> {
+                    admin(s);var p=player(s);
+                    String targetPool=args.length>1?pool(args[1]):null;
+                    var block=p.getTargetBlockExact(5);
+                    var state=block==null?null:block.getState();
+                    if (!(state instanceof Sign) && !(state instanceof Bell))
+                        throw new IllegalArgumentException("Подивіться на табличку або дзвін у межах п’яти блоків.");
+                    var tile=(TileState)state;
+                    tile.getPersistentDataContainer().set(boardKey,PersistentDataType.BYTE,(byte)1);
+                    if (targetPool==null) tile.getPersistentDataContainer().remove(boardPoolKey);
+                    else tile.getPersistentDataContainer().set(boardPoolKey,PersistentDataType.STRING,targetPool);
+                    if (!tile.update()) throw new IllegalArgumentException("Блок дошки змінився.");
+                    if (state instanceof Bell) bellPools.remove(block.getLocation());
+                    if (targetPool==null) s.sendMessage("Явну прив’язку до фонду знято.");
+                    else run(s,()->{
+                        store.registerSettlement(targetPool);
+                        refreshOrders();
+                        return targetPool;
+                    },id->s.sendMessage("Дошку поселення "+id+" прив’язано."));
+                }
+                case "seed" -> {
+                    admin(s);String targetPool=pool(arg(args,1)),item=Templates.material(arg(args,2)).name();
+                    int n=positive(arg(args,3));
+                    run(s,()->{
+                        store.seed(targetPool,item,n);
+                        if (targetPool.equals(rotation.pool()) || store.settlements().contains(targetPool))
+                            rotation.refillPool(store,targetPool);
+                        return n;
+                    },v->s.sendMessage("Фонд "+targetPool+" поповнено: "+item+" × "+v));
+                }
+                case "wallet","balance" -> {
+                    String owner=action.equals("wallet")?actor(player(s)):OrderStore.fund(pool(arg(args,1)));
+                    runRead(s,()->store.wallet(owner),rows->{
+                        if (rows.isEmpty()) {s.sendMessage("Рахунок порожній.");return;}
+                        rows.forEach(row->s.sendMessage(itemCount(Templates.material(row.item()),row.quantity())));
+                    });
+                }
+                case "deposit" -> {
+                    var p=player(s); int n=positive(arg(args,1));
+                    transfer(p,p.getInventory().getItemInMainHand().getType(),n);
+                }
+                case "claim" -> transfer(player(s),Templates.material(arg(args,1)),-positive(arg(args,2)));
+                case "recover" -> recover(player(s));
+                case "fund" -> {
+                    String from=actor(player(s)),pool=pool(arg(args,1)),item=Templates.material(arg(args,2)).name();
+                    int n=positive(arg(args,3));
+                    run(s,()->{store.fund(from,pool,item,n);return n;},v->s.sendMessage("Внесено до фонду: "+v));
+                }
+                case "publish" -> {
+                    admin(s);var spec=templates.get(arg(args,1));String pool=pool(arg(args,2));
+                    if(spec==null) throw new IllegalArgumentException("Невідомий шаблон. /orders templates");
+                    run(s,()->store.publish(pool,spec),id->s.sendMessage("Опубліковано замовлення #"+id));
+                }
+                case "cancel" -> {
+                    admin(s);long id=positive(arg(args,1));
+                    run(s,()->{store.cancel(id);return id;},v->s.sendMessage("Замовлення закрито, фонд розподілено."));
+                }
+                case "submit","pickup" -> manual(player(s),action,positive(arg(args,1)));
+                default -> s.sendMessage("/orders help");
+            }
+        } catch(IllegalArgumentException e) {report(s,e);}
+        return true;
+    }
+
+    private static final List<String> COMMON_ITEMS = List.of(
+        "IRON_INGOT", "EMERALD", "COBBLESTONE", "OAK_LOG", "WHEAT", "STONE", "DIAMOND", "GOLD_INGOT", "COAL");
+    @Override public List<String> onTabComplete(CommandSender s, Command command, String alias, String[] args) {
+        if (args.length == 1) {
+            var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
+                "deposit", "wallet", "claim", "recover", "fund", "balance"));
+            if (s.hasPermission("orders.admin")) {
+                list.addAll(List.of("templates", "debug", "seed", "publish", "cancel", "board"));
+            }
+            String prefix = args[0].toLowerCase(Locale.ROOT);
+            return list.stream().filter(x -> x.startsWith(prefix)).toList();
+        }
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        if (args.length == 2) {
+            String prefix = args[1].toLowerCase(Locale.ROOT);
+            if (List.of("list", "balance", "fund", "debug", "seed", "board").contains(sub)) {
+                return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
+            }
+            if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
+                return templates.keySet().stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
+            }
+            return List.of();
+        }
+        if (args.length == 3) {
+            String prefix = args[2].toLowerCase(Locale.ROOT);
+            if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
+                return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
+            }
+            if ("seed".equals(sub) && s.hasPermission("orders.admin") || "fund".equals(sub)) {
+                return COMMON_ITEMS.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
+            }
+        }
+        return List.of();
+    }
+
+    private void track(Player p,long id) {
+        runRead(p,()->store.order(id),o->{
+            if(!p.isOnline())return;
+            if(!open(o)){p.sendMessage("Замовлення закрите.");return;}
+            select(p,o);
+            if (o.spec().itemSubmission()) p.sendMessage("Предмет у руку → присядь і двічі клікни дошку.");
+            else if (o.spec().kind()==Spec.Kind.DELIVER) p.sendMessage("Іди за стрілкою. На місці присядь і клікни.");
+            survey(p);
+        });
+    }
+    private void select(Player p, OrderStore.Order order) {
+        var uuid=p.getUniqueId();
+        var before=tracking.put(uuid,order);
+        if (before==null || before.id()!=order.id()) {
+            if (order.spec().kind()==Spec.Kind.EXPLORE) {
+                var start=p.getLocation();
+                surveyStart.put(uuid,start);
+                walked.remove(uuid);
+                saveSurveyState(p,order.id(),start,false);
+                p.sendMessage("Дослідження зарахується щонайменше за "+plugin.getConfig().getInt("orders.explore.min-distance")+" блоків звідси.");
+            } else {
+                surveyStart.remove(uuid);
+                walked.remove(uuid);
+                p.getPersistentDataContainer().remove(surveyKey);
+            }
+            if (order.spec().kind()==Spec.Kind.DELIVER) {
+                String actor=actor(p);
+                submitRead(()->store.carried(order.id(),actor),c->{
+                    var cur=tracking.get(uuid);
+                    if (p.isOnline() && cur!=null && cur.id()==order.id()) carried.put(uuid,c);
+                },this::logFailure);
+            } else {
+                carried.remove(uuid);
+            }
+            String instead=before!=null && open(before) ? " замість #"+before.id() : "";
+            p.sendMessage("Обрано: "+order.spec().title()+instead+".");
+        }
+        p.getPersistentDataContainer().set(selected,PersistentDataType.LONG,order.id());
+    }
+    private void manual(Player p,String action,int n) { manual(p,tracking.get(p.getUniqueId()),action,n); }
+    private void manual(Player p,OrderStore.Order o,String action,int n) {
+        if(o==null || !open(o)) throw new IllegalArgumentException("Обери відкрите замовлення на дошці.");
+        var kind=o.spec().kind(); boolean pickup=action.equals("pickup");
+        if(kind==Spec.Kind.DELIVER) {
+            var point=Templates.Point.read(pickup?o.spec().origin():o.spec().destination());
+            if(!point.contains(p.getLocation())) throw new IllegalArgumentException("Потрібна точка: "+point.label());
+        } else if(pickup || !o.spec().itemSubmission()) throw new IllegalArgumentException("Ця дія недоступна для обраного типу.");
+        String actor=actor(p);
+        if(pickup) run(p,()->{store.pickup(o.id(),actor,n);return n;},v->{
+            carried.merge(p.getUniqueId(),v,Integer::sum);
+            p.sendMessage("Завантажено: "+v);
+        });
+        else run(p,()->give(o.id(),actor,kind,n),given->announce(p,given));
+    }
+    private static boolean at(Player p,String point) {
+        return Templates.Point.read(point).contains(p.getLocation());
+    }
+    /** The one delivery action: load at the start, hand over at the end, otherwise just lead there. */
+    private void haul(Player p,OrderStore.Order order) {
+        select(p,order);
+        if (at(p,order.spec().destination())) unload(p,order);
+        else if (at(p,order.spec().origin())) load(p,order);
+        else lead(p);
+    }
+    /** Takes what is missing from the hand, then loads everything that fits. */
+    private void load(Player p,OrderStore.Order order) {
+        var item=Templates.material(order.spec().itemKey());
+        String actor=actor(p);
+        run(p,()->{
+            var current=store.order(order.id());
+            if (!open(current)) return new int[]{0,0,0,0};
+            return new int[]{store.loadable(current,actor),store.available(current,actor,true),
+                store.deliveryMode(current.id()),store.deliveryAllowance(current.pool(),actor)};
+        },room->{
+            if (!p.isOnline()) return;
+            if (room[0]<1) {
+                p.sendMessage(room[3]<1
+                    ? "У поселенні призначення на сьогодні вичерпано добовий ліміт здачі."
+                    : "Більше вантажити нема куди.");
+                return;
+            }
+            var hand=p.getInventory().getItemInMainHand();
+            int missing=room[0]-room[1];
+            if (room[2]==0 && missing>0 && hand.isSimilar(new ItemStack(item))) {
+                try {transfer(p,item,Math.min(hand.getAmount(),missing),()->pickupAll(p,order));}
+                catch (IllegalArgumentException error) {report(p,error);}
+            } else pickupAll(p,order);
+        });
+    }
+    private void pickupAll(Player p,OrderStore.Order order) {
+        String actor=actor(p);
+        run(p,()->{
+            int n=store.available(store.order(order.id()),actor,true);
+            if (n>0) store.pickup(order.id(),actor,n);
+            return n;
+        },n->{
+            var item=Templates.material(order.spec().itemKey());
+            if (n<1) p.sendMessage("Зараз немає доступного вантажу.");
+            else {
+                carried.merge(p.getUniqueId(),n,Integer::sum);
+                p.sendMessage(Component.text("Завантажено: ").append(itemCount(item,n)));
+            }
+        });
+    }
+    private void unload(Player p,OrderStore.Order order) {
+        String actor=actor(p);
+        run(p,()->{
+            var current=store.order(order.id());
+            int n=open(current)?store.available(current,actor,false):0;
+            return n>0 ? give(order.id(),actor,Spec.Kind.DELIVER,n) : new Given(0,0,current,null);
+        },given->{
+            if (given.amount()<1) {p.sendMessage("Здавати нічого: вантажу немає або вичерпано добовий ліміт.");return;}
+            carried.computeIfPresent(p.getUniqueId(),(uuid,n)->n>given.amount()?n-given.amount():null);
+            announce(p,given);
+        });
+    }
+    /** From the hand if it holds the wanted item, otherwise from the account. */
+    private void deliverItems(Player p,OrderStore.Order order) {
+        var item=Templates.material(order.spec().itemKey());
+        if (p.getInventory().getItemInMainHand().isSimilar(new ItemStack(item))) {handIn(p,order);return;}
+        String actor=actor(p);
+        run(p,()->{
+            var current=store.order(order.id());
+            int n=open(current)?store.available(current,actor,false):0;
+            return n>0 ? give(order.id(),actor,current.spec().kind(),n) : new Given(0,0,current,null);
+        },given->{
+            if (given.amount()<1) p.sendMessage(Component.text("Візьми в руку: ").append(itemName(item)));
+            else announce(p,given);
+        });
+    }
+    private record Lead(OrderStore.Order order,int cargo) {}
+    /** Action bar of a tracked delivery: where to go, or what a click does here. */
+    private void lead(Player p) {
+        var uuid=p.getUniqueId();var tracked=tracking.get(uuid);
+        if (tracked==null || !open(tracked) || tracked.spec().kind()!=Spec.Kind.DELIVER) return;
+        String actor=actor(p);
+        submitRead(()->new Lead(store.order(tracked.id()),store.carried(tracked.id(),actor)),lead->{
+            var now=tracking.get(uuid);
+            if (!p.isOnline() || now==null || now.id()!=lead.order().id()) return;
+            if (!open(lead.order())) {tracking.remove(uuid);carried.remove(uuid);return;}
+            carried.put(uuid,lead.cargo());
+            var spec=lead.order().spec();
+            var point=Templates.Point.read(lead.cargo()>0?spec.destination():spec.origin());
+            if (point.contains(p.getLocation())) {
+                p.sendActionBar(Component.text(lead.cargo()>0?"Присядь + клік: здати":"Присядь + клік: завантажити",NamedTextColor.GREEN));
+                return;
+            }
+            var what=itemName(Templates.material(spec.itemKey()));
+            if (lead.cargo()>0) what=what.append(Component.text(" × "+lead.cargo()));
+            p.sendActionBar(what.append(Component.text("  "+point.heading(p.getLocation()),NamedTextColor.YELLOW)));
+        },this::logFailure);
+    }
+    private void activity(Player p,Spec.Kind kind,String target,int n) {
+        var o=tracking.get(p.getUniqueId());
+        if(o==null || !open(o) || o.spec().kind()!=kind || !o.spec().target().equals(target) || n<=0)return;
+        String actor=actor(p);
+        submit(()->give(o.id(),actor,kind,n),given->{if(p.isOnline() && given.amount()>0)announce(p,given);},e->{
+            if(e instanceof IllegalArgumentException)tracking.remove(p.getUniqueId(),o); else report(p,e);
+        });
+    }
+    private void survey(Player p) {
+        var uuid=p.getUniqueId();var o=tracking.get(uuid);
+        if(o==null || !open(o) || o.spec().kind()!=Spec.Kind.EXPLORE || surveying.contains(uuid))return;
+        var s=o.spec();var loc=p.getLocation();
+        // A visit counts only after a walk from where the order was taken.
+        if(!walkedFarEnough(p,uuid,loc))return;
+        boolean matches=s.destination().isEmpty()?loc.getBlock().getBiome().getKey().toString().equals(s.target()):
+            Templates.Point.read(s.destination()).contains(loc);
+        if(!matches)return;
+        surveying.add(uuid);
+        submit(()->give(o.id(),uuid.toString(),Spec.Kind.EXPLORE,1),given->{
+            surveying.remove(uuid);tracking.remove(uuid,o);surveyStart.remove(uuid);walked.remove(uuid);
+            p.getPersistentDataContainer().remove(surveyKey);
+            if(p.isOnline() && given.amount()>0)announce(p,given);
+        },e->{surveying.remove(uuid);if(e instanceof IllegalArgumentException){tracking.remove(uuid,o);p.getPersistentDataContainer().remove(surveyKey);}else report(p,e);});
+    }
+    /** Once true it stays true, so a target near the starting point still counts on the way back. */
+    private boolean walkedFarEnough(Player p,UUID uuid,Location here) {
+        if (walked.contains(uuid)) return true;
+        var from=surveyStart.computeIfAbsent(uuid,key->{
+            var o=tracking.get(uuid);
+            if (o!=null && o.spec().kind()==Spec.Kind.EXPLORE) saveSurveyState(p,o.id(),here,false);
+            return here;
+        });
+        int walk=plugin.getConfig().getInt("orders.explore.min-distance");
+        if (from.getWorld()==null || here.getWorld()==null) return false;
+        if (!OrderStore.hasWalkedEnough(from.getWorld().getName(),from.getX(),from.getY(),from.getZ(),
+                here.getWorld().getName(),here.getX(),here.getY(),here.getZ(),walk)) return false;
+        walked.add(uuid);
+        var o=tracking.get(uuid);
+        if (o!=null && o.spec().kind()==Spec.Kind.EXPLORE) saveSurveyState(p,o.id(),from,true);
+        return true;
+    }
+    /** Cargo is at risk on the road: dying spills it where the carrier fell. */
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void death(PlayerDeathEvent e){
+        var p=e.getEntity();var where=p.getLocation();String actor=actor(p);
+        carried.remove(p.getUniqueId());
+        submit(()->store.takeCargo(actor,false),loads->{
+            if (loads.isEmpty()) return;
+            for (var load:loads) {
+                if (load.village()) continue;
+                var item=Templates.material(load.item());
+                for (int left=load.n();left>0;left-=item.getMaxStackSize())
+                    where.getWorld().dropItemNaturally(where,new ItemStack(item,Math.min(left,item.getMaxStackSize())));
+            }
+            if (loads.stream().anyMatch(OrderStore.Load::village)) p.sendMessage("Сільський вантаж знову доступний на старті.");
+            if (loads.stream().anyMatch(load->!load.village())) p.sendMessage("Власний вантаж розсипався там, де ти загинув.");
+        },this::logFailure);
+    }
+    /** A shortcut ends the haul; the goods go back to the account. */
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void teleport(PlayerTeleportEvent e){
+        var to=e.getTo();
+        boolean sameWorld=to!=null && e.getFrom().getWorld()!=null && e.getFrom().getWorld().equals(to.getWorld());
+        double distSq=sameWorld ? e.getFrom().distanceSquared(to) : Double.MAX_VALUE;
+        if (!OrderStore.breaksHaul(e.getCause().name(),sameWorld,distSq)) return;
+        var p=e.getPlayer();var uuid=p.getUniqueId();String actor=actor(p);
+        carried.remove(uuid);
+        var active=tracking.get(uuid);
+        if (active!=null && active.spec().kind()==Spec.Kind.EXPLORE && !walked.contains(uuid) && to!=null) {
+            surveyStart.put(uuid,to);
+            saveSurveyState(p,active.id(),to,false);
+        }
+        submit(()->store.takeCargo(actor,true),loads->{
+            if (!loads.isEmpty()) p.sendMessage("Перевезення перервано телепортацією. Сільський вантаж доступний на старті, власний — на рахунку.");
+        },this::logFailure);
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void worldChange(PlayerChangedWorldEvent e){
+        var p=e.getPlayer();String actor=actor(p);
+        carried.remove(p.getUniqueId());
+        submit(()->store.takeCargo(actor,true),loads->{
+            if (!loads.isEmpty()) p.sendMessage("Перевезення перервано зміною світу. Сільський вантаж доступний на старті, власний — на рахунку.");
+        },this::logFailure);
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void hunt(EntityDeathEvent e){
+        var p=e.getEntity().getKiller();if(p!=null)activity(p,Spec.Kind.HUNT,e.getEntityType().name(),1);
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void fish(PlayerFishEvent e){
+        if(e.getState()==PlayerFishEvent.State.CAUGHT_FISH && e.getCaught() instanceof Item item)
+            activity(e.getPlayer(),Spec.Kind.FISH,item.getItemStack().getType().name(),item.getItemStack().getAmount());
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void move(PlayerMoveEvent e){
+        if(e.hasChangedBlock() && tracking.containsKey(e.getPlayer().getUniqueId())) {
+            if(tracking.get(e.getPlayer().getUniqueId()).spec().kind()==Spec.Kind.EXPLORE) {
+                walkedFarEnough(e.getPlayer(),e.getPlayer().getUniqueId(),e.getTo());
+                surveyAtDestination(e);
+            }
+        }
+    }
+    private void surveyAtDestination(PlayerMoveEvent e) {
+        // Location becomes authoritative after movement (including teleports).
+        var p=e.getPlayer();var o=tracking.get(p.getUniqueId());
+        var dest=e.getTo();
+        if(dest==null)return;
+        var s=o.spec();
+        if(s.destination().isEmpty()?dest.getBlock().getBiome().getKey().toString().equals(s.target()):Templates.Point.read(s.destination()).contains(dest))
+            main(()->{if(p.isOnline())survey(p);});
+    }
+    @EventHandler public void join(PlayerJoinEvent e){restore(e.getPlayer());}
+    @EventHandler public void quit(PlayerQuitEvent e){
+        var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);walked.remove(id);carried.remove(id);
+    }
+
+    private List<Component> describe(OrderStore.Order o) {
+        var s=o.spec();var lines=new ArrayList<Component>();
+        lines.add(line(s.title(),NamedTextColor.WHITE));
+        if (s.kind()==Spec.Kind.CRAFT) lines.add(line("Постачання виробів",NamedTextColor.GRAY));
+        if (s.team()) lines.add(line("Командна доставка · щонайменше двоє",NamedTextColor.AQUA));
+        var target=targetName(s);
+        var progress=line(o.done()+"/"+s.goal(),NamedTextColor.GRAY);
+        lines.add(target==null?progress:progress.append(Component.text(" · ")).append(target));
+        if (!s.reason().isEmpty()) lines.add(line(s.reason(),NamedTextColor.AQUA));
+        boolean partly=o.state().equals("OPEN") && o.done()>0;
+        long reward=partly?s.amount()-(long)s.amount()*o.done()/s.goal():s.amount();
+        lines.add(line("+"+reward+" × ",NamedTextColor.GOLD)
+            .append(Component.translatable(Templates.material(s.reward()).translationKey())));
+        if (s.kind()==Spec.Kind.DELIVER) {
+            var a=Templates.Point.read(s.origin());var b=Templates.Point.read(s.destination());
+            lines.add(line("Звідки: "+a.x()+", "+a.y()+", "+a.z(),NamedTextColor.GRAY));
+            lines.add(line("Куди: "+b.x()+", "+b.y()+", "+b.z(),NamedTextColor.GRAY));
+            lines.add(line("Дорога: "+Math.round(Math.hypot(a.x()-b.x(),a.z()-b.z()))+" бл",NamedTextColor.GRAY));
+        } else if (!s.destination().isEmpty())
+            lines.add(line("Куди: "+Templates.Point.read(s.destination()).label(),NamedTextColor.GRAY));
+        lines.add(o.state().equals("OPEN")
+            ? line("⌛ "+timeLeft(o.end()-Instant.now().getEpochSecond()),NamedTextColor.GRAY)
+            : line(switch(o.state()){
+                case "COMPLETED" -> "Виконано повністю";
+                case "EXPIRED" -> "Строк минув";
+                case "CANCELLED" -> "Скасовано";
+                default -> o.state();
+            },NamedTextColor.RED));
+        return lines;
+    }
+    private static String timeLeft(long seconds) {
+        if (seconds<60) return "менше хвилини";
+        long days=seconds/86400, hours=seconds%86400/3600, minutes=seconds%3600/60;
+        if (days>0) return days+" д "+hours+" год";
+        return hours>0 ? hours+" год "+minutes+" хв" : minutes+" хв";
+    }
+    private static Component line(String text,NamedTextColor color) {
+        // Item lore is purple italic by default.
+        return Component.text(text,color).decoration(TextDecoration.ITALIC,false);
+    }
+    /** Name in the player's client language; a route or a place has no single item to name. */
+    private static Component targetName(Spec s) {
+        if(s.itemSubmission() || s.kind()==Spec.Kind.DELIVER || s.kind()==Spec.Kind.CRAFT || s.kind()==Spec.Kind.FISH)
+            return Component.translatable(Templates.material(s.itemKey()).translationKey());
+        if(s.kind()==Spec.Kind.HUNT) return Component.translatable(EntityType.valueOf(s.target()).translationKey());
+        if(s.kind()==Spec.Kind.EXPLORE && s.destination().isEmpty())
+            return Component.translatable("biome."+s.target().replace(':','.'));
+        return null;
+    }
+    private static void guide(CommandSender player) {
+        player.sendMessage("Здати: ресурс у руку → присядь і двічі клікни дошку.");
+        player.sendMessage("Доставка: картка → кнопка → іди за стрілкою → присядь і клікни.");
+        player.sendMessage("Нагорода: дошка → «Мій рахунок».");
+    }
+
+    private String poolDisplayName(String pool) {
+        if (pool == null || pool.isEmpty() || pool.equals(sharedPool())) return "Спільні замовлення";
+        String custom = plugin.getConfig().getString("orders.village-names." + pool);
+        if (custom != null && !custom.isBlank()) return custom.trim();
+        if (pool.startsWith("v-")) return OrderStore.villageLabel(pool);
+        return pool;
+    }
+
+    private String boardTitle(String filterPool, int page) {
+        if (filterPool == null || filterPool.isEmpty()) return "Замовлення · " + (page + 1);
+        if (filterPool.equals(sharedPool()) || filterPool.startsWith("v-")) return poolDisplayName(filterPool) + " · " + (page + 1);
+        String custom = plugin.getConfig().getString("orders.village-names." + filterPool);
+        if (custom != null && !custom.isBlank()) return custom.trim() + " · " + (page + 1);
+        return "Замовлення (" + filterPool + ") · " + (page + 1);
+    }
+
+    private void list(Player p, int page, String filterPool) {
+        String title = boardTitle(filterPool, page);
+        String viewer=actor(p);
+        runRead(p, () -> {
+            return new BoardView(store.board(page, filterPool),
+                filterPool==null?null:store.standing(filterPool,viewer),
+                filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer),
+                filterPool==null?List.of():rotation.personalOffers(store,filterPool,viewer,personal),
+                rotation.workshop(store,filterPool),rotation.nextUse(store,filterPool));
+        }, view -> {
+            if (!p.isOnline()) return;
+            var rows=view.rows();
+            var menu = new OrdersMenu(title, 36);
+            for (int i=0; i<Math.min(rows.size(),27); i++) {
+                var order = rows.get(i);
+                var lines = describe(order);
+                menu.button(i, Material.PAPER, lines, () -> details(p,order.id(),filterPool));
+            }
+            if (rows.isEmpty()) {
+                var lines=new ArrayList<String>();
+                boolean working=view.workshop()!=null && view.workshop().batch()!=null;
+                lines.add(working ? "Теслі працюють. Перевір дошку після готовності партії."
+                    : "Село чекає на поповнення фонду або вже має потрібний запас.");
+                long wait=view.nextUse()-Instant.now().getEpochSecond();
+                if (!working && wait>0) lines.add("Наступні витрати громади · "+timeLeft(wait));
+                lines.add("Зароблені предмети доступні на рахунку.");
+                menu.button(13, Material.MAP, "Відкритих замовлень немає", lines, null);
+            }
+            if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->list(p,page-1,filterPool));
+            if (rows.size()>27) menu.button(35,Material.ARROW,"Далі",List.of(),()->list(p,page+1,filterPool));
+            menu.button(30,Material.CHEST,"Мій рахунок",List.of("Отримати нагороду або внесені предмети"),()->wallet(p,0,filterPool));
+            for (var order:view.own()) {
+                boolean special=order.spec().title().startsWith("Прохання старости");
+                var lines=describe(order);
+                lines.add(line(special?"Тільки для тебе, репутація подвійна":"Тільки для тебе",NamedTextColor.LIGHT_PURPLE));
+                menu.button(special?34:28,special?Material.NETHER_STAR:Material.NAME_TAG,lines,()->details(p,order.id(),filterPool));
+            }
+            for (var offer:view.offers()) {
+                var lines=offerLines(offer.spec(),line("Пропозиція · ще не прийнято",NamedTextColor.LIGHT_PURPLE));
+                menu.button(offer.special()?34:28,offer.special()?Material.NETHER_STAR:Material.NAME_TAG,lines,
+                    ()->personalOffer(p,filterPool,offer));
+            }
+            if (view.standing()!=null) menu.button(29,Material.EMERALD,standingLines(view.standing()),null);
+            menu.button(32,Material.BOOK,"Як грати",List.of("Коротка інструкція"),()->{p.closeInventory();guide(p);});
+            if (filterPool!=null) menu.button(31,Material.BARREL,"Запаси й пожертви",
+                List.of("Подарунок селу без нагороди","Замовлення здають у картці"),()->settlementFund(p,filterPool,0));
+            if (view.workshop()!=null) menu.button(33,Material.SPRUCE_PLANKS,
+                workshopLines(view.workshop(),rotation.carpentry().consumed()),()->list(p,page,filterPool));
+            menu.open(p);
+        });
+    }
+
+    private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
+                             List<OrderRotation.Offer> offers,OrderRotation.Workshop workshop,long nextUse) {}
+
+    private static List<Component> workshopLines(OrderRotation.Workshop workshop,int needed) {
+        var lines=new ArrayList<Component>();
+        lines.add(line("Теслярська майстерня",NamedTextColor.WHITE));
+        var batch=workshop.batch();
+        if (batch!=null) {
+            lines.add(line("У роботі · "+timeLeft(batch.readyAt()-Instant.now().getEpochSecond()),NamedTextColor.YELLOW));
+            lines.add(line("Очікуємо дощок: "+batch.produced(),NamedTextColor.GRAY));
+        } else if (workshop.planks()+workshop.reserved()>0) {
+            lines.add(line("Готово · ялинові дошки",NamedTextColor.GREEN));
+            lines.add(line("Вільно: "+workshop.planks()+" · На оплату: "+workshop.reserved(),NamedTextColor.GRAY));
+        } else {
+            lines.add(line(workshop.logs()<needed?"Очікує матеріалів":"Готується до роботи",NamedTextColor.YELLOW));
+            lines.add(line("Ялинові колоди: "+Math.min(needed,workshop.logs())+"/"+needed,NamedTextColor.GRAY));
+        }
+        lines.add(line("Натисни, щоб оновити дошку",NamedTextColor.DARK_GRAY));
+        return lines;
+    }
+
+    private static List<Component> offerLines(Spec spec,Component status) {
+        var lines=new ArrayList<Component>();
+        lines.add(label(Component.text(spec.title())));
+        lines.add(itemCount(Templates.material(spec.itemKey()),spec.goal()));
+        if (!spec.reason().isEmpty()) lines.add(line(spec.reason(),NamedTextColor.AQUA));
+        lines.add(rewardText("Нагорода: ",spec.amount(),spec));
+        lines.add(status);
+        return lines;
+    }
+
+    private void personalOffer(Player p,String pool,OrderRotation.Offer offer) {
+        var menu=new OrdersMenu("Особиста пропозиція",27);
+        var spec=offer.spec();
+        menu.button(4,Material.PAPER,offerLines(spec,
+            line("Строк після прийняття: "+spec.hours()+" год",NamedTextColor.GRAY)),null);
+        menu.button(18,Material.ARROW,"До дошки",List.of(),()->list(p,0,pool));
+        menu.button(22,Material.LIME_DYE,"Прийняти",List.of("Замовлення стане доступним лише тобі"),()->{
+            p.closeInventory();
+            String owner=actor(p);
+            run(p,()->rotation.acceptPersonal(store,pool,owner,personal,offer),id->{
+                if (!p.isOnline()) return;
+                if (id==null) {p.sendMessage("Пропозиція змінилася. Переглянь дошку ще раз.");list(p,0,pool);}
+                else details(p,id,pool);
+            });
+        });
+        menu.open(p);
+    }
+    /** The player's own requests first, then the shared cards. */
+    private List<OrderStore.Order> visible(String pool,String viewer) throws java.sql.SQLException {
+        var result=new ArrayList<>(store.personal(pool,viewer));
+        result.addAll(store.board(0,pool));
+        return result;
+    }
+    private static List<Component> standingLines(OrderStore.Standing s) {
+        var lines=new ArrayList<Component>();
+        lines.add(line("Твоя репутація тут: "+(s.rank()==null?"Чужинець":s.rank().name()),NamedTextColor.WHITE));
+        lines.add(line("Очки репутації: "+s.items(),NamedTextColor.GRAY));
+        if (s.next()!=null) lines.add(line("До рангу «"+s.next().name()+"»: "+(s.next().items()-s.items()),NamedTextColor.GRAY));
+        if (s.today()!=Integer.MAX_VALUE) lines.add(line("Сьогодні ще можна здати: "+s.today(),NamedTextColor.GOLD));
+        return lines;
+    }
+
+    private void settlementFund(Player p,String pool,int page) {
+        String actor=actor(p);
+        runRead(p,()->new FundView(store.wallet(OrderStore.fund(pool)),store.wallet(actor),store.consumed(pool)), view->{
+            if (!p.isOnline()) return;
+            var menu=new OrdersMenu("Запаси й пожертви",36);
+            var stock=new ArrayList<Component>();
+            stock.add(label(Component.text("Вільні запаси фонду")));
+            if (p.hasPermission("orders.admin")) stock.add(line("ID: "+pool,NamedTextColor.DARK_GRAY));
+            if (view.stock().isEmpty()) stock.add(line("Вільних запасів немає.",NamedTextColor.GRAY));
+            view.stock().stream().limit(10).forEach(row->
+                stock.add(line("",NamedTextColor.GRAY).append(itemCount(Templates.material(row.item()),row.quantity()))));
+            if (view.stock().size()>10) stock.add(line("Ще видів: "+(view.stock().size()-10),NamedTextColor.GRAY));
+            if (!view.used().isEmpty()) {
+                stock.add(line("Громада витратила за добу",NamedTextColor.YELLOW));
+                view.used().stream().limit(8).forEach(row->
+                    stock.add(line("",NamedTextColor.GRAY).append(itemCount(Templates.material(row.item()),row.quantity()))));
+            }
+            menu.button(28,Material.BARREL,stock,null);
+            for (int i=0;i<27 && page*27+i<view.personal().size();i++) {
+                var row=view.personal().get(page*27+i);
+                var item=Templates.material(row.item());
+                int max=(int)Math.min(Integer.MAX_VALUE,row.quantity());
+                menu.button(i,item,List.of(label(itemCount(item,row.quantity())),
+                        line("Пожертвувати: нагороди не буде",NamedTextColor.RED)),()->
+                    quantity(p,"Пожертвувати",item,max,1,"Це подарунок фонду, нагороди не буде",n->run(p,()->{
+                        store.fund(actor,pool,row.item(),n);
+                        return n;
+                    },value->p.sendMessage(Component.text("Пожертвувано фонду: ").append(itemCount(item,value)))),()->settlementFund(p,pool,page)));
+            }
+            menu.button(29,Material.HOPPER,"Покласти з руки на рахунок",
+                List.of("Щоб потім пожертвувати.","Здати замовлення можна в його картці."),()->{
+                    var hand=p.getInventory().getItemInMainHand();
+                    if (hand.getType().isAir()) throw new IllegalArgumentException("Візьми предмет у головну руку.");
+                    var item=hand.getType();
+                    transfer(p,item,hand.getAmount(),()->settlementFund(p,pool,page));
+                });
+            menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
+            if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->settlementFund(p,pool,page-1));
+            if ((page+1)*27<view.personal().size()) menu.button(35,Material.ARROW,"Далі",List.of(),()->settlementFund(p,pool,page+1));
+            menu.open(p);
+        });
+    }
+    private record FundView(List<OrderStore.Balance> stock,List<OrderStore.Balance> personal,
+                            List<OrderStore.Balance> used) {}
+
+    private void openSettlementBoard(Player p,String pool, Map<String,Integer> starterStock) {
+        run(p,()->{
+            store.registerSettlement(pool);
+            if (store.grantVillageStock(pool,starterStock)) rotation.refillPool(store,pool);
+            return pool;
+        },id->{if(p.isOnline())list(p,0,id);});
+    }
+
+    /** A board with no pool of its own offers the shared orders, never other villages'. */
+    private String sharedPool() { return rotation.pool().isEmpty() ? "system" : rotation.pool(); }
+
+    /** Sneaking with a wanted item hands the stack in at once; anything else opens the board. */
+    private void useBoard(Player p,Block board,String boundPool,Map<String,Integer> starterStock) {
+        String pool=boundPool==null?sharedPool():boundPool;
+        var hand=p.getInventory().getItemInMainHand();
+        var type=hand.getType();
+        if (!p.isSneaking() || type.isAir() || !hand.isSimilar(new ItemStack(type))) {
+            openSettlementBoard(p,pool,starterStock);return;
+        }
+        String viewer=actor(p);
+        run(p,()->{
+            store.registerSettlement(pool);
+            if (store.grantVillageStock(pool,starterStock)) rotation.refillPool(store,pool);
+            var wanted=visible(pool,viewer).stream()
+                .filter(o->o.spec().itemSubmission() && o.spec().itemKey().equals(type.name())).toList();
+            return new Matches(wanted,store.allowance(pool,viewer));
+        },found->{
+            var matches=found.orders();
+            if (!p.isOnline()) return;
+            if (matches.isEmpty()) {
+                p.sendMessage("Тут немає замовлення на цей предмет.");list(p,0,pool);return;
+            }
+            var chosen=tracking.get(p.getUniqueId());
+            var order=matches.stream().filter(o->chosen!=null && o.id()==chosen.id()).findFirst().orElse(matches.getFirst());
+            if (found.allowed()<1) {p.sendMessage("Сьогодні це поселення більше від тебе не прийме. Повернися пізніше.");return;}
+            quoteQuickHandIn(p,board,order,type);
+        });
+    }
+
+    private record Matches(List<OrderStore.Order> orders,int allowed) {}
+    private record Pending(Location board,long order,Material item,OrderStore.HandInQuote quote,long clicked) {}
+    private final Map<UUID,Pending> pending=new HashMap<>();
+
+    /** True on the second click. A held button repeats every 200 ms, which must not count as one. */
+    private boolean confirmed(Player p,Block board,OrderStore.Order order,Material item,OrderStore.HandInQuote quote) {
+        long now=System.currentTimeMillis();
+        var last=pending.get(p.getUniqueId());
+        boolean same=last!=null && last.board().equals(board.getLocation()) && last.order()==order.id()
+            && last.item()==item && last.quote().equals(quote) && now-last.clicked()<5000;
+        if (same && now-last.clicked()>400) {pending.remove(p.getUniqueId());return true;}
+        pending.put(p.getUniqueId(),new Pending(board.getLocation(),order.id(),item,quote,now));
+        if (!same) {
+            p.sendMessage(Component.text("#"+order.id()+" · Клікни ще раз: здати ",NamedTextColor.YELLOW)
+                .append(itemCount(item,quote.quantity())).append(rewardText(" · отримаєш ",quote.reward(),order.spec())));
+        }
+        return false;
+    }
+
+    private void quoteQuickHandIn(Player p,Block board,OrderStore.Order order,Material item) {
+        var hand=p.getInventory().getItemInMainHand();
+        if (!hand.isSimilar(new ItemStack(item))) return;
+        int amount=hand.getAmount();
+        String actor=actor(p);
+        run(p,()->store.quoteHandIn(order.id(),actor,amount),quote->{
+            if (!p.isOnline()) return;
+            var currentHand=p.getInventory().getItemInMainHand();
+            if (!currentHand.isSimilar(new ItemStack(item)) || currentHand.getAmount()!=amount) {
+                pending.remove(p.getUniqueId());
+                p.sendMessage("Стак змінився. Натисни дошку ще раз.");
+                return;
+            }
+            if (quote.quantity()<1) {
+                pending.remove(p.getUniqueId());
+                p.sendMessage("Цього внеску замало для виплати. Перевір залишок і добовий ліміт.");
+                return;
+            }
+            if (!confirmed(p,board,order,item,quote)) return;
+            try {
+                transfer(p,item,quote.quantity(),()->run(p,()->{
+                    var current=store.order(order.id());
+                    if (!open(current)) return new QuickResult(null,null);
+                    var updated=store.quoteHandIn(order.id(),actor,quote.quantity());
+                    if (!updated.equals(quote)) return new QuickResult(null,updated);
+                    return new QuickResult(give(order.id(),actor,current.spec().kind(),quote.quantity()),null);
+                },result->{
+                    if (result.given()!=null) {announce(p,result.given());return;}
+                    p.sendMessage("Умови змінилися. Предмети на «Моєму рахунку».");
+                    if (result.updated()!=null && result.updated().quantity()>0)
+                        p.sendMessage(Component.text("Нова пропозиція для #"+order.id()+": ")
+                            .append(itemCount(item,result.updated().quantity()))
+                            .append(rewardText(" · отримаєш ",result.updated().reward(),order.spec())));
+                }));
+            } catch (IllegalArgumentException error) {report(p,error);}
+        });
+    }
+    private record QuickResult(Given given,OrderStore.HandInQuote updated) {}
+
+    /** Moves the held stack to the account and straight on into the order. */
+    private void handIn(Player p,OrderStore.Order order) {
+        var item=Templates.material(order.spec().itemKey());
+        String actor=actor(p);
+        // Ask first: items that would earn nothing must not leave the hand (except unstackables accumulating on account).
+        runRead(p,()->{
+            var current=store.order(order.id());
+            return new long[]{store.minimum(current,actor),store.allowance(current.pool(),actor),
+                open(current)?current.spec().goal()-current.done():0,store.quantity(actor,item.name())};
+        },limits->{
+            if (!p.isOnline()) return;
+            int least=(int)limits[0], allowed=(int)limits[1], remaining=(int)limits[2];
+            int onAccount=(int)Math.min(Integer.MAX_VALUE,limits[3]);
+            if (remaining<1) {p.sendMessage("Це замовлення вже закрите. Предмети залишилися в тебе.");return;}
+            if (allowed<1) {p.sendMessage("Сьогодні це поселення більше від тебе не прийме. Повернися пізніше.");return;}
+            var hand=p.getInventory().getItemInMainHand();
+            if (!hand.isSimilar(new ItemStack(item))) {
+                p.sendMessage(Component.text("Візьми в головну руку: ").append(Component.translatable(item.translationKey())));return;
+            }
+            int held=hand.getAmount();
+            int combined=Math.min(allowed,Math.min(held+onAccount,remaining));
+            if (combined<1) return;
+            if (combined>=least) {
+                int toDeposit=Math.min(held,Math.max(0,combined-onAccount));
+                if (toDeposit>0) {
+                    try { transfer(p,item,toDeposit,()->submitCombined(p,order,combined)); }
+                    catch (IllegalArgumentException error) { report(p,error); }
+                } else {
+                    submitCombined(p,order,combined);
+                }
+                return;
+            }
+            if (item.getMaxStackSize()<least && held+onAccount<=remaining && held+onAccount<=allowed) {
+                int total=onAccount+held;
+                try {
+                    transfer(p,item,held,()->p.sendMessage(Component.text("Покладено на «Мій рахунок» ("
+                        +total+"/"+least+" для нагороди). Здай ще "+(least-total)+".",NamedTextColor.YELLOW)));
+                } catch (IllegalArgumentException error) { report(p,error); }
+                return;
+            }
+            p.sendMessage(allowed<least ? "Сьогодні тут можна здати ще "+allowed+", а для нагороди треба "+least+"." : "Замало для нагороди: потрібно щонайменше "+least+".");
+        });
+    }
+    private void submitCombined(Player p,OrderStore.Order order,int wanted) {
+        String actor=actor(p);
+        run(p,()->{
+            var current=store.order(order.id());
+            int n=Math.min(wanted,store.available(current,actor,false));
+            return n>0 ? give(order.id(),actor,current.spec().kind(),n) : new Given(0,0,current,null);
+        },given->{
+            if (given.amount()<1) {p.sendMessage("Замовлення вже заповнене. Предмети лежать на «Моєму рахунку».");return;}
+            announce(p,given);
+        });
+    }
+
+    /** While a player looks at a board or bell, the action bar lists what it asks for. */
+    private boolean preview(Player p) {
+        var block=p.getTargetBlockExact(5);
+        if (block==null) return false;
+        String pool;
+        boolean isSign=false;
+        if (block.getType()==Material.BELL && plugin.getConfig().getBoolean("orders.village-bells", true)
+                && block.getState() instanceof Bell bell) {
+            pool=bell.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
+            if (pool==null) {
+                long nowMs=System.currentTimeMillis();
+                var loc=block.getLocation();
+                var cached=bellPools.get(loc);
+                if (cached==null || nowMs>cached.untilMs()) {
+                    var village=VillageFunds.find(block);
+                    cached=village==null ? new CachedPool("",nowMs+5_000L) : new CachedPool(village.pool(),Long.MAX_VALUE);
+                    bellPools.put(loc,cached);
+                }
+                pool=cached.pool();
+            }
+            if (pool.isEmpty()) pool=null;
+        } else if (block.getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
+            pool=sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
+            isSign=true;
+        } else return false;
+        String local=pool==null?sharedPool():pool;
+        String viewer=actor(p);
+        boolean signHint=isSign;
+        runRead(p,()->visible(local,viewer),rows->{
+            if (!p.isOnline()) return;
+            if (rows.isEmpty()) {
+                p.sendActionBar(Component.text(signHint
+                    ? "Замовлень поки немає. Натисни ПКМ, щоб відкрити дошку."
+                    : "Замовлень поки немає. Присядь і натисни, щоб відкрити дошку."));
+                return;
+            }
+            Component text=Component.empty();
+            for (int i=0;i<Math.min(3,rows.size());i++) {
+                var o=rows.get(i);var target=targetName(o.spec());
+                if (i>0) text=text.append(Component.text("  |  ",NamedTextColor.DARK_GRAY));
+                text=text.append(target!=null?target:Component.text(o.spec().title()))
+                    .append(Component.text(" "+o.done()+"/"+o.spec().goal(),NamedTextColor.YELLOW));
+            }
+            if (rows.size()>3) text=text.append(Component.text("  і ще "+(rows.size()-3),NamedTextColor.GRAY));
+            p.sendActionBar(text);
+        });
+        return true;
+    }
+
+    private void details(Player p, long id, String backPool) {
+        runRead(p, () -> store.order(id), order -> {
+            if (!p.isOnline()) return;
+            if (!open(order)) { p.sendMessage("Замовлення закрите."); list(p,0,backPool); return; }
+            var menu = new OrdersMenu("Замовлення #" + id,27);
+            menu.button(4,Material.PAPER,describe(order),null);
+            if (order.spec().kind()==Spec.Kind.DELIVER) {
+                boolean start=at(p,order.spec().origin()), end=at(p,order.spec().destination());
+                menu.button(13,end?Material.BARREL:start?Material.MINECART:Material.COMPASS,
+                    end?"Здати":start?"Завантажити":"Вести",
+                    end ? List.of("Здати привезений вантаж із накладної")
+                        : start ? List.of("Взяти вантаж у дорогу на місці відправлення")
+                        : List.of("Увімкнути стрілку-компас до точки маршруту"),
+                    ()->{p.closeInventory();haul(p,order);});
+            } else if (order.spec().itemSubmission()) {
+                menu.button(13,Material.HOPPER,"Здати",
+                    List.of("Спершу бере звичайний предмет із руки,","інакше — з «Мого рахунку»"),
+                    ()->{p.closeInventory();deliverItems(p,order);});
+            } else {
+                var active=tracking.get(p.getUniqueId());
+                if (active!=null && active.id()==order.id()) {
+                    menu.button(13,Material.COMPASS,"Виконується",List.of("Це завдання вже відстежується"),p::closeInventory);
+                } else {
+                    menu.button(13,Material.COMPASS,"Виконувати",
+                        active!=null && open(active)
+                            ? List.of("Увімкнути відстеження завдання","Замість: "+active.spec().title())
+                            : List.of("Увімкнути відстеження цього завдання"),
+                        ()->{p.closeInventory();select(p,order);survey(p);});
+                }
+            }
+            menu.button(22,Material.OAK_SIGN,"До дошки",List.of("Повернутися до списку замовлень"),()->list(p,0,backPool));
+            menu.button(26,Material.CHEST,"Мій рахунок",List.of("Забрати нагороди або внесені предмети"),()->wallet(p,0,backPool));
+            menu.open(p);
+            survey(p);
+        });
+    }
+
+    private void wallet(Player p,int page,String backPool) {
+        String owner=actor(p);
+        runRead(p,()->store.wallet(owner),rows->{
+            if (!p.isOnline()) return;
+            var menu=new OrdersMenu("Мій рахунок · "+(page+1),36);
+            for (int i=0; i<27 && page*27+i<rows.size(); i++) {
+                var row=rows.get(page*27+i);
+                var material=Templates.material(row.item());
+                menu.button(i,material,List.of(label(itemCount(material,row.quantity()))),()->{
+                    int take=(int)Math.min(row.quantity(),Math.min(material.getMaxStackSize(),space(p,material)));
+                    if (take<1) {p.sendMessage("В інвентарі немає місця.");return;}
+                    transfer(p,material,-take,()->wallet(p,page,backPool));
+                });
+            }
+            if (rows.isEmpty()) menu.button(13,Material.PAPER,"Рахунок порожній",List.of("Тут з’являться внесені предмети та нагороди."),null);
+            if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->wallet(p,page-1,backPool));
+            if ((page+1)*27<rows.size()) menu.button(35,Material.ARROW,"Далі",List.of(),()->wallet(p,page+1,backPool));
+            menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,backPool));
+            if (!rows.isEmpty()) menu.button(33,Material.CHEST,"Забрати все",List.of("Скільки вміститься в інвентар"),
+                ()->{p.closeInventory();claimAll(p,0);});
+            menu.open(p);
+        });
+    }
+
+    private static int space(Player p,Material item) {
+        var plain=new ItemStack(item);int space=0;
+        for (var stack:p.getInventory().getStorageContents()) {
+            if (stack==null || stack.getType().isAir()) space+=plain.getMaxStackSize();
+            else if (stack.isSimilar(plain)) space+=plain.getMaxStackSize()-stack.getAmount();
+        }
+        return space;
+    }
+
+    /** One stack per transfer, each started when the previous one has arrived. */
+    private void claimAll(Player p,int taken) {
+        String owner=actor(p);
+        run(p,()->store.wallet(owner),rows->{
+            if (!p.isOnline()) return;
+            for (var row:rows) {
+                var item=Templates.material(row.item());
+                int n=(int)Math.min(row.quantity(),Math.min(item.getMaxStackSize(),space(p,item)));
+                if (n<1) continue;
+                try {transfer(p,item,-n,()->claimAll(p,taken+n));} catch (IllegalArgumentException error) {report(p,error);}
+                return;
+            }
+            p.sendMessage("Забрано предметів: "+taken+"."+(rows.isEmpty()?"":" Решта лишилася на рахунку: в інвентарі немає місця."));
+        });
+    }
+
+    private void quantity(Player p,String title,Material item,int max,int n,String warning,java.util.function.IntConsumer confirm,Runnable back) {
+        var menu=new OrdersMenu(title,27);
+        menu.button(4,item,List.of(label(itemCount(item,n)),line("Доступно: "+max,NamedTextColor.GRAY)),null);
+        int[] slots={9,10,11,15,16,17}, steps={-16,-8,-1,1,8,16};
+        for (int i=0;i<steps.length;i++) {
+            int next=(int)Math.clamp((long)n+steps[i],1,max);
+            menu.button(slots[i],Material.PAPER,(steps[i]>0?"+":"")+steps[i],List.of(),()->quantity(p,title,item,max,next,warning,confirm,back));
+        }
+        menu.button(13,Material.CHEST,"Максимум · "+max,List.of(),()->quantity(p,title,item,max,max,warning,confirm,back));
+        menu.button(18,Material.ARROW,"Назад",List.of(),back);
+        var lines=new ArrayList<Component>();
+        lines.add(label(Component.text("Підтвердити · "+n)));
+        lines.add(line(title+" · ",NamedTextColor.GRAY).append(itemName(item)));
+        if (warning!=null) lines.add(line(warning,NamedTextColor.RED));
+        menu.button(22,Material.LIME_DYE,lines,()->{
+            p.closeInventory();
+            confirm.accept(n);
+        });
+        menu.open(p);
+    }
+
+    @EventHandler(priority=EventPriority.HIGHEST) public void click(InventoryClickEvent e) {
+        if (!(e.getView().getTopInventory().getHolder() instanceof OrdersMenu menu)) return;
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player p) || (e.getClick()!=ClickType.LEFT && e.getClick()!=ClickType.RIGHT)) return;
+        var action=menu.action(e.getRawSlot());
+        if (action!=null) main(()->{
+            if (!p.isOnline() || p.getOpenInventory().getTopInventory().getHolder()!=menu) return;
+            try {action.run();} catch (IllegalArgumentException error) {report(p,error);}
+        });
+    }
+    @EventHandler public void drag(InventoryDragEvent e) {
+        if (e.getView().getTopInventory().getHolder() instanceof OrdersMenu) e.setCancelled(true);
+    }
+    @EventHandler(priority=EventPriority.HIGH) public void interactWithBoard(PlayerInteractEvent e) {
+        if (e.getAction()!=Action.RIGHT_CLICK_BLOCK || e.getClickedBlock()==null) return;
+        if (e.useInteractedBlock()==Event.Result.DENY) return;
+        var p=e.getPlayer();
+        var order=tracking.get(p.getUniqueId());
+        boolean hauling=p.isSneaking() && order!=null && open(order) && order.spec().kind()==Spec.Kind.DELIVER;
+        // With cargo at the destination the gesture hands it over, on a board or bell too.
+        if (hauling && carried.getOrDefault(p.getUniqueId(),0)>0 && at(p,order.spec().destination())) {
+            e.setCancelled(true);
+            if (e.getHand()==EquipmentSlot.HAND) unload(p,order);
+            return;
+        }
+        // At the origin with no cargo yet (empty hand or delivery item), sneak+click loads cargo even on a bell or sign.
+        if (hauling && carried.getOrDefault(p.getUniqueId(),0)==0 && at(p,order.spec().origin())) {
+            var hand=p.getInventory().getItemInMainHand();
+            if (hand.getType().isAir() || hand.isSimilar(new ItemStack(Templates.material(order.spec().itemKey())))) {
+                e.setCancelled(true);
+                if (e.getHand()==EquipmentSlot.HAND) load(p,order);
+                return;
+            }
+        }
+        if (e.getClickedBlock().getType()==Material.BELL && plugin.getConfig().getBoolean("orders.village-bells", true)) {
+            if (p.isSneaking()) {
+                e.setCancelled(true);
+                if (e.getHand()==EquipmentSlot.HAND && e.getClickedBlock().getState() instanceof Bell bell) {
+                    String local=bell.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
+                    var village=local==null?VillageFunds.find(e.getClickedBlock()):null;
+                    if (village==null) useBoard(p,e.getClickedBlock(),local,Map.of());
+                    else {
+                        var starter=plugin.getConfig().getBoolean("orders.village-starter-stock",true)
+                            ? VillageFunds.starterStock(bell.getWorld(),village) : Map.<String,Integer>of();
+                        // Queued ahead of the board's own work on the same database thread.
+                        run(p,()->{
+                            store.adoptPool(village.legacyPool(),village.pool());
+                            if (store.registerVillageTrade(village.pool(),VillageFunds.trade(village))) {
+                                store.grantVillageStock(village.pool(),starter);
+                                rotation.introduceVillageTrade(store,village.pool());
+                            }
+                            return null;
+                        },unused->{});
+                        useBoard(p,e.getClickedBlock(),village.pool(),starter);
+                    }
+                }
+            } else if (e.getHand()==EquipmentSlot.HAND) {
+                p.sendActionBar(net.kyori.adventure.text.Component.text("Замовлення: присядь і натисни на дзвін"));
+            }
+            return;
+        }
+        if (e.getHand()!=EquipmentSlot.HAND) return;
+        if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
+            e.setCancelled(true);
+            useBoard(p,e.getClickedBlock(),sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING),Map.of());
+            return;
+        }
+        if (!hauling || !at(p,order.spec().origin())) return;
+        var hand=p.getInventory().getItemInMainHand();
+        if (!hand.getType().isAir() && !hand.isSimilar(new ItemStack(Templates.material(order.spec().itemKey())))) return;
+        e.setCancelled(true);
+        load(p,order);
+    }
+
+    private void recover(Player p) {
+        UUID uuid=p.getUniqueId();String actor=uuid.toString();
+        if(failedSaves.contains(uuid)){p.sendMessage("Увійдіть повторно для звірки збережених даних.");return;}
+        if(!transfers.add(uuid))return;
+        String last=p.getPersistentDataContainer().get(receipt,PersistentDataType.STRING);
+        submit(()->{
+            var pending=store.pending(actor);
+            if(pending!=null)store.resolve(pending,pending.token().equals(last));
+            return pending!=null;
+        },had->{transfers.remove(uuid);if(had && p.isOnline())p.sendMessage("Предметний рахунок звірено.");},
+        e->{transfers.remove(uuid);report(p,e);});
+    }
+    private void transfer(Player p,Material item,int delta) { transfer(p,item,delta,null); }
+    /** then runs only when the items really moved; it replaces the usual transfer message. */
+    private void transfer(Player p,Material item,int delta,Runnable then) {
+        if(item.isAir() || Math.abs((long)delta)>item.getMaxStackSize())
+            throw new IllegalArgumentException("Одна операція переносить до одного стека.");
+        UUID uuid=p.getUniqueId();String actor=uuid.toString();
+        if(failedSaves.contains(uuid))throw new IllegalArgumentException("Увійдіть повторно для звірки збережених даних.");
+        if(!transfers.add(uuid))throw new IllegalArgumentException("Дочекайтеся звірки рахунку.");
+        submit(()->store.prepare(actor,item.name(),delta),t->{
+            boolean applied=false;
+            if(p.isOnline()){
+                PlayerInventory inv=p.getInventory();
+                var plain=new ItemStack(item);var hand=inv.getItemInMainHand();
+                if(delta>0 && hand.isSimilar(plain) && hand.getAmount()>=delta){
+                    var left=hand.clone();left.setAmount(hand.getAmount()-delta);
+                    inv.setItemInMainHand(left.getAmount()==0?null:left);applied=true;
+                } else if(delta<0){
+                    int wanted=-delta;
+                    ItemStack[] slots=inv.getStorageContents();
+                    int space=0;
+                    for(var stack:slots) {
+                        if(stack==null || stack.getType().isAir())space+=plain.getMaxStackSize();
+                        else if(stack.isSimilar(plain))space+=plain.getMaxStackSize()-stack.getAmount();
+                    }
+                    if(space>=wanted){plain.setAmount(wanted);inv.addItem(plain);applied=true;}
+                }
+                if(applied){
+                    // Inventory and receipt go into the same persisted player snapshot.
+                    p.getPersistentDataContainer().set(receipt,PersistentDataType.STRING,t.token());
+                    try { p.saveData(); }
+                    catch(RuntimeException ex) {
+                        failedSaves.add(uuid);transfers.remove(uuid);logFailure(ex);
+                        p.sendMessage("Помилка збереження. Увійдіть повторно для звірки.");
+                        return;
+                    }
+                }
+            }
+            boolean saved=applied;
+            submit(()->{store.resolve(t,saved);return saved;},v->{
+                transfers.remove(uuid);
+                if(v && then!=null) then.run();
+                else if(p.isOnline()) {
+                    if (v) p.sendMessage(Component.text(delta>0?"Покладено на «Мій рахунок»: ":"Забрано з рахунку: ").append(itemCount(item,Math.abs(delta))));
+                    else p.sendMessage("Переказ скасовано. Перевірте звичайні предмети в руці або вільне місце.");
+                }
+            },e->{transfers.remove(uuid);report(p,e);});
+        },e->{transfers.remove(uuid);report(p,e);});
+    }
+}
