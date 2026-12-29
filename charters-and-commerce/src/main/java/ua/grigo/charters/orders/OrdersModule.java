@@ -249,7 +249,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private record PoolDetail(boolean settlement, VillageTrade trade, OrderRotation.Workshop workshop,
                               long completedBatches, List<OrderStore.Balance> stock, List<OrderStore.Order> openOrders,
-                              OrderStore.JournalSummary journal) {}
+                              OrderStore.JournalSummary journal,
+                              List<OrderStore.Balance> used, Map<String,Integer> needs, long nextUse) {}
     private static Component clickablePool(String id) {
         return Component.text(id, NamedTextColor.AQUA)
             .clickEvent(ClickEvent.copyToClipboard(id))
@@ -271,13 +272,20 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 store.completedBatchCount(targetPool),
                 store.wallet(OrderStore.fund(targetPool)),
                 store.openOrdersInPool(targetPool),
-                store.journalSummary(targetPool)
+                store.journalSummary(targetPool),
+                store.consumed(targetPool), rotation.needs(store, targetPool), rotation.nextUse(store, targetPool)
             ), detail -> {
                 String profileTag = detail.trade() == null ? "" : " · профіль: " + detail.trade().name();
                 s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
                     .append(clickablePool(targetPool))
                     .append(Component.text((detail.settlement() ? " [село]" : " [фонд]") + profileTag, NamedTextColor.DARK_GRAY)));
                 s.sendMessage(Component.text("Запаси: " + stockSummary(detail.stock()), NamedTextColor.GRAY));
+                if (!detail.used().isEmpty())
+                    s.sendMessage(Component.text("Витрачено за добу: " + stockSummary(detail.used()), NamedTextColor.GRAY));
+                if (detail.nextUse() > 0)
+                    s.sendMessage(Component.text("Наступні витрати · " + timeLeft(detail.nextUse() - Instant.now().getEpochSecond()) + ": "
+                        + stockSummary(detail.needs().entrySet().stream()
+                            .map(e -> new OrderStore.Balance(e.getKey(), e.getValue())).toList()), NamedTextColor.GRAY));
                 if (detail.workshop() != null) {
                     var w = detail.workshop();
                     String wState = w.batch() != null
@@ -362,6 +370,43 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             }
         });
     }
+    /** Measures a round of docs/ORDER-ALPHA-PLAYTEST.uk.md. The testers are told nothing, so as not to prompt them. */
+    private void playtest(CommandSender s,String[] args) {
+        admin(s);
+        if (args.length==1) {
+            runRead(s,store::playtest,round->{
+                if (round==null) {s.sendMessage("Раундів ще не було. /orders playtest start <нік> [нік…]");return;}
+                s.sendMessage(Component.text("Раунд #"+round.id()+" · варіант "+round.variant()+" · "
+                    +(round.over()?"завершено":"триває, минуло "+round.elapsed()+" с з "+Playtest.SECONDS),NamedTextColor.GOLD));
+                for (var tester:round.testers()) {
+                    String row=tester.row(round.variant());
+                    s.sendMessage(Component.text(row,NamedTextColor.WHITE).clickEvent(ClickEvent.copyToClipboard(row))
+                        .hoverEvent(HoverEvent.showText(Component.text("Натисни, щоб скопіювати рядок таблиці"))));
+                }
+                s.sendMessage(Component.text("Дошка / перша здача / закриття · повернення / новий внесок · виконаних потреб / сіл, час у секундах",NamedTextColor.DARK_GRAY));
+                s.sendMessage(Component.text("Другий матеріал в одному селі: "+(round.other()<0?"ні":"так, "+round.other()+" с")
+                    +" · партій: "+round.batches()+(round.ready()<0?"":", перша готова на "+round.ready()+" с"),NamedTextColor.AQUA));
+            });
+            return;
+        }
+        if (!args[1].equalsIgnoreCase("start") || args.length<3)
+            throw new IllegalArgumentException("Новий раунд: /orders playtest start <нік> [нік…]. Звіт: /orders playtest");
+        if (rotation.candidates().isEmpty()) throw new IllegalArgumentException("Для порівняння ввімкніть orders.rotation.");
+        var testers=new LinkedHashMap<String,String>();
+        for (int i=2;i<args.length;i++) {
+            var tester=Bukkit.getPlayerExact(args[i]);
+            if (tester==null) throw new IllegalArgumentException("Гравця немає на сервері: "+args[i]);
+            testers.put(actor(tester),tester.getName());
+            // A board opened before the start would hide when this tester first looked at it.
+            if (tester.getOpenInventory().getTopInventory().getHolder() instanceof OrdersMenu) tester.closeInventory();
+        }
+        String variant=rotation.hasCarpentry(VillageTrade.TAIGA)?"B":"A";
+        run(s,()->store.startPlaytest(variant,testers),used->{
+            s.sendMessage(Component.text("Почався раунд на "+Playtest.SECONDS/60+" хв · варіант "+variant+" · "
+                +String.join(", ",testers.values())+". Звіт: /orders playtest",NamedTextColor.GOLD));
+            if (used) s.sendMessage(Component.text("У базі вже є внески або партії. Для чесного порівняння візьміть свіжу копію знімка.",NamedTextColor.RED));
+        });
+    }
     private static Player player(CommandSender s) {
         if(s instanceof Player p) return p;
         throw new IllegalArgumentException("Команда доступна гравцю.");
@@ -376,10 +421,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
                     s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
                     s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
-                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · debug [фонд] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · debug [фонд] · playtest [start <нік>…] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
                 }
                 case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
                 case "debug" -> debug(s, args.length > 1 ? pool(args[1]) : null);
+                case "playtest" -> playtest(s, args);
                 case "list" -> list(player(s),0,args.length>1?pool(args[1]):null);
                 case "info","track" -> {
                     long id=positive(arg(args,1));
@@ -457,12 +503,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
                 "deposit", "wallet", "claim", "recover", "fund", "balance"));
             if (s.hasPermission("orders.admin")) {
-                list.addAll(List.of("templates", "debug", "seed", "publish", "cancel", "board"));
+                list.addAll(List.of("templates", "debug", "playtest", "seed", "publish", "cancel", "board"));
             }
             String prefix = args[0].toLowerCase(Locale.ROOT);
             return list.stream().filter(x -> x.startsWith(prefix)).toList();
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
+        // null lets the server suggest player names.
+        if ("playtest".equals(sub)) return !s.hasPermission("orders.admin") ? List.of() : args.length == 2 ? List.of("start") : null;
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
             if (List.of("list", "balance", "fund", "debug", "seed", "board").contains(sub)) {
@@ -940,16 +988,23 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
 
     private void settlementFund(Player p,String pool,int page) {
         String actor=actor(p);
-        runRead(p,()->new FundView(store.wallet(OrderStore.fund(pool)),store.wallet(actor),store.consumed(pool)), view->{
+        runRead(p,()->new FundView(store.wallet(OrderStore.fund(pool)),store.wallet(actor),store.consumed(pool),
+            rotation.needs(store,pool),rotation.nextUse(store,pool)), view->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Запаси й пожертви",36);
             var stock=new ArrayList<Component>();
             stock.add(label(Component.text("Вільні запаси фонду")));
             if (p.hasPermission("orders.admin")) stock.add(line("ID: "+pool,NamedTextColor.DARK_GRAY));
             if (view.stock().isEmpty()) stock.add(line("Вільних запасів немає.",NamedTextColor.GRAY));
-            view.stock().stream().limit(10).forEach(row->
-                stock.add(line("",NamedTextColor.GRAY).append(itemCount(Templates.material(row.item()),row.quantity()))));
+            // What the settlement is about to use up comes first, so that a long list does not hide it.
+            var needs=view.nextUse()>0?view.needs():Map.<String,Integer>of();
+            view.stock().stream().sorted(Comparator.comparing(row->!needs.containsKey(row.item()))).limit(10).forEach(row->{
+                var text=line("",NamedTextColor.GRAY).append(itemCount(Templates.material(row.item()),row.quantity()));
+                stock.add(needs.containsKey(row.item()) ? text.append(line(" · піде "+needs.get(row.item()),NamedTextColor.YELLOW)) : text);
+            });
             if (view.stock().size()>10) stock.add(line("Ще видів: "+(view.stock().size()-10),NamedTextColor.GRAY));
+            if (!needs.isEmpty()) stock.add(line("Наступні витрати громади · "
+                +timeLeft(view.nextUse()-Instant.now().getEpochSecond()),NamedTextColor.YELLOW));
             if (!view.used().isEmpty()) {
                 stock.add(line("Громада витратила за добу",NamedTextColor.YELLOW));
                 view.used().stream().limit(8).forEach(row->
@@ -981,12 +1036,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
     private record FundView(List<OrderStore.Balance> stock,List<OrderStore.Balance> personal,
-                            List<OrderStore.Balance> used) {}
+                            List<OrderStore.Balance> used,Map<String,Integer> needs,long nextUse) {}
 
     private void openSettlementBoard(Player p,String pool, Map<String,Integer> starterStock) {
+        String viewer=actor(p);
         run(p,()->{
             store.registerSettlement(pool);
             if (store.grantVillageStock(pool,starterStock)) rotation.refillPool(store,pool);
+            store.visit(viewer,pool);
             return pool;
         },id->{if(p.isOnline())list(p,0,id);});
     }
@@ -1008,6 +1065,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (store.grantVillageStock(pool,starterStock)) rotation.refillPool(store,pool);
             var wanted=visible(pool,viewer).stream()
                 .filter(o->o.spec().itemSubmission() && o.spec().itemKey().equals(type.name())).toList();
+            if (wanted.isEmpty()) store.visit(viewer,pool);
             return new Matches(wanted,store.allowance(pool,viewer));
         },found->{
             var matches=found.orders();

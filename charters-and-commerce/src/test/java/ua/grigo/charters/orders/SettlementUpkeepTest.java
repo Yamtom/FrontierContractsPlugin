@@ -63,6 +63,10 @@ class SettlementUpkeepTest {
             return null;
         });
     }
+    /** Free stock and what open cards have reserved. */
+    private long owned(String item) throws Exception {
+        return db.quantity(FUND,item)+db.reservedRewards(POOL,item,false);
+    }
     /** One player hands in whatever the board asks until it has been empty for longer than a carpentry batch. */
     private void saturate(OrderRotation rotation) throws Exception {
         for (int step=0,empty=0; empty<12; step++) {
@@ -214,6 +218,51 @@ class SettlementUpkeepTest {
         assertEquals(before,db.balances(FUND));
         time.now+=DAY;
         db.transaction(()->{assertTrue(db.upkeepDue(POOL,DAY));return null;});
+    }
+
+    @Test void theForecastIsExactlyWhatTheSettlementUsesNext() throws Exception {
+        var rotation=rotation(DAILY,300);
+        village(VillageTrade.TAIGA,Map.of("COBBLESTONE",128,"OAK_LOG",125,"SPRUCE_PLANKS",17,"WHEAT",57,"DIRT",5));
+        refresh(rotation);
+        var forecast=rotation.needs(db,POOL);
+        assertFalse(forecast.isEmpty());
+        assertFalse(forecast.containsKey("DIRT"));
+        assertEquals(time.now+DAY,rotation.nextUse(db,POOL));
+        assertEquals(List.of(),db.consumed(POOL),"looking at the forecast uses nothing");
+        time.now=rotation.nextUse(db,POOL)-1;
+        refresh(rotation);
+        assertEquals(forecast,rotation.needs(db,POOL));
+        assertEquals(List.of(),db.consumed(POOL));
+        time.now++;
+        refresh(rotation);
+        var used=new TreeMap<String,Integer>();
+        for (var row:db.consumed(POOL)) used.put(row.item(),(int)row.quantity());
+        assertEquals(forecast,used);
+        assertEquals(time.now+DAY,rotation.nextUse(db,POOL));
+    }
+
+    @Test void aClockOnceSetAheadStopsNeitherTheIncomeNorTheWorkshop() throws Exception {
+        var income=new OrderRotation.Income(DAY,Map.of("WHEAT",new OrderRotation.Stock(8,32)));
+        var rotation=new OrderRotation("system",2,CATALOG,income,0,300,OrderRotation.Upkeep.NONE);
+        time.now+=365*DAY;
+        village(VillageTrade.TAIGA,Map.of("SPRUCE_LOG",4));
+        refresh(rotation);
+        assertNotNull(db.pendingBatch(POOL));
+        time.now-=365*DAY;
+        refresh(rotation);
+        assertNull(db.pendingBatch(POOL));
+        assertEquals(1,db.completedBatchCount(POOL));
+        assertEquals(16,owned("SPRUCE_PLANKS"));
+        assertEquals(0,owned("WHEAT"),"the wrong date only restarts the period");
+        time.now+=DAY-1;
+        refresh(rotation);
+        assertEquals(0,owned("WHEAT"));
+        time.now++;
+        refresh(rotation);
+        assertEquals(8,owned("WHEAT"));
+        refresh(rotation);
+        assertEquals(8,owned("WHEAT"));
+        assertEquals(1,db.completedBatchCount(POOL));
     }
 
     @Test void incomeAboveASmallGoalDoesNotSilenceTheBoard() throws Exception {

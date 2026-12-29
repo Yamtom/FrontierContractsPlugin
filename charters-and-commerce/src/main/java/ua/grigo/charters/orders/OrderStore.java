@@ -214,6 +214,10 @@ final class OrderStore implements AutoCloseable {
                 """);
             s.executeUpdate("CREATE INDEX IF NOT EXISTS economy_journal_pool ON economy_journal(pool,utc,id)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS economy_journal_kind ON economy_journal(kind,utc)");
+            // Filled only while an administrator measures a playtest round.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_visits(id INTEGER PRIMARY KEY,round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,pool TEXT NOT NULL,utc INTEGER NOT NULL)");
             s.execute("PRAGMA user_version=5");
             db.commit();
             db.setAutoCommit(true);
@@ -634,11 +638,12 @@ final class OrderStore implements AutoCloseable {
     /** Settle even empty or disabled pools. The recipe and deadline were fixed at debit time. */
     void finishBatches() throws SQLException {
         long time=now();
+        // As with paid jobs, a start in the future was written by a wrong system clock.
         var due=query("""
-            SELECT * FROM workshop_batches WHERE completed_at IS NULL AND ready_at<=? ORDER BY ready_at,batch_id
-            """,OrderStore::batch,time);
+            SELECT * FROM workshop_batches WHERE completed_at IS NULL AND (ready_at<=? OR started_at>?) ORDER BY ready_at,batch_id
+            """,OrderStore::batch,time,time);
         for (var batch:due) {
-            if (update("UPDATE workshop_batches SET completed_at=? WHERE batch_id=? AND completed_at IS NULL",
+            if (update("UPDATE workshop_batches SET completed_at=max(?,ready_at) WHERE batch_id=? AND completed_at IS NULL",
                     time,batch.id())==1) {
                 credit(fund(batch.pool()),batch.output(),batch.produced());
                 appendJournal("wb:credit:"+batch.id(),batch.pool(),"",JournalKind.WORKSHOP_CREDIT,batch.id(),batch.output(),batch.produced(),"workshop_complete");
@@ -665,6 +670,7 @@ final class OrderStore implements AutoCloseable {
         update("DELETE FROM village_income WHERE pool=?",old);
         update("UPDATE consumption SET pool=? WHERE pool=?",pool,old);
         update("DELETE FROM village_upkeep WHERE pool=?",old);
+        update("UPDATE playtest_visits SET pool=? WHERE pool=?",pool,old);
         update("INSERT OR IGNORE INTO village_trade SELECT ?,profile FROM village_trade WHERE pool=?",pool,old);
         update("DELETE FROM village_trade WHERE pool=?",old);
         update("DELETE FROM settlement_funds WHERE pool=?",old);
@@ -701,11 +707,12 @@ final class OrderStore implements AutoCloseable {
     List<Order> openOrdersInPool(String pool) throws SQLException {
         return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? ORDER BY id", this::row, now(), pool);
     }
-    /** Missed periods do not pile up; a pool seen for the first time starts its first period now. */
+    /** Missed periods do not pile up; a pool seen for the first time, or dated by a wrong clock, starts its first period now. */
     void income(String pool,OrderRotation.Income income) throws SQLException {
         var last=query("SELECT last FROM village_income WHERE pool=?",r -> r.getLong(1),pool);
-        if (!last.isEmpty() && now()-last.getFirst()<income.periodSeconds()) return;
-        if (!last.isEmpty()) for (var entry:income.items().entrySet()) {
+        long age=last.isEmpty() ? -1 : now()-last.getFirst();
+        if (age>=0 && age<income.periodSeconds()) return;
+        if (age>=0) for (var entry:income.items().entrySet()) {
             var stock=entry.getValue();
             long room=stock.cap()-quantity(fund(pool),entry.getKey());
             if (room>0) credit(fund(pool),entry.getKey(),Math.min(room,stock.amount()));
@@ -738,6 +745,75 @@ final class OrderStore implements AutoCloseable {
     List<Balance> consumed(String pool) throws SQLException {
         return query("SELECT item,sum(n) FROM consumption WHERE pool=? AND utc>? AND utc<=? GROUP BY item ORDER BY item",
             r -> new Balance(r.getString(1),r.getLong(2)),pool,now()-86400,now());
+    }
+    /** Returns true if this database already holds hand-ins or batches, which would skew the comparison. */
+    boolean startPlaytest(String variant,Map<String,String> players) throws SQLException {
+        boolean used=number("SELECT EXISTS(SELECT 1 FROM ledger) OR EXISTS(SELECT 1 FROM workshop_batches)")!=0;
+        update("INSERT INTO playtest_rounds(variant,started_at) VALUES(?,?)",variant,now());
+        long id=number("SELECT last_insert_rowid()");
+        for (var player:players.entrySet())
+            update("INSERT INTO playtest_players VALUES(?,?,?)",id,player.getKey(),player.getValue());
+        return used;
+    }
+    /** Remembers that a tester opened a board during the current round; does nothing for anyone else. */
+    void visit(String actor,String pool) throws SQLException {
+        update("""
+            INSERT INTO playtest_visits(round_id,actor,pool,utc)
+            SELECT r.round_id,p.actor,?,? FROM playtest_rounds r JOIN playtest_players p ON p.round_id=r.round_id
+            WHERE r.round_id=(SELECT max(round_id) FROM playtest_rounds) AND p.actor=? AND ? BETWEEN r.started_at AND r.started_at+?
+            """,pool,now(),actor,now(),Playtest.SECONDS);
+    }
+    private long since(long from,String sql,Object... args) throws SQLException {
+        long utc=number(sql,args);
+        return utc==0 ? -1 : utc-from;
+    }
+    /** The latest round, or null. Only what happened inside its time counts. */
+    Playtest playtest() throws SQLException {
+        record Round(long id,String variant,long from) {}
+        var round=query("SELECT * FROM playtest_rounds ORDER BY round_id DESC LIMIT 1",
+            r->new Round(r.getLong("round_id"),r.getString("variant"),r.getLong("started_at"))).stream().findFirst().orElse(null);
+        if (round==null) return null;
+        long id=round.id, from=round.from, to=from+Playtest.SECONDS;
+        var testers=new ArrayList<Playtest.Tester>();
+        for (var player:query("SELECT actor,name FROM playtest_players WHERE round_id=? ORDER BY rowid",
+                r->Map.entry(r.getString(1),r.getString(2)),id)) {
+            String actor=player.getKey();
+            long board=since(from,"SELECT coalesce(min(utc),0) FROM playtest_visits WHERE round_id=? AND actor=?",id,actor);
+            long order=number("SELECT coalesce(min(order_id),0) FROM ledger WHERE id=(SELECT min(id) FROM ledger WHERE actor=? AND utc BETWEEN ? AND ?)",actor,from,to);
+            long first=since(from,"SELECT coalesce(min(utc),0) FROM ledger WHERE actor=? AND utc BETWEEN ? AND ?",actor,from,to);
+            long closed=since(from,"SELECT coalesce(max(l.utc),0) FROM ledger l JOIN orders o ON o.id=l.order_id WHERE o.id=? AND o.state='COMPLETED'",order);
+            if (closed>Playtest.SECONDS) closed=-1;
+            // Only the board already served counts: an empty one sends players to other villages.
+            long returned=first<0 ? -1 : since(from,"""
+                SELECT coalesce(min(utc),0) FROM playtest_visits WHERE round_id=? AND actor=? AND utc>?
+                    AND pool=(SELECT pool FROM orders WHERE id=?)
+                """,id,actor,from+first,order);
+            long next=since(from,"SELECT coalesce(min(utc),0) FROM ledger WHERE actor=? AND order_id<>? AND utc BETWEEN ? AND ?",actor,order,from,to);
+            testers.add(new Playtest.Tester(player.getValue(),board,first,closed,returned,next,
+                number("""
+                    SELECT count(DISTINCT l.item) FROM ledger l JOIN orders o ON o.id=l.order_id
+                    WHERE l.actor=? AND l.utc BETWEEN ? AND ? AND o.state='COMPLETED'
+                        AND NOT EXISTS (SELECT 1 FROM ledger x WHERE x.order_id=o.id AND x.utc>?)
+                    """,actor,from,to,to),
+                number("""
+                    SELECT count(*) FROM (SELECT pool FROM playtest_visits WHERE round_id=? AND actor=?
+                        UNION SELECT settlement_id FROM ledger WHERE actor=? AND utc BETWEEN ? AND ?)
+                    """,id,actor,actor,from,to)));
+        }
+        String pair="""
+            WITH pair AS (SELECT * FROM ledger WHERE actor IN (SELECT actor FROM playtest_players WHERE round_id=?)
+                AND utc BETWEEN ? AND ?)
+            """;
+        return new Playtest(id,round.variant,Math.max(0,now()-from),testers,since(from,pair+"""
+            SELECT coalesce(min(l.utc),0) FROM pair l JOIN pair e ON e.settlement_id=l.settlement_id AND e.item<>l.item AND e.id<l.id
+            """,id,from,to),
+            number(pair+"""
+                SELECT count(*) FROM workshop_batches WHERE pool IN (SELECT settlement_id FROM pair) AND started_at BETWEEN ? AND ?
+                """,id,from,to,from,to),
+            since(from,pair+"""
+                SELECT coalesce(min(completed_at),0) FROM workshop_batches
+                WHERE pool IN (SELECT settlement_id FROM pair) AND started_at>=? AND completed_at<=?
+                """,id,from,to,from,to));
     }
     List<String> fundedSettlements() throws SQLException {
         return query("""
