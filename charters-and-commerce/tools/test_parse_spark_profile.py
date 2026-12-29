@@ -167,8 +167,47 @@ class ParseSparkProfile(unittest.TestCase):
         con.commit()
         con.close()
         use = spark.scriptorium_use(db, at)
-        self.assertEqual({"jobs": 2, "days": 7.0, "old": False}, use)
+        self.assertEqual(2, use["jobs"])
+        self.assertEqual(7.0, use["days"])
+        self.assertFalse(use["old"])
+        self.assertIsNotNone(use["first_utc"])
         self.assertEqual([], self.failed(self.control(), use))
+
+    def test_readiness_tracks_base_db_and_7_day_window(self):
+        db = self.dir / "orders.db"
+        con = sqlite3.connect(db)
+        con.execute("PRAGMA user_version=5")
+        con.execute("CREATE TABLE orders(id INTEGER)")
+        con.commit()
+        r_old = spark.evaluate_readiness(self.base, db, now_ms=START + 1 * DAY)
+        self.assertTrue(r_old["base_valid"])
+        self.assertFalse(r_old["ready"])
+        self.assertTrue(any("без таблиці transcription_jobs" in c["text"] for c in r_old["checks"]))
+
+        con.execute("PRAGMA user_version=8")
+        con.execute("CREATE TABLE transcription_jobs(started_at INTEGER)")
+        con.commit()
+        r_zero = spark.evaluate_readiness(self.base, db, now_ms=START + 2 * DAY)
+        self.assertFalse(r_zero["ready"])
+        self.assertTrue(any("0 книг" in c["text"] for c in r_zero["checks"]))
+
+        first_ts = (START + 1 * DAY) // 1000
+        con.execute("INSERT INTO transcription_jobs VALUES(?)", (first_ts,))
+        con.commit()
+        r_wait = spark.evaluate_readiness(self.base, db, now_ms=START + 4 * DAY)
+        self.assertFalse(r_wait["ready"])
+        self.assertIsNotNone(r_wait["earliest_control_from_scriptorium_utc"])
+
+        ctrl = self.control(start=START + 9 * DAY)
+        r_ready = spark.evaluate_readiness(self.base, db, ctrl=ctrl)
+        self.assertTrue(r_ready["ready"])
+        con.close()
+
+    def test_readiness_rejects_invalid_base(self):
+        late = spark.parse_profile(profile(self.dir, "late_base", version="0.6.0"))
+        r = spark.evaluate_readiness(late, now_ms=START + 10 * DAY)
+        self.assertFalse(r["base_valid"])
+        self.assertFalse(r["ready"])
 
 
 if __name__ == "__main__":

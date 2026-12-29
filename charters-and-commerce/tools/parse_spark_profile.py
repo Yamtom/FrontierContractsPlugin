@@ -28,7 +28,7 @@ import statistics
 import struct
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -561,13 +561,117 @@ def scriptorium_use(db: Path, control_ms: float) -> dict[str, Any]:
     """Скільки книг замовлено в Скрипторії до контрольного заміру і за скільки діб до нього була перша."""
     con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
     try:
+        user_ver = con.execute("PRAGMA user_version").fetchone()[0]
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='transcription_jobs'").fetchone():
-            return {"jobs": 0, "days": 0.0, "old": True}
+            return {"jobs": 0, "days": 0.0, "old": True, "user_version": user_ver, "first_utc": None}
         first, jobs = con.execute("SELECT min(started_at), count(*) FROM transcription_jobs WHERE started_at<=?",
                                   (int(control_ms / 1000),)).fetchone()
     finally:
         con.close()
-    return {"jobs": jobs, "days": round((control_ms - first * 1000) / 86_400_000, 1) if jobs else 0.0, "old": False}
+    first_utc = datetime.fromtimestamp(first, tz=timezone.utc).isoformat() if first else None
+    return {
+        "jobs": jobs,
+        "days": round((control_ms - first * 1000) / 86_400_000, 1) if jobs else 0.0,
+        "old": False,
+        "user_version": user_ver,
+        "first_utc": first_utc,
+    }
+
+
+def evaluate_readiness(
+    base: dict[str, Any],
+    db: Path | None = None,
+    ctrl: dict[str, Any] | None = None,
+    now_ms: float | None = None,
+) -> dict[str, Any]:
+    """Перевіряє, чи готова пара (база + orders.db [+ контроль]) до фінального тижневого порівняння."""
+    ref_ms = now_ms if now_ms is not None else (
+        datetime.fromisoformat(ctrl["start_utc"]).timestamp() * 1000
+        if ctrl is not None
+        else datetime.now(tz=timezone.utc).timestamp() * 1000
+    )
+    base_start = datetime.fromisoformat(base["start_utc"])
+    base_ver = base["plugin_versions"].get("ChartersAndCommerce", "немає")
+    earliest_from_base = base_start + timedelta(days=CONTROL_AFTER_DAYS)
+    base_ok = (
+        base["reliable"] is True
+        and base["players"] > 0
+        and same_players(base, base["players"])["minutes"] >= MINUTES_NEEDED
+        and version_tuple(base_ver) < SCRIPTORIUM_SINCE
+    )
+    days_since_base = max(0.0, (ref_ms - base_start.timestamp() * 1000) / 86_400_000)
+    use = scriptorium_use(db, ref_ms) if db is not None else None
+    checks: list[dict[str, Any]] = [
+        {"ok": base["reliable"] is True, "text": f"база: {reliability(base)}"},
+        {"ok": version_tuple(base_ver) < SCRIPTORIUM_SINCE,
+         "text": f"версія бази ChartersAndCommerce: {base_ver} (має бути < 0.4.0)"},
+        {"ok": base["players"] > 0 and same_players(base, base["players"])["minutes"] >= MINUTES_NEEDED,
+         "text": f"у базі {same_players(base, base['players'])['minutes']} повних хв при {base['players']} гравцях (треба {MINUTES_NEEDED})"},
+        {"ok": days_since_base >= CONTROL_AFTER_DAYS,
+         "text": f"від бази минуло {days_since_base:.1f} / {CONTROL_AFTER_DAYS} діб (не раніше {earliest_from_base.isoformat()})"},
+    ]
+    earliest_from_scriptorium = None
+    if use is not None:
+        if use["old"]:
+            checks.append({"ok": False, "text": f"orders.db v{use['user_version']} ще без таблиці transcription_jobs"})
+        elif use["jobs"] <= 0:
+            checks.append({"ok": False, "text": f"orders.db v{use['user_version']}: 0 книг у Скрипторії (очікуємо першу книгу)"})
+        else:
+            first_dt = datetime.fromisoformat(use["first_utc"])
+            earliest_from_scriptorium = (first_dt + timedelta(days=CONTROL_AFTER_DAYS)).isoformat()
+            checks.append({
+                "ok": use["days"] >= CONTROL_AFTER_DAYS,
+                "text": f"orders.db v{use['user_version']}: {use['jobs']} книг у Скрипторії, {use['days']:.1f} / {CONTROL_AFTER_DAYS} діб від першої ({use['first_utc']})",
+            })
+    if ctrl is not None:
+        ctrl_ver = ctrl["plugin_versions"].get("ChartersAndCommerce", "немає")
+        ctrl_min = same_players(ctrl, base["players"])["minutes"]
+        checks.append({"ok": ctrl["reliable"] is True, "text": f"контроль: {reliability(ctrl)}"})
+        checks.append({"ok": version_tuple(ctrl_ver) >= SCRIPTORIUM_SINCE,
+                       "text": f"версія контролю ChartersAndCommerce: {ctrl_ver} (має бути >= 0.4.0)"})
+        checks.append({"ok": ctrl_min >= MINUTES_NEEDED,
+                       "text": f"у контролі {ctrl_min} повних хв при {base['players']} гравцях (треба {MINUTES_NEEDED})"})
+
+    all_ok = all(c["ok"] for c in checks)
+    return {
+        "ready": all_ok,
+        "base_valid": base_ok,
+        "base_file": str(base["file"]),
+        "base_version": base_ver,
+        "base_players": base["players"],
+        "base_start_utc": base["start_utc"],
+        "earliest_control_from_base_utc": earliest_from_base.isoformat(),
+        "earliest_control_from_scriptorium_utc": earliest_from_scriptorium,
+        "scriptorium": use,
+        "checks": checks,
+        "capture_command": "spark profiler start --interval 3.7 --timeout 600 --save-to-file",
+        "compare_command": (
+            f"python tools/parse_spark_profile.py --compare \"{base['file']}\" "
+            f"\"backups/spark-baselines/control.sparkprofile\""
+            + (f" --db \"{db}\"" if db is not None else "")
+        ),
+    }
+
+
+def print_readiness(rep: dict[str, Any]) -> None:
+    print("=== Готовність живого контролю spark (Скрипторій) ===")
+    print(f"База: {Path(rep['base_file']).name} (v{rep['base_version']}, гравців: {rep['base_players']}, старт: {rep['base_start_utc']})")
+    print(f"Найраніша дата контролю від бази: {rep['earliest_control_from_base_utc']}")
+    if rep["earliest_control_from_scriptorium_utc"]:
+        print(f"Найраніша дата контролю від 1-ї книги: {rep['earliest_control_from_scriptorium_utc']}")
+    print("\nПеревірки:")
+    for c in rep["checks"]:
+        print(f"  {'✓' if c['ok'] else '✗'} {c['text']}")
+    if rep["ready"]:
+        print("\nСтатус: ГОТОВО ДО ФІНАЛЬНОГО ПОРІВНЯННЯ.")
+    elif not rep["base_valid"]:
+        print("\nСтатус: БАЗА НЕПРИДАТНА (потрібен чистий базовий профіль на 0.3.2).")
+    else:
+        print("\nСтатус: ОЧІКУВАННЯ (тижневе вікно або використання Скрипторію ще не виконано).")
+    print("\nКоманда зняття контролю (коли онлайн стільки ж гравців, як у базі):")
+    print(f"  {rep['capture_command']}")
+    print("Команда порівняння:")
+    print(f"  {rep['compare_command']}")
 
 
 def same_players(rep: dict[str, Any], players: int) -> dict[str, Any]:
@@ -670,11 +774,28 @@ def print_compare(base: dict[str, Any], ctrl: dict[str, Any], use: dict[str, Any
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Parse and compare spark .sparkprofile files.")
-    parser.add_argument("files", nargs="+", help="One file to inspect, or two files with --compare")
+    parser.add_argument("files", nargs="*", help="One file to inspect, or two files with --compare")
     parser.add_argument("--compare", action="store_true", help="Compare baseline and control profiles")
+    parser.add_argument("--readiness", action="store_true", help="Check whether baseline + orders.db [+ control] are ready for the 7-day verdict")
+    parser.add_argument("--base", type=Path, help="Baseline .sparkprofile for --readiness")
+    parser.add_argument("--control", type=Path, help="Optional candidate control .sparkprofile for --readiness")
     parser.add_argument("--db", type=Path, help="orders.db: чи грали зі Скрипторієм тиждень")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args()
+
+    if args.readiness:
+        if not args.base:
+            parser.error("--readiness requires --base <baseline.sparkprofile>")
+        base = parse_profile(args.base)
+        ctrl = parse_profile(args.control) if args.control else None
+        rep = evaluate_readiness(base, args.db, ctrl)
+        if args.json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+        else:
+            print_readiness(rep)
+        if rep["ready"]:
+            return 0
+        return 1 if not rep["base_valid"] else 2
 
     if args.compare:
         if len(args.files) != 2:
