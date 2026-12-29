@@ -46,7 +46,7 @@ class PlaytestTest {
         testers.put("b","Другий");
         return db.transaction(()->db.startPlaytest(variant,testers));
     }
-    private void refresh() throws Exception { db.transaction(()->{rotation.refillSettlements(db);return null;}); }
+    private void refresh() throws Exception { db.transaction(()->{new OrderEngine(rotation).tick(db);return null;}); }
     private void visit(String player,String pool) throws Exception { db.transaction(()->{db.visit(player,pool);return null;}); }
     private void give(String player,String pool,int n) throws Exception {
         var card=db.board(0,pool).getFirst();

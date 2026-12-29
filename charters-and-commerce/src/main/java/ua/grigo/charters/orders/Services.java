@@ -86,21 +86,21 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
     }
 
     /** The settlement never sells the last part of a stock goal: it pays for orders with it. */
-    boolean inStock(OrderStore store,OrderRotation rotation,String pool,Good good) throws SQLException {
-        var goals=rotation.goals(store,pool);
+    boolean inStock(OrderStore store,OrderEngine engine,String pool,Good good) throws SQLException {
+        var goals=engine.goals(store,pool);
         for (var part:good.stock().entrySet()) {
             long keep=((long)goals.getOrDefault(part.getKey(),0)*keepPercent+99)/100;
             if (store.quantity(OrderStore.fund(pool),part.getKey())-keep<part.getValue()) return false;
         }
         return true;
     }
-    void checkGood(OrderStore store,OrderRotation rotation,String pool,String actor,Good good) throws SQLException {
+    void checkGood(OrderStore store,OrderEngine engine,String pool,String actor,Good good) throws SQLException {
         settlement(store,pool);
         require(!store.pendingWork(pool,actor).containsKey(good.id()),"Це замовлення для тебе вже виконують.");
-        require(inStock(store,rotation,pool,good),"Громаді бракує запасів для цього. Спробуй пізніше.");
+        require(inStock(store,engine,pool,good),"Громаді бракує запасів для цього. Спробуй пізніше.");
     }
-    long orderGood(OrderStore store,OrderRotation rotation,String pool,String actor,Good good) throws SQLException {
-        checkGood(store,rotation,pool,actor,good);
+    long orderGood(OrderStore store,OrderEngine engine,String pool,String actor,Good good) throws SQLException {
+        checkGood(store,engine,pool,actor,good);
         return store.startService(pool,actor,good);
     }
 }

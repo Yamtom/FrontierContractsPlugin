@@ -7,7 +7,7 @@ import java.nio.file.Path;
 
 /** All calls belong to one database executor. Amounts are integer item counts. */
 final class OrderStore implements AutoCloseable {
-    record Order(long id, Spec spec, String pool, long end, int done, String state) {}
+    record Order(long id, Spec spec, String pool, long end, int done, String state, boolean urgent) {}
     record Transfer(String actor, String token, String item, int delta) {}
     interface Work<T> { T run() throws SQLException; }
     interface Row<T> { T read(ResultSet rs) throws SQLException; }
@@ -127,7 +127,7 @@ final class OrderStore implements AutoCloseable {
             s.execute("PRAGMA synchronous=FULL");
             s.execute("PRAGMA foreign_keys=ON");
             try (ResultSet version = s.executeQuery("PRAGMA user_version")) {
-                if (version.next() && version.getInt(1) > 6) throw new SQLException("Unsupported orders database version");
+                if (version.next() && version.getInt(1) > 7) throw new SQLException("Unsupported orders database version");
             }
             db.setAutoCommit(false);
             s.executeUpdate("CREATE TABLE IF NOT EXISTS balance(owner TEXT,item TEXT,n INTEGER NOT NULL CHECK(n>=0),PRIMARY KEY(owner,item))");
@@ -150,6 +150,10 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS personal(order_id INTEGER PRIMARY KEY REFERENCES orders,owner TEXT NOT NULL,pool TEXT NOT NULL,special INTEGER NOT NULL,created INTEGER NOT NULL)");
             if (number("SELECT count(*) FROM pragma_table_info('orders') WHERE name='reason'")==0)
                 s.executeUpdate("ALTER TABLE orders ADD COLUMN reason TEXT NOT NULL DEFAULT ''");
+            if (number("SELECT count(*) FROM pragma_table_info('orders') WHERE name='urgent'")==0)
+                s.executeUpdate("ALTER TABLE orders ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_raid(pool TEXT PRIMARY KEY,until INTEGER NOT NULL)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS village_work ON ledger(settlement_id,utc,actor)");
             s.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS workshop_batches(
                     batch_id INTEGER PRIMARY KEY, pool TEXT NOT NULL REFERENCES settlement_funds,
@@ -270,7 +274,7 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_visits(id INTEGER PRIMARY KEY,round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,pool TEXT NOT NULL,utc INTEGER NOT NULL)");
-            s.execute("PRAGMA user_version=6");
+            s.execute("PRAGMA user_version=7");
             db.commit();
             db.setAutoCommit(true);
         } catch (SQLException e) {
@@ -280,6 +284,7 @@ final class OrderStore implements AutoCloseable {
     }
     public void close() throws SQLException { db.close(); }
     private long now() { return clock.instant().getEpochSecond(); }
+    long time() { return now(); }
 
     <T> T read(Work<T> work) throws SQLException {
         return work.run();
@@ -418,9 +423,37 @@ final class OrderStore implements AutoCloseable {
         update("INSERT INTO personal VALUES(?,?,?,?,?)",id,owner,pool,special?1:0,now());
         return id;
     }
-    void publishRotating(String pool,String template,Spec spec) throws SQLException {
+    void publishRotating(String pool,String template,Spec spec,boolean urgent) throws SQLException {
         long id=publish(pool,spec);
         update("INSERT INTO rotating_orders VALUES(?,?,?)",id,pool,template);
+        if (urgent) update("UPDATE orders SET urgent=1 WHERE id=?",id);
+    }
+    record Outcome(boolean completed,int done) {}
+    /** How the latest finished cards of one kind ended here, newest first. */
+    List<Outcome> outcomes(String pool,String template,int limit) throws SQLException {
+        return query("""
+            SELECT o.state,o.done FROM rotating_orders r JOIN orders o ON r.order_id=o.id
+            WHERE r.pool=? AND r.template=? AND o.state<>'OPEN' ORDER BY r.order_id DESC LIMIT ?
+            """,r->new Outcome(r.getString(1).equals("COMPLETED"),r.getInt(2)),pool,template,limit);
+    }
+    /** For a card the settlement itself withdrew: it says nothing about what players will take on. */
+    void withdrawRotation(long orderId) throws SQLException {
+        cancel(orderId);
+        update("DELETE FROM rotating_orders WHERE order_id=?",orderId);
+    }
+    boolean regionalOrder(long orderId) throws SQLException {
+        return number("SELECT EXISTS(SELECT 1 FROM rotating_orders WHERE order_id=? AND template LIKE 'region-%')",orderId)!=0;
+    }
+    /** Players who have contributed to this settlement lately. */
+    long workers(String pool,long seconds) throws SQLException {
+        return number("SELECT count(DISTINCT actor) FROM ledger WHERE settlement_id=? AND utc>? AND utc<=?",pool,now()-seconds,now());
+    }
+    void raid(String pool,long seconds) throws SQLException {
+        update("INSERT INTO village_raid VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET until=excluded.until",pool,now()+seconds);
+    }
+    /** An end further away than a raid lasts was written by a clock once set ahead. */
+    boolean raided(String pool,long seconds) throws SQLException {
+        return number("SELECT count(*) FROM village_raid WHERE pool=? AND until>? AND until<=?",pool,now(),now()+seconds)>0;
     }
     int available(Order o, String actor, boolean pickup) throws SQLException {
         long remaining = o.spec.goal() - o.done;
@@ -737,6 +770,8 @@ final class OrderStore implements AutoCloseable {
         update("UPDATE playtest_visits SET pool=? WHERE pool=?",pool,old);
         update("INSERT OR IGNORE INTO village_trade SELECT ?,profile FROM village_trade WHERE pool=?",pool,old);
         update("DELETE FROM village_trade WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_raid SELECT ?,until FROM village_raid WHERE pool=?",pool,old);
+        update("DELETE FROM village_raid WHERE pool=?",old);
         update("DELETE FROM settlement_funds WHERE pool=?",old);
     }
     boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
@@ -1053,7 +1088,7 @@ final class OrderStore implements AutoCloseable {
         return new Order(r.getLong("id"),new Spec(r.getString("title"),Spec.Kind.valueOf(r.getString("kind")),r.getString("target"),
             r.getString("origin"),r.getString("destination"),r.getInt("goal"),r.getString("reward"),r.getInt("amount"),r.getInt("hours"),
             r.getString("kind").equals("DELIVER") && deliveryMode(r.getLong("id"))==2,r.getString("reason")),
-            r.getString("pool"),r.getLong("ends"),r.getInt("done"),r.getString("state"));
+            r.getString("pool"),r.getLong("ends"),r.getInt("done"),r.getString("state"),r.getInt("urgent")!=0);
     }
     List<Order> board(int page) throws SQLException {
         return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND id NOT IN (SELECT order_id FROM personal) ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),27L*page);

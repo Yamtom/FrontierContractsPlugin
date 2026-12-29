@@ -54,7 +54,7 @@ class SettlementUpkeepTest {
         });
     }
     private void refresh(OrderRotation rotation) throws Exception {
-        db.transaction(()->{db.expire();rotation.refillSettlements(db);return null;});
+        db.transaction(()->{db.expire();new OrderEngine(rotation).tick(db);return null;});
     }
     private void supply(OrderStore.Order card,String player,int count) throws Exception {
         db.transaction(()->{
@@ -89,7 +89,7 @@ class SettlementUpkeepTest {
         var living=rotation(DAILY,300);
         refresh(living);
         assertTrue(db.consumed(POOL).isEmpty(),"the first refresh only starts the clock");
-        assertEquals(time.now+DAY,living.nextUse(db,POOL));
+        assertEquals(time.now+DAY,new OrderEngine(living).nextUse(db,POOL));
         time.now+=DAY;
         refresh(living);
         refresh(living);
@@ -100,7 +100,7 @@ class SettlementUpkeepTest {
     @Test void eachPeriodTakesAQuarterOfTheGoalAndStopsAtHalf() throws Exception {
         village(VillageTrade.DESERT,Map.of("COBBLESTONE",128,"OAK_LOG",70,"WHEAT",64,"CACTUS",32,"DIAMOND",5));
         var rotation=rotation(DAILY,0);
-        assertEquals(Map.of("CACTUS",8,"COBBLESTONE",32,"OAK_LOG",6,"WHEAT",16),rotation.needs(db,POOL));
+        assertEquals(Map.of("CACTUS",8,"COBBLESTONE",32,"OAK_LOG",6,"WHEAT",16),new OrderEngine(rotation).needs(db,POOL));
         db.transaction(()->{
             assertFalse(db.upkeepDue(POOL,DAY));
             return null;
@@ -111,18 +111,18 @@ class SettlementUpkeepTest {
         time.now+=1+9*DAY;
         db.transaction(()->{
             assertTrue(db.upkeepDue(POOL,DAY));
-            db.consume(POOL,rotation.needs(db,POOL));
+            db.consume(POOL,new OrderEngine(rotation).needs(db,POOL));
             assertFalse(db.upkeepDue(POOL,DAY),"nine missed days count as one");
             return null;
         });
         assertEquals(List.of("CACTUS × 24","COBBLESTONE × 96","DIAMOND × 5","OAK_LOG × 64","WHEAT × 48"),db.balances(FUND));
         db.transaction(()->{
-            for (int day=0;day<5;day++) db.consume(POOL,rotation.needs(db,POOL));
+            for (int day=0;day<5;day++) db.consume(POOL,new OrderEngine(rotation).needs(db,POOL));
             return null;
         });
         assertEquals(List.of("CACTUS × 16","COBBLESTONE × 64","DIAMOND × 5","OAK_LOG × 64","WHEAT × 32"),db.balances(FUND));
-        assertTrue(rotation.needs(db,POOL).isEmpty());
-        assertEquals(0,rotation.nextUse(db,POOL));
+        assertTrue(new OrderEngine(rotation).needs(db,POOL).isEmpty());
+        assertEquals(0,new OrderEngine(rotation).nextUse(db,POOL));
     }
 
     @Test void playersPaymentIsReservedBeforeTheSettlementTakesItsShare() throws Exception {
@@ -149,7 +149,7 @@ class SettlementUpkeepTest {
         long earned=db.reputation(POOL,"a");
         assertEquals(4,earned);
         time.now+=DAY;
-        db.transaction(()->{db.consume(POOL,rotation.needs(db,POOL));return null;});
+        db.transaction(()->{db.consume(POOL,new OrderEngine(rotation).needs(db,POOL));return null;});
         assertEquals(List.of(new OrderStore.Balance("SNOW_BLOCK",4)),db.consumed(POOL));
         assertEquals(earned,db.reputation(POOL,"a"));
         assertEquals(16,db.quantity("fund/v-other","SNOW_BLOCK"));
@@ -161,8 +161,8 @@ class SettlementUpkeepTest {
     @Test void theWorkshopKeepsItsLogsAndSpentBoardsStartTheNextBatch() throws Exception {
         village(VillageTrade.TAIGA,Map.of("SPRUCE_LOG",40,"SPRUCE_PLANKS",17,"COBBLESTONE",128,"OAK_LOG",128,"WHEAT",64));
         var workshop=rotation(DAILY,300);
-        assertFalse(workshop.needs(db,POOL).containsKey("SPRUCE_LOG"));
-        assertEquals(4,rotation(DAILY,0).needs(db,POOL).get("SPRUCE_LOG"));
+        assertFalse(new OrderEngine(workshop).needs(db,POOL).containsKey("SPRUCE_LOG"));
+        assertEquals(4,new OrderEngine(rotation(DAILY,0)).needs(db,POOL).get("SPRUCE_LOG"));
         refresh(workshop);
         assertNull(db.pendingBatch(POOL));
         time.now+=DAY;
@@ -180,7 +180,7 @@ class SettlementUpkeepTest {
         time.now+=DAY;
         var before=db.balances(FUND);
         assertThrows(SQLException.class,()->db.transaction(()->{
-            rotation.refillSettlements(db);
+            new OrderEngine(rotation).tick(db);
             assertFalse(db.consumed(POOL).isEmpty());
             throw new SQLException("after consumption");
         }));
@@ -224,21 +224,21 @@ class SettlementUpkeepTest {
         var rotation=rotation(DAILY,300);
         village(VillageTrade.TAIGA,Map.of("COBBLESTONE",128,"OAK_LOG",125,"SPRUCE_PLANKS",17,"WHEAT",57,"DIRT",5));
         refresh(rotation);
-        var forecast=rotation.needs(db,POOL);
+        var forecast=new OrderEngine(rotation).needs(db,POOL);
         assertFalse(forecast.isEmpty());
         assertFalse(forecast.containsKey("DIRT"));
-        assertEquals(time.now+DAY,rotation.nextUse(db,POOL));
+        assertEquals(time.now+DAY,new OrderEngine(rotation).nextUse(db,POOL));
         assertEquals(List.of(),db.consumed(POOL),"looking at the forecast uses nothing");
-        time.now=rotation.nextUse(db,POOL)-1;
+        time.now=new OrderEngine(rotation).nextUse(db,POOL)-1;
         refresh(rotation);
-        assertEquals(forecast,rotation.needs(db,POOL));
+        assertEquals(forecast,new OrderEngine(rotation).needs(db,POOL));
         assertEquals(List.of(),db.consumed(POOL));
         time.now++;
         refresh(rotation);
         var used=new TreeMap<String,Integer>();
         for (var row:db.consumed(POOL)) used.put(row.item(),(int)row.quantity());
         assertEquals(forecast,used);
-        assertEquals(time.now+DAY,rotation.nextUse(db,POOL));
+        assertEquals(time.now+DAY,new OrderEngine(rotation).nextUse(db,POOL));
     }
 
     @Test void aClockOnceSetAheadStopsNeitherTheIncomeNorTheWorkshop() throws Exception {
@@ -317,7 +317,7 @@ class SettlementUpkeepTest {
                 for (int step=0;step<80;step++) {
                     var current=store;
                     time.now+=random.nextInt(4)==0?DAY:random.nextInt(400);
-                    current.transaction(()->{current.expire();rotation.refillSettlements(current);return null;});
+                    current.transaction(()->{current.expire();new OrderEngine(rotation).tick(current);return null;});
                     var cards=new ArrayList<OrderStore.Order>(current.board(0));
                     if (!cards.isEmpty()) {
                         var card=cards.get(random.nextInt(cards.size()));

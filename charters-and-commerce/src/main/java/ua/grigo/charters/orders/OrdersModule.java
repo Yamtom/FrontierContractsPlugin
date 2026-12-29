@@ -13,6 +13,7 @@ import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
+import org.bukkit.event.raid.RaidFinishEvent;
 import org.bukkit.inventory.*;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -37,6 +38,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private OrderStore store;
     private Map<String,Spec> templates;
     private OrderRotation rotation;
+    private OrderEngine engine;
     private OrderRotation.Personal personal;
     private Services services;
     private final Map<UUID,OrderStore.Order> tracking=new HashMap<>();
@@ -55,6 +57,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
         rotation=Templates.rotation(plugin.getConfig(),templates);
+        engine=new OrderEngine(rotation,Templates.tuning(plugin.getConfig()));
         personal=Templates.personal(plugin.getConfig());
         services=Templates.services(plugin.getConfig());
         Class.forName("org.sqlite.JDBC");
@@ -95,7 +98,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.expire();
         store.finishTranscriptions();
         store.finishServices();
-        rotation.refillSettlements(store);
+        engine.tick(store);
         knownPools=store.poolIds(sharedPool());
         return null;
     }
@@ -277,12 +280,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             runRead(s, () -> new PoolDetail(
                 store.settlements().contains(targetPool),
                 store.villageTrade(targetPool),
-                rotation.workshop(store, targetPool),
+                engine.workshop(store, targetPool),
                 store.completedBatchCount(targetPool),
                 store.wallet(OrderStore.fund(targetPool)),
                 store.openOrdersInPool(targetPool),
                 store.journalSummary(targetPool),
-                store.consumed(targetPool), rotation.needs(store, targetPool), rotation.nextUse(store, targetPool)
+                store.consumed(targetPool), engine.needs(store, targetPool), engine.nextUse(store, targetPool)
             ), detail -> {
                 String profileTag = detail.trade() == null ? "" : " · профіль: " + detail.trade().name();
                 s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
@@ -379,6 +382,20 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             }
         });
     }
+    /** The engine's own account of what it sees in one settlement and why it asks what it asks. */
+    private void explain(CommandSender s,String pool) {
+        admin(s);
+        runRead(s,()->engine.observe(store,pool),reading->{
+            var moods=String.join(", ",reading.moods().stream().map(VillageLife.Mood::name).toList());
+            s.sendMessage(Component.text("Рушій · "+pool,NamedTextColor.GOLD));
+            s.sendMessage("Обставини: "+(moods.isEmpty()?"немає":moods));
+            s.sendMessage("Працювали тут: "+reading.workers()+" · місць на дошці: "+reading.slots());
+            for (var seen:reading.candidates())
+                s.sendMessage((seen.open()?"● ":"○ ")+seen.candidate().id()+": бракує "+Math.max(0,seen.missing())+" із "+seen.demand()
+                    +" · партія "+seen.batchPercent()+"% · ціна "+seen.need().pricePercent()+"%"
+                    +(seen.need().urgent()?" · нагально":""));
+        });
+    }
     /** The last movements of items into and out of the game, so every batch, copy and fee can be traced. */
     private void journal(CommandSender s,String pool) {
         admin(s);
@@ -463,9 +480,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
                     s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
                     s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
-                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · debug [фонд] · journal [фонд] · playtest [start <нік>…] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>…] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд]");
                 }
                 case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
+                case "engine" -> explain(s, args.length > 1 ? pool(args[1]) : sharedPool());
                 case "debug" -> debug(s, args.length > 1 ? pool(args[1]) : null);
                 case "journal" -> journal(s, args.length > 1 ? pool(args[1]) : "");
                 case "playtest" -> playtest(s, args);
@@ -501,7 +519,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     run(s,()->{
                         store.seed(targetPool,item,n);
                         if (targetPool.equals(rotation.pool()) || store.settlements().contains(targetPool))
-                            rotation.refillPool(store,targetPool);
+                            engine.refill(store,targetPool);
                         return n;
                     },v->s.sendMessage("Фонд "+targetPool+" поповнено: "+item+" × "+v));
                 }
@@ -550,7 +568,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
                 "deposit", "wallet", "claim", "recover", "fund", "balance"));
             if (s.hasPermission("orders.admin")) {
-                list.addAll(List.of("templates", "debug", "journal", "playtest", "seed", "publish", "cancel", "board"));
+                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "seed", "publish", "cancel", "board"));
             }
             String prefix = args[0].toLowerCase(Locale.ROOT);
             return list.stream().filter(x -> x.startsWith(prefix)).toList();
@@ -560,7 +578,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if ("playtest".equals(sub)) return !s.hasPermission("orders.admin") ? List.of() : args.length == 2 ? List.of("start") : null;
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
-            if (List.of("list", "balance", "fund", "debug", "journal", "seed", "board").contains(sub)) {
+            if (List.of("list", "balance", "fund", "engine", "debug", "journal", "seed", "board").contains(sub)) {
                 return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
             }
             if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
@@ -837,6 +855,22 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if(s.destination().isEmpty()?dest.getBlock().getBiome().getKey().toString().equals(s.target()):Templates.Point.read(s.destination()).contains(dest))
             main(()->{if(p.isOnline())survey(p);});
     }
+    /** A village that fought off a raid, or lost to it, has other needs for a while. */
+    @EventHandler(priority=EventPriority.MONITOR) public void raidOver(RaidFinishEvent e){
+        var life=rotation.life();
+        if (!life.enabled() || life.raid()==null) return;
+        var village=VillageFunds.find(e.getRaid().getLocation().getBlock());
+        if (village==null) return;
+        submit(()->{
+            // Only villages whose board has been opened have a fund to talk about.
+            if (!store.isSettlement(village.pool())) return false;
+            engine.afterRaid(store,village.pool());
+            return true;
+        },known->{
+            if (!known || life.raid().line().isEmpty()) return;
+            for (var p:e.getWinners()) p.sendMessage(Component.text("Староста: «"+life.raid().line()+"»",NamedTextColor.GOLD));
+        },this::logFailure);
+    }
     @EventHandler public void join(PlayerJoinEvent e){restore(e.getPlayer());}
     @EventHandler public void quit(PlayerQuitEvent e){
         var id=e.getPlayer().getUniqueId();tracking.remove(id);failedSaves.remove(id);pending.remove(id);surveyStart.remove(id);walked.remove(id);carried.remove(id);
@@ -850,6 +884,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         var target=targetName(s);
         var progress=line(o.done()+"/"+s.goal(),NamedTextColor.GRAY);
         lines.add(target==null?progress:progress.append(Component.text(" · ")).append(target));
+        if (o.urgent()) lines.add(line("Нагальна потреба",NamedTextColor.RED));
         if (!s.reason().isEmpty()) lines.add(line(s.reason(),NamedTextColor.AQUA));
         boolean partly=o.state().equals("OPEN") && o.done()>0;
         long reward=partly?s.amount()-(long)s.amount()*o.done()/s.goal():s.amount();
@@ -917,14 +952,16 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             return new BoardView(store.board(page, filterPool),
                 filterPool==null?null:store.standing(filterPool,viewer),
                 filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer),
-                filterPool==null?List.of():rotation.personalOffers(store,filterPool,viewer,personal),
-                rotation.workshop(store,filterPool),rotation.nextUse(store,filterPool),
-                filterPool!=null && !filterPool.equals(sharedPool()) && store.isSettlement(filterPool));
+                filterPool==null?List.of():engine.personalOffers(store,filterPool,viewer,personal),
+                engine.workshop(store,filterPool),engine.nextUse(store,filterPool),
+                filterPool!=null && !filterPool.equals(sharedPool()) && store.isSettlement(filterPool),
+                filterPool==null?List.<VillageLife.Mood>of():engine.moods(store,filterPool));
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
             boolean books=view.settlement() && services.scriptorium()!=null, goods=view.settlement() && !services.goods().isEmpty();
-            var menu = new OrdersMenu(title, books || goods ? 45 : 36);
+            var menu = new OrdersMenu(title, books || goods || !view.moods().isEmpty() ? 45 : 36);
+            if (!view.moods().isEmpty()) menu.button(37,Material.BELL,newsLines(view.moods()),null);
             if (books) menu.button(39,Material.LECTERN,"Каталог / Скрипторій",
                 List.of("Копії рідкісних книг для всієї громади"),()->scriptorium(p,filterPool,0));
             if (goods) menu.button(41,Material.SMITHING_TABLE,"Послуги села",
@@ -932,7 +969,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
                 var lines = describe(order);
-                menu.button(i, Material.PAPER, lines, () -> details(p,order.id(),filterPool));
+                menu.button(i, order.urgent() ? Material.WRITABLE_BOOK : Material.PAPER, lines, () -> details(p,order.id(),filterPool));
             }
             if (rows.isEmpty()) {
                 var lines=new ArrayList<String>();
@@ -966,13 +1003,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 workshopLines(view.workshop(),rotation.carpentry().consumed()),
                 ()->refreshWorkshop(p,page,filterPool,view.workshop()));
             menu.open(p);
+            p.playSound(p.getLocation(),Sound.ITEM_BOOK_PAGE_TURN,0.8f,1f);
         });
     }
 
     private void refreshWorkshop(Player p,int page,String filterPool,OrderRotation.Workshop workshop) {
         p.playSound(p.getLocation(),Sound.UI_BUTTON_CLICK,0.4f,1.2f);
         if (workshop.batch()!=null && workshop.batch().readyAt()<=Instant.now().getEpochSecond()) {
-            run(p,()->{rotation.refillPool(store,filterPool);return null;},unused->{
+            run(p,()->{engine.refill(store,filterPool);return null;},unused->{
                 if (!p.isOnline()) return;
                 deliverNotices(p);
                 list(p,page,filterPool);
@@ -984,8 +1022,18 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
 
     private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
-                             List<OrderRotation.Offer> offers,OrderRotation.Workshop workshop,long nextUse,
-                             boolean settlement) {}
+                             List<OrderEngine.Offer> offers,OrderRotation.Workshop workshop,long nextUse,
+                             boolean settlement,List<VillageLife.Mood> moods) {}
+
+    private static List<Component> newsLines(List<VillageLife.Mood> moods) {
+        var lines=new ArrayList<Component>();
+        lines.add(line("Вісті села",NamedTextColor.WHITE));
+        for (var mood:moods) {
+            lines.add(line(mood.name(),NamedTextColor.GOLD));
+            if (!mood.line().isEmpty()) lines.add(line("«"+mood.line()+"»",NamedTextColor.GRAY));
+        }
+        return lines;
+    }
 
     private static List<Component> workshopLines(OrderRotation.Workshop workshop,int needed) {
         var status=OrderRotation.describeWorkshop(workshop,needed,Instant.now().getEpochSecond());
@@ -1113,7 +1161,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String actor=actor(p);
         runRead(p,()->{
             var inStock=new HashSet<String>();
-            for (var good:services.goods()) if (services.inStock(store,rotation,pool,good)) inStock.add(good.id());
+            for (var good:services.goods()) if (services.inStock(store,engine,pool,good)) inStock.add(good.id());
             return new Counter(store.pendingWork(pool,actor),inStock);
         },counter->{
             if (!p.isOnline()) return;
@@ -1148,10 +1196,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private void orderGood(Player p,String pool,Services.Good good) {
         String actor=actor(p);
-        runRead(p,()->{services.checkGood(store,rotation,pool,actor,good);return null;},unused->
+        runRead(p,()->{services.checkGood(store,engine,pool,actor,good);return null;},unused->
             confirmService(p,new ItemStack(Templates.material(good.output())),goodLines(good),fee(good),()->goods(p,pool),
-                ()->{services.checkGood(store,rotation,pool,actor,good);return null;},
-                ()->submit(()->services.orderGood(store,rotation,pool,actor,good),id->ordered(p,good.seconds()),e->refused(p,e,true))));
+                ()->{services.checkGood(store,engine,pool,actor,good);return null;},
+                ()->submit(()->services.orderGood(store,engine,pool,actor,good),id->ordered(p,good.seconds()),e->refused(p,e,true))));
     }
     private static void ordered(Player p,long seconds) {
         p.sendMessage(Component.text("Замовлення прийнято. Результат буде на «Моєму рахунку» через "+timeLeft(seconds)
@@ -1222,7 +1270,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         return lines;
     }
 
-    private void personalOffer(Player p,String pool,OrderRotation.Offer offer) {
+    private void personalOffer(Player p,String pool,OrderEngine.Offer offer) {
         var menu=new OrdersMenu("Особиста пропозиція",27);
         var spec=offer.spec();
         menu.button(4,Material.PAPER,offerLines(spec,
@@ -1231,7 +1279,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         menu.button(22,Material.LIME_DYE,"Прийняти",List.of("Замовлення стане доступним лише тобі"),()->{
             p.closeInventory();
             String owner=actor(p);
-            run(p,()->rotation.acceptPersonal(store,pool,owner,personal,offer),id->{
+            run(p,()->engine.acceptPersonal(store,pool,owner,personal,offer),id->{
                 if (!p.isOnline()) return;
                 if (id==null) {p.sendMessage("Пропозиція змінилася. Переглянь дошку ще раз.");list(p,0,pool);}
                 else details(p,id,pool);
@@ -1259,7 +1307,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         // Books belong to the scriptorium; a fund could do nothing with them.
         runRead(p,()->new FundView(store.wallet(OrderStore.fund(pool)),
             store.wallet(actor).stream().filter(row->!Book.is(row.item())).toList(),store.consumed(pool),
-            rotation.needs(store,pool),rotation.nextUse(store,pool)), view->{
+            engine.needs(store,pool),engine.nextUse(store,pool)), view->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Запаси й пожертви",36);
             var stock=new ArrayList<Component>();
@@ -1312,7 +1360,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String viewer=actor(p);
         run(p,()->{
             store.registerSettlement(pool);
-            if (store.grantVillageStock(pool,starterStock)) rotation.refillPool(store,pool);
+            if (store.grantVillageStock(pool,starterStock)) engine.refill(store,pool);
             store.visit(viewer,pool);
             return pool;
         },id->{if(p.isOnline())list(p,0,id);});
@@ -1332,7 +1380,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String viewer=actor(p);
         run(p,()->{
             store.registerSettlement(pool);
-            if (store.grantVillageStock(pool,starterStock)) rotation.refillPool(store,pool);
+            if (store.grantVillageStock(pool,starterStock)) engine.refill(store,pool);
             var wanted=visible(pool,viewer).stream()
                 .filter(o->o.spec().itemSubmission() && o.spec().itemKey().equals(type.name())).toList();
             if (wanted.isEmpty()) store.visit(viewer,pool);
@@ -1491,7 +1539,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String local=pool==null?sharedPool():pool;
         String viewer=actor(p);
         boolean signHint=isSign;
-        runRead(p,()->new PreviewView(visible(local,viewer),rotation.workshop(store,local)),view->{
+        runRead(p,()->new PreviewView(visible(local,viewer),engine.workshop(store,local)),view->{
             if (!p.isOnline()) return;
             var rows=view.rows();
             var ws=view.workshop()==null ? null
@@ -1690,7 +1738,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                             store.adoptPool(village.legacyPool(),village.pool());
                             if (store.registerVillageTrade(village.pool(),VillageFunds.trade(village))) {
                                 store.grantVillageStock(village.pool(),starter);
-                                rotation.introduceVillageTrade(store,village.pool());
+                                engine.introduceVillageTrade(store,village.pool());
                             }
                             return null;
                         },unused->{});

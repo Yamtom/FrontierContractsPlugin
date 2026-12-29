@@ -138,7 +138,47 @@ final class Templates {
             income(configuredSection(config,defaults,path+"income")),
             Math.max(0,config.getInt(path+"stale-hours",6))*3600L,setup.seconds(),
             upkeep(configuredSection(config,defaults,path+"consumption")),
-            setup.recipe(),setup.plankTrade());
+            setup.recipe(),setup.plankTrade(),
+            life(configuredSection(config,defaults,"orders.life")));
+    }
+
+    static OrderEngine.Tuning tuning(ConfigurationSection config) {
+        var s = configuredSection(config,config.getRoot().getDefaults(),"orders.engine");
+        if (s == null || !s.getBoolean("enabled")) return OrderEngine.Tuning.NONE;
+        return new OrderEngine.Tuning(between(s,"tempo.memory",0,100), between(s,"tempo.step-percent",0,100),
+            between(s,"tempo.min-percent",10,100), between(s,"tempo.max-percent",100,400),
+            between(s,"crew.window-days",1,3650)*86400L, between(s,"crew.players-per-extra-card",0,1000),
+            between(s,"crew.max-cards",1,27));
+    }
+
+    static VillageLife life(ConfigurationSection s) {
+        if (s == null || !s.getBoolean("enabled")) return VillageLife.NONE;
+        var raid = s.getConfigurationSection("raid");
+        return new VillageLife(between(s,"season-days",1,3650)*86400L, moods(s,"seasons"),
+            between(s,"event-hours",1,87600)*3600L, moods(s,"events"),
+            raid == null ? null : mood(raid.getValues(false)), raid == null ? 0 : between(raid,"hours",1,87600)*3600L,
+            between(s,"urgent-shortage-percent",0,100), between(s,"urgent-batch-percent",100,400),
+            between(s,"price-floor-percent",1,100));
+    }
+
+    private static List<VillageLife.Mood> moods(ConfigurationSection s,String key) {
+        return s.getMapList(key).stream().map(Templates::mood).toList();
+    }
+
+    private static VillageLife.Mood mood(Map<?,?> entry) {
+        var name = entry.get("name") instanceof String text ? text.trim() : "";
+        if (name.isEmpty()) throw new IllegalArgumentException("Обставина в orders.life без name.");
+        var need = new HashMap<String,Integer>();
+        Object raw = entry.get("need");
+        Map<?,?> items = raw instanceof ConfigurationSection section ? section.getValues(false)
+            : raw instanceof Map<?,?> map ? map : Map.of();
+        for (var item : items.entrySet()) {
+            if (!(item.getValue() instanceof Integer percent) || percent < 10 || percent > 1000)
+                throw new IllegalArgumentException("need у «"+name+"»: відсоток від 10 до 1000.");
+            need.put(material(String.valueOf(item.getKey())).name(), percent);
+        }
+        var line = entry.get("line") instanceof String text ? text.trim() : "";
+        return new VillageLife.Mood(name, line, Map.copyOf(need));
     }
 
     private static String resolveReason(ConfigurationSection root,ConfigurationSection templateSection,String id) {

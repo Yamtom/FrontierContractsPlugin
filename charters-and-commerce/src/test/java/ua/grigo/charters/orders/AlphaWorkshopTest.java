@@ -41,7 +41,7 @@ class AlphaWorkshopTest {
         });
     }
     private void refresh(OrderRotation rotation) throws Exception {
-        db.transaction(()->{db.expire();rotation.refillSettlements(db);return null;});
+        db.transaction(()->{db.expire();new OrderEngine(rotation).tick(db);return null;});
     }
     private void supply(long id,String player,int count) throws Exception {
         db.transaction(()->{
@@ -68,12 +68,12 @@ class AlphaWorkshopTest {
         db.transaction(()->{db.seed(POOL,"WHEAT",20);return null;});
         var rules=new OrderRotation.Personal(3600,List.of(8),List.of(0),1,3600,"DIAMOND",List.of(1),50,
             List.of(new OrderRotation.SpecialItem("Скло","GLASS",8,"Вікна для школи")));
-        var offers=enabled.personalOffers(db,POOL,"a",rules);
+        var offers=new OrderEngine(enabled).personalOffers(db,POOL,"a",rules);
         assertEquals(BASE.reason(),offers.getFirst().spec().reason());
         assertEquals("Вікна для школи",offers.getLast().spec().reason());
-        for (var offer:offers) db.transaction(()->enabled.acceptPersonal(db,POOL,"a",rules,offer));
+        for (var offer:offers) db.transaction(()->new OrderEngine(enabled).acceptPersonal(db,POOL,"a",rules,offer));
         reopen(10);
-        assertEquals(offers.stream().map(OrderRotation.Offer::spec).toList(),
+        assertEquals(offers.stream().map(OrderEngine.Offer::spec).toList(),
             db.personal(POOL,"a").stream().map(OrderStore.Order::spec).toList());
     }
 
@@ -112,7 +112,7 @@ class AlphaWorkshopTest {
         supply(card.id(),"a",2);
         refresh(enabled);
         assertNull(db.pendingBatch(POOL));
-        assertEquals(2,enabled.workshop(db,POOL).logs());
+        assertEquals(2,new OrderEngine(enabled).workshop(db,POOL).logs());
         assertEquals(4,db.projectedStock(POOL,LOG,0));
         supply(card.id(),"b",2);
         refresh(enabled);
@@ -135,7 +135,7 @@ class AlphaWorkshopTest {
         assertEquals(STONE,next.spec().target());
         assertEquals(16,next.spec().goal());
         assertEquals(PLANK,next.spec().reward());
-        assertEquals(16,enabled.workshop(db,POOL).reserved());
+        assertEquals(16,new OrderEngine(enabled).workshop(db,POOL).reserved());
         assertEquals(0,db.quantity(FUND,PLANK));
         reopen(301);
         refresh(enabled);
@@ -215,16 +215,16 @@ class AlphaWorkshopTest {
     @Test void repeatedStartsAndTwoBoardsCannotDebitTwice() throws Exception {
         village(0,8);
         db.transaction(()->{
-            enabled.refillPool(db,POOL);
-            enabled.introduceVillageTrade(db,POOL);
+            new OrderEngine(enabled).refill(db,POOL);
+            new OrderEngine(enabled).introduceVillageTrade(db,POOL);
             db.startBatch(POOL,OrderRotation.CARPENTRY,90);
             return null;
         });
-        var batch=enabled.workshop(db,POOL).batch();
+        var batch=new OrderEngine(enabled).workshop(db,POOL).batch();
         assertEquals(START.getEpochSecond()+300,batch.readyAt());
         reopen(20);
-        assertEquals(batch,enabled.workshop(db,POOL).batch());
-        assertEquals(batch,enabled.workshop(db,POOL).batch());
+        assertEquals(batch,new OrderEngine(enabled).workshop(db,POOL).batch());
+        assertEquals(batch,new OrderEngine(enabled).workshop(db,POOL).batch());
         assertEquals(4,db.quantity(FUND,LOG));
         assertEquals(16,db.projectedStock(POOL,PLANK,0));
     }
@@ -242,8 +242,8 @@ class AlphaWorkshopTest {
         refresh(enabled);
         assertEquals(4,db.quantity("fund/v-desert",LOG));
         assertEquals(4,db.quantity("fund/system",LOG));
-        assertNull(enabled.workshop(db,"v-desert"));
-        assertNull(enabled.workshop(db,"system"));
+        assertNull(new OrderEngine(enabled).workshop(db,"v-desert"));
+        assertNull(new OrderEngine(enabled).workshop(db,"system"));
         assertNull(db.pendingBatch(POOL));
         var reduced=db.board(0,POOL).getLast();
         assertEquals(1,reduced.spec().goal());
@@ -255,7 +255,7 @@ class AlphaWorkshopTest {
         village(0,4);
         var control=rotation(0);
         refresh(control);
-        assertNull(control.workshop(db,POOL));
+        assertNull(new OrderEngine(control).workshop(db,POOL));
         var raw=db.board(0,POOL).getFirst();
         assertEquals(LOG,raw.spec().reward());
         assertNull(db.pendingBatch(POOL));
@@ -271,7 +271,7 @@ class AlphaWorkshopTest {
     @Test void transactionFailureRollsBackBothSidesOfStartAndCompletion() throws Exception {
         village(48,4);
         assertThrows(SQLException.class,()->db.transaction(()->{
-            enabled.refillSettlements(db);
+            new OrderEngine(enabled).tick(db);
             assertNotNull(db.pendingBatch(POOL));
             throw new SQLException("after debit");
         }));
@@ -280,7 +280,7 @@ class AlphaWorkshopTest {
         refresh(enabled);
         reopen(300);
         assertThrows(SQLException.class,()->db.transaction(()->{
-            enabled.refillSettlements(db);
+            new OrderEngine(enabled).tick(db);
             assertEquals(16,db.quantity(FUND,PLANK));
             throw new SQLException("after credit");
         }));
@@ -396,7 +396,7 @@ class AlphaWorkshopTest {
                 dbA.registerVillageTrade("v-desert", VillageTrade.DESERT);
                 dbA.seed("v-taiga", STONE, 12);
                 dbA.seed("v-desert", STONE, 12);
-                rotA.refillSettlements(dbA);
+                new OrderEngine(rotA).tick(dbA);
                 return null;
             });
             assertEquals(1, dbA.board(0, "v-taiga").size());
@@ -411,7 +411,7 @@ class AlphaWorkshopTest {
                 dbA.contribute(taigaBuyA.id(), "a", Spec.Kind.SUPPLY, 2);
                 dbA.resolve(dbA.prepare("b", LOG, 2), true);
                 dbA.contribute(taigaBuyA.id(), "b", Spec.Kind.SUPPLY, 2);
-                rotA.refillSettlements(dbA);
+                new OrderEngine(rotA).tick(dbA);
                 return null;
             });
             assertNull(dbA.pendingBatch("v-taiga"));
@@ -432,7 +432,7 @@ class AlphaWorkshopTest {
             db.registerVillageTrade("v-desert", VillageTrade.DESERT);
             db.seed("v-taiga", STONE, 12);
             db.seed("v-desert", STONE, 12);
-            rotB.refillSettlements(db);
+            new OrderEngine(rotB).tick(db);
             return null;
         });
         var taigaBuyB = db.board(0, "v-taiga").getFirst();
@@ -468,7 +468,7 @@ class AlphaWorkshopTest {
             db.contribute(nextB.id(), "a", Spec.Kind.SUPPLY, 8);
             db.resolve(db.prepare("b", STONE, 2), true);
             db.contribute(nextB.id(), "b", Spec.Kind.SUPPLY, 8);
-            rotB.refillSettlements(db);
+            new OrderEngine(rotB).tick(db);
             return null;
         });
         assertEquals(8, db.quantity("a", PLANK));
@@ -499,7 +499,7 @@ class AlphaWorkshopTest {
 
         var customRot = new OrderRotation("system", 2, List.of(new OrderRotation.Candidate("bread", BASE, 64)),
             new OrderRotation.Income(0, Map.of()), 0, setup.seconds(), OrderRotation.Upkeep.NONE,
-            setup.recipe(), setup.plankTrade());
+            setup.recipe(), setup.plankTrade(), VillageLife.NONE);
         village(12, 0);
         refresh(customRot);
         var card = db.board(0, POOL).getFirst();

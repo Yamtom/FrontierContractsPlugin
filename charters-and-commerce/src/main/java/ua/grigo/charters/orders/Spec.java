@@ -16,6 +16,10 @@ record Spec(String title, Kind kind, String target, String origin, String destin
     Spec resized(String title,int goal,String reward,int amount,int hours) {
         return new Spec(title,kind,target,origin,destination,goal,reward,amount,hours,team,reason);
     }
+    /** The same terms for another reason; an empty one leaves the configured reason. */
+    Spec because(String line) {
+        return line.isEmpty() ? this : new Spec(title,kind,target,origin,destination,goal,reward,amount,hours,team,line);
+    }
     private static final java.util.regex.Pattern SPACE = java.util.regex.Pattern.compile("(?U)\\s+");
     static String shortReason(String text) {
         if (text==null || text.isEmpty()) return "";

@@ -70,7 +70,7 @@ class ServicesTest {
         return db.transaction(()->services.orderCopy(db,POOL,player,book,cost));
     }
     private long good(String player,Services.Good good) throws Exception {
-        return db.transaction(()->SERVICES.orderGood(db,ROTATION,POOL,player,good));
+        return db.transaction(()->SERVICES.orderGood(db,new OrderEngine(ROTATION),POOL,player,good));
     }
     private void finish() throws Exception {
         db.transaction(()->{db.finishTranscriptions();db.finishServices();return null;});
@@ -416,7 +416,7 @@ class ServicesTest {
         time.now+=HALF_HOUR;
         finish();
         assertEquals(2,collect("a").size());
-        assertEquals(6,count(file,"PRAGMA user_version"));
+        assertEquals(7,count(file,"PRAGMA user_version"));
         assertEquals(0,count(file,"SELECT count(*) FROM pragma_foreign_key_check"));
         assertEquals(0,count(file,"SELECT count(*) FROM sqlite_master WHERE name LIKE '%_v5'"));
         assertEquals(2,count(file,"SELECT count(*) FROM sqlite_master WHERE type='index' AND tbl_name='economy_journal' AND sql IS NOT NULL"));
@@ -447,7 +447,7 @@ class ServicesTest {
             });
             for (int step=0;step<90;step++) {
                 time.now+=random.nextInt(6)==0?DAY:random.nextInt(2000);
-                db.transaction(()->{db.expire();db.finishTranscriptions();db.finishServices();ROTATION.refillSettlements(db);return null;});
+                db.transaction(()->{db.expire();db.finishTranscriptions();db.finishServices();new OrderEngine(ROTATION).tick(db);return null;});
                 String player="p"+random.nextInt(3), pool=random.nextBoolean()?POOL:"v-desert";
                 var book=random.nextBoolean()?MENDING:SHARP;
                 if (random.nextBoolean()) collect(player);
@@ -461,8 +461,8 @@ class ServicesTest {
                     db.transaction(()->switch (random.nextInt(4)) {
                         case 0 -> SERVICES.giveSample(db,pool,player,player,book,4);
                         case 1 -> SERVICES.orderCopy(db,pool,player,book,4);
-                        case 2 -> SERVICES.orderGood(db,ROTATION,pool,player,BREAD);
-                        default -> SERVICES.orderGood(db,ROTATION,pool,player,PICKAXE);
+                        case 2 -> SERVICES.orderGood(db,new OrderEngine(ROTATION),pool,player,BREAD);
+                        default -> SERVICES.orderGood(db,new OrderEngine(ROTATION),pool,player,PICKAXE);
                     });
                 } catch (IllegalArgumentException refused) { /* the balance below proves nothing was taken */ }
                 if (random.nextInt(12)==0) {db.close();db=new OrderStore(file,time);}
