@@ -5,11 +5,13 @@ import org.bukkit.block.Block;
 import org.bukkit.block.Sign;
 import org.bukkit.block.Bell;
 import org.bukkit.block.TileState;
+import org.bukkit.block.data.type.WallSign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.command.*;
 import org.bukkit.entity.*;
 import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.SignChangeEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
@@ -23,6 +25,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import java.time.*;
 import java.sql.SQLException;
 import java.util.*;
@@ -58,7 +61,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private final Map<String,String> villageNames=new java.util.concurrent.ConcurrentHashMap<>();
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
-    private NamespacedKey receipt, selected, boardKey, boardPoolKey, surveyKey, plaqueKey;
+    private NamespacedKey receipt, selected, boardKey, boardPoolKey, boardPanelKey, surveyKey, plaqueKey;
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
@@ -79,6 +82,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         selected=NamespacedKey.fromString("chartersorders:selected");
         boardKey=NamespacedKey.fromString("chartersorders:board");
         boardPoolKey=NamespacedKey.fromString("chartersorders:board_pool");
+        boardPanelKey=NamespacedKey.fromString("chartersorders:board_panel");
         surveyKey=NamespacedKey.fromString("chartersorders:survey_start");
         plaqueKey=NamespacedKey.fromString("chartersorders:project_plaque");
         var cmd=Objects.requireNonNull(plugin.getCommand("orders"));
@@ -2141,7 +2145,32 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }
         if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
             e.setCancelled(true);
-            useBoard(p,e.getClickedBlock(),sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING),Map.of());
+            var tags=sign.getPersistentDataContainer();
+            String pool=tags.get(boardPoolKey,PersistentDataType.STRING);
+            String targetPool=pool==null || pool.isBlank() ? sharedPool() : pool;
+            var panel=SignBoard.parsePanel(tags.get(boardPanelKey,PersistentDataType.STRING));
+            var hand=p.getInventory().getItemInMainHand();
+            boolean quickHandIn=p.isSneaking() && !hand.getType().isAir();
+            if (tags.has(boardPanelKey,PersistentDataType.STRING)) {
+                refreshBoardSign(e.getClickedBlock(),targetPool,panel);
+            }
+            if (quickHandIn) {
+                useBoard(p,e.getClickedBlock(),targetPool,Map.of());
+                return;
+            }
+            switch (panel) {
+                case MAIN, ORDERS -> useBoard(p,e.getClickedBlock(),targetPool,Map.of());
+                case SCRIPTORIUM -> {
+                    if (services.scriptorium()!=null && targetPool.startsWith("v-")) scriptorium(p,targetPool,0);
+                    else useBoard(p,e.getClickedBlock(),targetPool,Map.of());
+                }
+                case PROJECT -> {
+                    if (project.enabled() && targetPool.startsWith("v-")) building(p,targetPool);
+                    else useBoard(p,e.getClickedBlock(),targetPool,Map.of());
+                }
+                case STOCK -> settlementFund(p,targetPool,0);
+                case ACCOUNT -> wallet(p,0,targetPool);
+            }
             return;
         }
         if (!hauling || !at(p,order.spec().origin())) return;
@@ -2149,6 +2178,166 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (!hand.getType().isAir() && !hand.isSimilar(new ItemStack(Templates.material(order.spec().itemKey())))) return;
         e.setCancelled(true);
         load(p,order);
+    }
+
+    @EventHandler(ignoreCancelled = true) public void onSignChange(SignChangeEvent e) {
+        var plain=PlainTextComponentSerializer.plainText();
+        String first=plain.serialize(e.line(0)==null ? Component.empty() : e.line(0));
+        if (!SignBoard.isTrigger(first)) return;
+        var p=e.getPlayer();
+        var block=e.getBlock();
+        if (!(block.getState() instanceof Sign anchor)) return;
+        if (anchor.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING)) {
+            p.sendMessage("Ця табличка показує проєкт. Постав для дошки іншу.");
+            return;
+        }
+        String query=plain.serialize(e.line(1)==null ? Component.empty() : e.line(1)).trim();
+        var localVillage=VillageFunds.find(block);
+        var panelBlocks=new LinkedHashMap<SignBoard.Panel,Block>();
+        if (block.getBlockData() instanceof WallSign ws) {
+            var facing=ws.getFacing();
+            for (var entry:SignBoard.layout(facing.getModX(),facing.getModZ()).entrySet()) {
+                var off=entry.getValue();
+                var candidate=block.getRelative(off.dx(),off.dy(),off.dz());
+                if (candidate.getBlockData() instanceof WallSign cws
+                    && cws.getFacing()==facing
+                    && candidate.getState() instanceof Sign cs
+                    && !cs.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING)) {
+                    panelBlocks.put(entry.getKey(),candidate);
+                }
+            }
+        } else {
+            panelBlocks.put(SignBoard.Panel.MAIN,block);
+        }
+        var starter=(localVillage!=null && plugin.getConfig().getBoolean("orders.village-starter-stock",true))
+            ? VillageFunds.starterStock(block.getWorld(),localVillage) : Map.<String,Integer>of();
+        var nameCtx=(localVillage!=null && !villageNames.containsKey(localVillage.pool()))
+            ? VillageFunds.inspectContext(block.getWorld(),localVillage) : null;
+
+        e.line(0,Component.text("══ ДОШКА ══",NamedTextColor.GOLD));
+        e.line(1,Component.text("Підключення...",NamedTextColor.GRAY));
+        e.line(2,Component.empty());
+        e.line(3,Component.empty());
+
+        run(p,()->{
+            var knownSettlements=store.settlements();
+            var allNames=new HashMap<String,String>(villageNames);
+            allNames.putAll(store.allVillageNames());
+            var cfgNames=plugin.getConfig().getConfigurationSection("orders.village-names");
+            if (cfgNames!=null) {
+                for (String key:cfgNames.getKeys(false)) {
+                    String val=cfgNames.getString(key);
+                    if (val!=null && !val.isBlank()) allNames.put(key,val.trim());
+                }
+            }
+            String targetPool=query.isEmpty()
+                ? (localVillage!=null ? localVillage.pool() : sharedPool())
+                : SignBoard.resolvePoolQuery(query,sharedPool(),knownSettlements,allNames);
+            if (localVillage!=null && localVillage.pool().equals(targetPool)) {
+                store.adoptPool(localVillage.legacyPool(),localVillage.pool());
+                if (store.registerVillageTrade(localVillage.pool(),VillageFunds.trade(localVillage))) {
+                    store.grantVillageStock(localVillage.pool(),starter);
+                    engine.introduceVillageTrade(store,localVillage.pool());
+                }
+                if (nameCtx!=null) {
+                    String assigned=store.ensureVillageName(localVillage.pool(),nameCtx);
+                    villageNames.put(localVillage.pool(),assigned);
+                } else {
+                    String existing=store.villageName(localVillage.pool());
+                    if (existing!=null && !existing.isBlank()) villageNames.put(localVillage.pool(),existing);
+                }
+            }
+            return buildBoardSnapshot(targetPool);
+        },snapshot->{
+            if (!p.isOnline()) return;
+            int count=0;
+            for (var entry:panelBlocks.entrySet()) {
+                var target=entry.getValue();
+                if (!target.getWorld().isChunkLoaded(target.getX()>>4,target.getZ()>>4)) continue;
+                if (writeBoardSign(target,snapshot,entry.getKey())) count++;
+            }
+            p.playSound(p.getLocation(),Sound.UI_CARTOGRAPHY_TABLE_TAKE_RESULT,0.9f,1.0f);
+            p.sendMessage(Component.text("Дошку «"+snapshot.title()+"» створено (панелей: "+count+"). ",NamedTextColor.GREEN)
+                .append(Component.text("ПКМ відкриває розділ, Shift + ПКМ здає предмети.",NamedTextColor.GRAY)));
+        });
+    }
+
+    private SignBoard.Snapshot buildBoardSnapshot(String pool) throws SQLException {
+        boolean settlement=!pool.equals(sharedPool()) && store.isSettlement(pool);
+        int openOrders=store.board(0,pool).size();
+        var rules=services.scriptorium();
+        int usedBooks=0, maxBooks=0;
+        String specialty="";
+        if (settlement && rules!=null) {
+            usedBooks=(int)store.booksInUse(pool);
+            maxBooks=rules.slots();
+            var trade=store.villageTrade(pool);
+            var spec=rules.specialty(trade);
+            if (spec!=null) specialty=spec.title();
+        }
+        String projectTitle=project.enabled() ? project.title() : "";
+        int stage=0, stages=0;
+        boolean done=false;
+        if (settlement && project.enabled()) {
+            var b=engine.building(store,pool,"");
+            if (b!=null) {
+                stage=b.site().stage();
+                stages=project.stages().size();
+                done=b.site().done();
+            }
+        }
+        String mood="";
+        if (settlement) {
+            var moods=engine.moods(store,pool);
+            if (!moods.isEmpty()) mood=moods.getFirst().name();
+        }
+        var stock=store.wallet(OrderStore.fund(pool));
+        String stockLine=stock.isEmpty() ? "Порожньо" : stock.stream().limit(2)
+            .map(row->shortItem(row.item())+" "+row.quantity())
+            .reduce((a,b)->a+" · "+b).orElse("Порожньо");
+        return new SignBoard.Snapshot(pool,poolDisplayName(pool),settlement,openOrders,usedBooks,maxBooks,
+            specialty,projectTitle,stage,stages,done,mood,stockLine);
+    }
+
+    private static String shortItem(String item) {
+        return switch (item) {
+            case "COBBLESTONE" -> "Брук";
+            case "OAK_LOG" -> "Дуб";
+            case "SPRUCE_LOG" -> "Ял.";
+            case "WHEAT" -> "Зерн";
+            case "IRON_INGOT" -> "Зал";
+            case "EMERALD" -> "Смар";
+            default -> item.length()<=4 ? item : item.substring(0,4);
+        };
+    }
+
+    private boolean writeBoardSign(Block block,SignBoard.Snapshot snapshot,SignBoard.Panel panel) {
+        if (!(block.getState() instanceof Sign sign)) return false;
+        var tags=sign.getPersistentDataContainer();
+        if (tags.has(plaqueKey,PersistentDataType.STRING)) return false;
+        var lines=SignBoard.panelLines(panel,snapshot);
+        for (int i=0;i<4;i++) {
+            NamedTextColor color=switch (i) {
+                case 0 -> panel==SignBoard.Panel.MAIN ? NamedTextColor.GOLD : NamedTextColor.DARK_AQUA;
+                case 3 -> NamedTextColor.DARK_GRAY;
+                default -> NamedTextColor.BLACK;
+            };
+            sign.getSide(Side.FRONT).line(i,Component.text(lines.get(i),color));
+        }
+        sign.setWaxed(true);
+        tags.set(boardKey,PersistentDataType.BYTE,(byte)1);
+        tags.set(boardPoolKey,PersistentDataType.STRING,snapshot.pool());
+        tags.set(boardPanelKey,PersistentDataType.STRING,panel.name());
+        return sign.update();
+    }
+
+    private void refreshBoardSign(Block block,String pool,SignBoard.Panel panel) {
+        var world=block.getWorld();
+        int x=block.getX(), y=block.getY(), z=block.getZ();
+        submitRead(()->buildBoardSnapshot(pool),snapshot->{
+            if (!plugin.isEnabled() || !world.isChunkLoaded(x>>4,z>>4)) return;
+            writeBoardSign(world.getBlockAt(x,y,z),snapshot,panel);
+        },this::logFailure);
     }
 
     private void recover(Player p) {
