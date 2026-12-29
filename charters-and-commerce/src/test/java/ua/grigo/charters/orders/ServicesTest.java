@@ -489,6 +489,70 @@ class ServicesTest {
         }
         assertTrue(burned>0 && copies>5,"burned "+burned+", copies "+copies);
     }
+    @Test void scriptoriumCardDescribesAllFourStatesAndQuotaLimit() {
+        var rules=SERVICES.scriptorium();
+        long now=1000L;
+        var entry=new OrderStore.CatalogEntry(MENDING,"Nick-finder",3);
+
+        var avail=rules.describeCard(entry,null,4,0,now);
+        assertEquals(Services.ScriptoriumState.AVAILABLE,avail.state());
+        assertEquals(3,avail.copiesLeft());
+        assertEquals(0,avail.remainingSeconds());
+        assertEquals(12,avail.price().get(Services.EMERALD));
+        assertEquals(3,avail.price().get("PAPER"));
+        assertEquals(1,avail.price().get("LEATHER"));
+        assertEquals(8,avail.price().get("LAPIS_LAZULI"));
+        assertEquals(HALF_HOUR,avail.workSeconds());
+        assertEquals("Nick-finder",avail.discoverer());
+        assertFalse(avail.quotaReached());
+
+        var capped=rules.describeCard(entry,null,4,rules.dailyCopies(),now);
+        assertEquals(Services.ScriptoriumState.AVAILABLE,capped.state());
+        assertTrue(capped.quotaReached());
+
+        var transcribing=rules.describeCard(entry,now+420,4,0,now);
+        assertEquals(Services.ScriptoriumState.TRANSCRIBING,transcribing.state());
+        assertEquals(420,transcribing.remainingSeconds());
+        assertTrue(transcribing.price().isEmpty());
+        assertEquals("Nick-finder",transcribing.discoverer());
+
+        var ready=rules.describeCard(entry,now,4,0,now);
+        assertEquals(Services.ScriptoriumState.READY,ready.state());
+        assertEquals(0,ready.remainingSeconds());
+        assertTrue(ready.price().isEmpty());
+
+        var empty=new OrderStore.CatalogEntry(SHARP,"Nick-old",0);
+        var needsSample=rules.describeCard(empty,null,1,0,now);
+        assertEquals(Services.ScriptoriumState.NEEDS_SAMPLE,needsSample.state());
+        assertEquals(0,needsSample.copiesLeft());
+        assertTrue(needsSample.price().isEmpty());
+        assertEquals("Nick-old",needsSample.discoverer());
+    }
+
+    @Test void scriptoriumBadgeCountsOnlyBookWorkAndTracksReadyVsActive() {
+        var rules=SERVICES.scriptorium();
+        long now=2000L;
+
+        var emptyBadge=rules.describeBadge(0,Map.of(),now);
+        assertEquals(0,emptyBadge.usedSlots());
+        assertEquals(rules.slots(),emptyBadge.maxSlots());
+        assertEquals(0,emptyBadge.activeForPlayer());
+        assertEquals(0,emptyBadge.readyForPlayer());
+        assertEquals(0,emptyBadge.soonestRemainingSeconds());
+
+        var pending=Map.of(
+            MENDING.key(),now+300,
+            SHARP.key(),now-10,
+            "bread",now+60
+        );
+        var badge=rules.describeBadge(2,pending,now);
+        assertEquals(2,badge.usedSlots());
+        assertEquals(rules.slots(),badge.maxSlots());
+        assertEquals(1,badge.activeForPlayer());
+        assertEquals(1,badge.readyForPlayer());
+        assertEquals(300,badge.soonestRemainingSeconds());
+    }
+
     private static long count(Path file,String sql) throws SQLException {
         try (var link=DriverManager.getConnection("jdbc:sqlite:"+file); var s=link.createStatement(); var row=s.executeQuery(sql)) {
             return row.next()?row.getLong(1):0;

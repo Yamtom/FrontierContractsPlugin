@@ -13,6 +13,12 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
     static final String EMERALD="EMERALD";
     static final Services NONE=new Services(0,null,List.of());
 
+    enum ScriptoriumState { AVAILABLE, TRANSCRIBING, READY, NEEDS_SAMPLE }
+    record ScriptoriumCard(ScriptoriumState state,long copiesLeft,long remainingSeconds,Map<String,Integer> price,
+                           long workSeconds,String discoverer,boolean quotaReached) {}
+    record ScriptoriumBadge(long usedSlots,int maxSlots,int activeForPlayer,int readyForPlayer,
+                            long soonestRemainingSeconds) {}
+
     /**
      * One sample allows a fixed number of copies. A book that has run out frees its slot and asks for a new sample.
      * reputation is per level and anvil cost, so a rare find counts for more than a common one.
@@ -32,6 +38,40 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
             if (fee>0) price.put(EMERALD,fee);
             price.putAll(materials);
             return price;
+        }
+        ScriptoriumCard describeCard(OrderStore.CatalogEntry entry,Long pendingReadyAt,int anvilCost,
+                                     int copiesToday,long now) {
+            if (pendingReadyAt!=null && pendingReadyAt<=now) {
+                return new ScriptoriumCard(ScriptoriumState.READY,entry.copiesLeft(),0,Map.of(),seconds,
+                    entry.discoverer(),copiesToday>=dailyCopies);
+            }
+            if (pendingReadyAt!=null) {
+                return new ScriptoriumCard(ScriptoriumState.TRANSCRIBING,entry.copiesLeft(),pendingReadyAt-now,
+                    Map.of(),seconds,entry.discoverer(),copiesToday>=dailyCopies);
+            }
+            if (entry.copiesLeft()>0) {
+                return new ScriptoriumCard(ScriptoriumState.AVAILABLE,entry.copiesLeft(),0,
+                    price(entry.book(),anvilCost),seconds,entry.discoverer(),copiesToday>=dailyCopies);
+            }
+            return new ScriptoriumCard(ScriptoriumState.NEEDS_SAMPLE,0,0,Map.of(),seconds,
+                entry.discoverer(),copiesToday>=dailyCopies);
+        }
+        ScriptoriumBadge describeBadge(long usedSlots,Map<String,Long> pendingWork,long now) {
+            int active=0, ready=0;
+            long soonest=Long.MAX_VALUE;
+            if (pendingWork!=null) {
+                for (var item:pendingWork.entrySet()) {
+                    if (!Book.is(item.getKey())) continue;
+                    long remaining=item.getValue()-now;
+                    if (remaining<=0) {
+                        ready++;
+                    } else {
+                        active++;
+                        if (remaining<soonest) soonest=remaining;
+                    }
+                }
+            }
+            return new ScriptoriumBadge(usedSlots,slots,active,ready,active>0?soonest:0);
         }
     }
     /** Goods made from the settlement's own stock. */

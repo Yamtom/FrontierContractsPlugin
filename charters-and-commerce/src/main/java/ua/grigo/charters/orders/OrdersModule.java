@@ -1082,18 +1082,25 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String title = boardTitle(filterPool, page);
         String viewer=actor(p);
         runRead(p, () -> {
+            boolean settlement=filterPool!=null && !filterPool.equals(sharedPool()) && store.isSettlement(filterPool);
+            Services.ScriptoriumBadge badge=null;
+            if (settlement && services.scriptorium()!=null) {
+                long now=Instant.now().getEpochSecond();
+                badge=services.scriptorium().describeBadge(store.booksInUse(filterPool),store.pendingWork(filterPool,viewer),now);
+            }
             return new BoardView(store.board(page, filterPool),
                 filterPool==null?null:store.standing(filterPool,viewer),
                 filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer),
                 filterPool==null?List.of():engine.personalOffers(store,filterPool,viewer,personal),
                 engine.workshop(store,filterPool),engine.nextUse(store,filterPool),
-                filterPool!=null && !filterPool.equals(sharedPool()) && store.isSettlement(filterPool),
+                settlement,
                 filterPool==null?List.<VillageLife.Mood>of():engine.moods(store,filterPool),
-                engine.building(store,filterPool,viewer));
+                engine.building(store,filterPool,viewer),
+                badge);
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
-            boolean books=view.settlement() && services.scriptorium()!=null, goods=view.settlement() && !services.goods().isEmpty();
+            boolean goods=view.settlement() && !services.goods().isEmpty();
             var menu = new OrdersMenu(title,45);
             menu.button(36,Material.WRITABLE_BOOK,"Мої замовлення",
                 List.of("Прийняті, розпочаті й відстежувані замовлення"),()->playerOrders(p,0,filterPool));
@@ -1104,8 +1111,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             }
             if (!view.moods().isEmpty()) menu.button(37,Material.BELL,newsLines(view.moods()),null);
             if (view.building()!=null) menu.button(43,Material.BRICKS,buildingLines(view.building()),()->building(p,filterPool));
-            if (books) menu.button(39,Material.LECTERN,"Каталог / Скрипторій",
-                List.of("Копії рідкісних книг для всієї громади"),()->scriptorium(p,filterPool,0));
+            if (view.scriptorium()!=null) menu.button(39,Material.LECTERN,
+                scriptoriumBadgeLines(view.scriptorium()),()->scriptorium(p,filterPool,0));
             if (goods) menu.button(41,Material.SMITHING_TABLE,"Послуги села",
                 List.of("Вироби майстрів за смарагди"),()->goods(p,filterPool));
             for (int i=0; i<Math.min(rows.size(),27); i++) {
@@ -1166,7 +1173,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
 
     private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
                              List<OrderEngine.Offer> offers,OrderRotation.Workshop workshop,long nextUse,
-                             boolean settlement,List<VillageLife.Mood> moods,OrderEngine.Building building) {}
+                             boolean settlement,List<VillageLife.Mood> moods,OrderEngine.Building building,
+                             Services.ScriptoriumBadge scriptorium) {}
 
     private List<Component> buildingLines(OrderEngine.Building building) {
         var site=building.site();
@@ -1266,14 +1274,41 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private static Component duration(long seconds) { return line("Готовність: "+timeLeft(seconds),NamedTextColor.GRAY); }
 
+    private static List<Component> scriptoriumBadgeLines(Services.ScriptoriumBadge badge) {
+        var lines=new ArrayList<Component>();
+        lines.add(line("Каталог / Скрипторій",NamedTextColor.WHITE));
+        lines.add(badge.usedSlots()==0
+            ? line("Каталог порожній · здай першу книгу",NamedTextColor.GRAY)
+            : line("Книг у каталозі: "+badge.usedSlots()+"/"+badge.maxSlots(),NamedTextColor.AQUA));
+        if (badge.readyForPlayer()>0) {
+            lines.add(line("Готово для тебе: "+badge.readyForPlayer()+" · натисни, щоб забрати",NamedTextColor.GREEN));
+        } else if (badge.activeForPlayer()>0) {
+            lines.add(line("Переписується для тебе: "+badge.activeForPlayer()+" · "+timeLeft(badge.soonestRemainingSeconds()),
+                NamedTextColor.YELLOW));
+        }
+        lines.add(line("Копії рідкісних книг для всієї громади",NamedTextColor.GRAY));
+        return lines;
+    }
+
+    private void refreshScriptorium(Player p,String pool,int page) {
+        p.playSound(p.getLocation(),Sound.UI_BUTTON_CLICK,0.4f,1.2f);
+        run(p,()->{store.finishTranscriptions();return null;},unused->{
+            if (!p.isOnline()) return;
+            deliverNotices(p);
+            scriptorium(p,pool,page);
+        });
+    }
+
     private record Shelf(List<OrderStore.CatalogEntry> entries,Map<String,Long> pending,long used,int today) {}
-    /** The second level of the board: every known book in one of three states. */
+    /** The second level of the board: every known book in one of three states (plus ready-to-claim). */
     private void scriptorium(Player p,String pool,int page) {
         var rules=services.scriptorium();
         String actor=actor(p);
+        String title="Каталог / Скрипторій"+(pool!=null && !pool.isEmpty()?" · "+poolDisplayName(pool):"");
         runRead(p,()->new Shelf(store.catalog(pool),store.pendingWork(pool,actor),store.booksInUse(pool),store.copiesToday(pool,actor)),shelf->{
             if (!p.isOnline()) return;
-            var menu=new OrdersMenu("Каталог / Скрипторій",36);
+            long now=Instant.now().getEpochSecond();
+            var menu=new OrdersMenu(title,36);
             var entries=shelf.entries();
             for (int i=0;i<27 && page*27+i<entries.size();i++) {
                 var entry=entries.get(page*27+i);
@@ -1286,29 +1321,57 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     menu.button(i,Material.BARRIER,lines,null);
                     continue;
                 }
-                var ready=shelf.pending().get(book.key());
-                boolean available=ready==null && entry.copiesLeft()>0;
-                lines.add(ready!=null ? line("Переписується · "+timeLeft(ready-Instant.now().getEpochSecond()),NamedTextColor.YELLOW)
-                    : available ? line("Доступно · копій: "+entry.copiesLeft(),NamedTextColor.GREEN)
-                    : line("Потрібен зразок",NamedTextColor.RED));
-                if (available) {
-                    lines.addAll(priceLines(rules.price(book,Items.anvilCost(book))));
-                    lines.add(duration(rules.seconds()));
+                var card=rules.describeCard(entry,shelf.pending().get(book.key()),Items.anvilCost(book),shelf.today(),now);
+                Runnable action=null;
+                switch (card.state()) {
+                    case READY -> {
+                        lines.add(line("Готово · натисни, щоб забрати на рахунок",NamedTextColor.GREEN));
+                        lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
+                        action=()->refreshScriptorium(p,pool,page);
+                    }
+                    case TRANSCRIBING -> {
+                        lines.add(line("Переписується · "+timeLeft(card.remainingSeconds()),NamedTextColor.YELLOW));
+                        lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
+                        lines.add(line("Натисни, щоб оновити таймер",NamedTextColor.DARK_GRAY));
+                        action=()->refreshScriptorium(p,pool,page);
+                    }
+                    case AVAILABLE -> {
+                        lines.add(line("Доступно · копій: "+card.copiesLeft(),NamedTextColor.GREEN));
+                        lines.addAll(priceLines(card.price()));
+                        lines.add(duration(card.workSeconds()));
+                        lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
+                        if (card.quotaReached()) {
+                            lines.add(line("Сьогоднішній ліміт копій вичерпано",NamedTextColor.RED));
+                        } else {
+                            lines.add(line("Натисни, щоб замовити копію",NamedTextColor.DARK_GRAY));
+                            action=()->orderCopy(p,pool,book);
+                        }
+                    }
+                    case NEEDS_SAMPLE -> {
+                        lines.add(line("Потрібен зразок",NamedTextColor.RED));
+                        lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
+                        lines.add(line("Принеси новий зразок і натисни «Здати зразок»",NamedTextColor.GRAY));
+                    }
                 }
-                lines.add(line("Першовідкривач: "+entry.discoverer(),NamedTextColor.AQUA));
-                menu.button(i,icon,lines,available ? ()->orderCopy(p,pool,book) : null);
+                menu.button(i,icon,lines,action);
             }
             if (entries.isEmpty()) menu.button(13,Material.MAP,"Каталог порожній",
                 List.of("Принеси з мандрівки чаровану книгу","і поділися нею з громадою."),null);
-            menu.button(29,Material.HOPPER,"Здати зразок",List.of("Візьми в руку книгу з одним чаром.",
-                "Перший, хто її приніс, отримає копію й репутацію."),()->giveSample(p,pool));
+            var sampleLines=new ArrayList<Component>();
+            sampleLines.add(line("Здати зразок",NamedTextColor.WHITE));
+            sampleLines.add(line("Візьми в руку книгу з одним чаром.",NamedTextColor.GRAY));
+            sampleLines.add(line("Перший, хто її приніс, отримає копію й репутацію.",NamedTextColor.GRAY));
+            sampleLines.addAll(priceLines(rules.materials()));
+            menu.button(29,Material.HOPPER,sampleLines,()->giveSample(p,pool));
             menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             menu.button(33,Material.BOOK,"Правила Скрипторію",List.of("Місць зайнято: "+shelf.used()+"/"+rules.slots(),
                 "Сьогодні ще копій для тебе: "+Math.max(0,rules.dailyCopies()-shelf.today()),
-                "Копій з одного зразка: "+rules.copiesPerSample()),null);
+                "Копій з одного зразка: "+rules.copiesPerSample(),
+                "Натисни, щоб оновити каталог"),()->refreshScriptorium(p,pool,page));
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->scriptorium(p,pool,page-1));
             if ((page+1)*27<entries.size()) menu.button(35,Material.ARROW,"Далі",List.of(),()->scriptorium(p,pool,page+1));
             menu.open(p);
+            p.playSound(p.getLocation(),Sound.ITEM_BOOK_PAGE_TURN,0.8f,1f);
         });
     }
     private void orderCopy(Player p,String pool,Book book) {
