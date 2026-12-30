@@ -139,6 +139,25 @@ class PlaytestTest(unittest.TestCase):
         self.assertIn("збережено", shown.getvalue())
         self.assertEqual({"01-A.db", "01-A.json", "01-A.md"}, {f.name for f in (self.kit / "results").iterdir()})
 
+    def test_a_pair_that_saw_the_board_is_not_a_first_acquaintance_again(self):
+        def stopped(began):
+            def play(session):
+                session.began = began
+                raise playtest.Stopped("ведучий зупинив сесію")
+
+            def gather(session):
+                session.online.update(session.players)
+
+            nothing = {name: lambda *_: None for name in ("prepare", "start", "wait", "check_villages", "join", "ask")}
+            with patch.multiple(playtest.Session, **nothing, gather=gather, play=play), \
+                    redirect_stdout(io.StringIO()) as shown:
+                self.assertEqual(1, playtest.run(self.kit, "B", ["Один", "Два"]))
+            return shown.getvalue()
+
+        self.assertIn("повтор варіанта B", stopped(time.monotonic()))
+        self.assertNotIn("вже бачила дошку", stopped(None))
+        self.assertEqual([], [*(self.kit / "results").iterdir()])
+
     def test_unusable_names_are_asked_for_again(self):
         typed = ["А", "Steve steve", "b", "Steve  Alex"]
         with patch("builtins.input", side_effect=typed), redirect_stdout(io.StringIO()) as shown:

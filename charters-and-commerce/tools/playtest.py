@@ -39,8 +39,8 @@ QUESTIONS = (
     "Заради яких угод ти ще будував би торгову залу?",
 )
 UNDERSTOOD = {
-    "A": "Правильно пояснили, що колоди пішли в запас села й тепер ними платять? (т/н)",
-    "B": "Правильно пояснили, що з колод зробили дошки й тепер ними платять? (т/н)",
+    "A": "Правильно пояснили, що колоди пішли в запас села й після цього село платило ними? (т/н)",
+    "B": "Правильно пояснили, що з колод зробили дошки й після цього село платило ними? (т/н)",
 }
 PRESENCE = re.compile(r"^(?:System chat: )?(\w+) (joined|left) the game$")
 
@@ -204,7 +204,7 @@ class Session:
         addresses = sorted({a for a in socket.gethostbyname_ex(socket.gethostname())[2] if not a.startswith("127.")})
         port = self.info["port"]
         print(f"\nЗаходьте на сервер: localhost:{port}" + "".join(f" або {a}:{port}" for a in addresses)
-              + "\nДо старту учасники лише спостерігають.")
+              + f"\nПотрібен клієнт Java Edition {self.info['paper'].split('-')[1]}. До старту учасники лише спостерігають.")
 
     def gather(self) -> None:
         shown, until = None, time.monotonic() + 1800
@@ -392,6 +392,9 @@ def run(kit: Path, variant: str, players: list[str]) -> int:
             print(f"\nОпитування перервано. Зіграну сесію збережено: {session.results / (session.name + '.md')}")
         else:
             print(f"\nСесію перервано: {reason or 'Ctrl+C'}. У підсумок вона не йде.")
+            if session.began:
+                print(f"Ця пара вже бачила дошку, тож повтор варіанта {variant} не буде для неї першим знайомством. "
+                      "Візьміть іншу пару або допишіть це в протокол.")
         return 1
     finally:
         session.finish()
