@@ -113,6 +113,27 @@ class ScriptoriumWeekTest(unittest.TestCase):
         self.assertEqual("emeralds-per-cost", verdict["change"]["key"])
         self.assertTrue(any("різних селах" in note for note in verdict["notes"]))
 
+    def test_two_villages_are_enough_to_go_round_the_quota(self):
+        self.sample("u1", 0)
+        for day in range(1, 7):
+            for pool in "ab":
+                for n in range(2):
+                    self.order("u2", day * DAY + n, f"{pool}{day}{n}", pool)
+        m, verdict = self.result()
+        self.assertEqual(4, m["busiest_24h"])
+        self.assertEqual("emeralds-per-cost", verdict["change"]["key"])
+
+    def test_one_book_in_another_village_is_not_a_detour(self):
+        self.sample("u1", 0)
+        for day in range(1, 7):
+            for n in range(2):
+                self.order("u2", day * DAY + n, f"a{day}{n}")
+        self.order("u2", 3 * DAY + 5, "b", "b")
+        m, verdict = self.result()
+        self.assertEqual(3, m["busiest_24h"])
+        self.assertEqual("daily-copies", verdict["change"]["key"])
+        self.assertEqual([], verdict["notes"])
+
     def test_few_orders_lower_the_price_only_when_there_is_something_to_buy(self):
         self.sample("u1", 0)
         self.order("u2", 100)
