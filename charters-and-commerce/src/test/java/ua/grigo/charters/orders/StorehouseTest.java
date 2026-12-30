@@ -2,6 +2,7 @@ package ua.grigo.charters.orders;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -463,6 +464,103 @@ class StorehouseTest {
         tick(SMALL);
         assertEquals(32,card().spec().goal());
     }
+    @Test void plaqueFitsLongJavaBedrockAndCyrillicNamesWithinSignWidth() {
+        var wip = Project.formatPlaque("Комора Північної Застави", 1, 3,
+            "Довга кирилична назва другого етапу", false, List.of(), 0);
+        assertEquals(4, wip.front().size());
+        assertEquals(4, wip.back().size());
+        for (String line : wip.front()) assertTrue(Project.signWidthPx(line) <= Project.SIGN_MAX_PX, "overflow: " + line);
+        assertEquals("Етап 2 з 3", wip.front().get(1));
+        assertTrue(wip.front().get(2).endsWith("…"));
+        assertEquals("ПКМ · деталі", wip.front().get(3));
+
+        var twoLong = Project.formatPlaque("Комора", 3, 3, "", true,
+            List.of("WWWWWWWWWWWWWWWW", ".BedrockBuilder12"), 2);
+        for (String line : twoLong.front()) assertTrue(Project.signWidthPx(line) <= Project.SIGN_MAX_PX, "overflow: " + line);
+        assertTrue(twoLong.front().get(1).startsWith("WWW") && twoLong.front().get(1).endsWith("…"));
+        assertTrue(twoLong.front().get(2).startsWith(".Bedrock") && twoLong.front().get(2).endsWith("…"));
+        assertTrue(twoLong.back().stream().allMatch(String::isEmpty));
+
+        var seven = Project.formatPlaque("Комора", 3, 3, "", true,
+            List.of("A", "B", "C", "D", "E", "F", "G"), 7);
+        assertEquals(List.of("Комора", "A", "B", "C"), seven.front());
+        assertEquals(List.of("D", "E", "F", "G"), seven.back());
+
+        var nine = Project.formatPlaque("Комора", 3, 3, "", true,
+            List.of("A", "B", "C", "D", "E", "F", "G"), 9);
+        assertEquals(List.of("Комора", "A", "B", "C"), nine.front());
+        assertEquals(List.of("D", "E", "F", "і ще 3"), nine.back());
+    }
+
+    @Test void storageCapBlocksDonationsPastLimitAndExpandsWithGranary() throws Exception {
+        var cap = new OrderStore.StorageCap(512, Map.of("WHEAT", 120));
+        var rotation = new OrderRotation("system", 1, List.of(
+            new OrderRotation.Candidate("wheat", new Spec("Wheat", Spec.Kind.SUPPLY, "WHEAT", "", "", 16, "COBBLESTONE", 24, 48, false, "template"), 100),
+            new OrderRotation.Candidate("logs", LOGS, 1),
+            new OrderRotation.Candidate("stone", STONE, 1)
+        ), new OrderRotation.Income(0, Map.of()), 0, 0, OrderRotation.Upkeep.NONE,
+            OrderRotation.CARPENTRY, OrderRotation.plankTradeFor(OrderRotation.CARPENTRY, 16), VillageLife.NONE);
+        var limitedEngine = new OrderEngine(rotation, OrderEngine.Tuning.NONE, SMALL, cap);
+
+        assertEquals(120, limitedEngine.storageLimit(db, POOL, "WHEAT"));
+        assertEquals(20, limitedEngine.storageSpace(db, POOL, "WHEAT"));
+
+        change(() -> { db.resolve(db.prepare("donor", "WHEAT", 200), true); return null; });
+        var over = assertThrows(IllegalArgumentException.class,
+            () -> change(() -> { db.fund("donor", POOL, "WHEAT", 25, limitedEngine.storageLimit(db, POOL, "WHEAT")); return null; }));
+        assertTrue(over.getMessage().contains("вміститься ще щонайбільше 20"), over.getMessage());
+        assertEquals(200, db.quantity("donor", "WHEAT"));
+        assertEquals(100, db.quantity(FUND, "WHEAT"));
+
+        change(() -> { db.fund("donor", POOL, "WHEAT", 20, limitedEngine.storageLimit(db, POOL, "WHEAT")); return null; });
+        assertEquals(120, db.quantity(FUND, "WHEAT"));
+        var full = assertThrows(IllegalArgumentException.class,
+            () -> change(() -> { db.fund("donor", POOL, "WHEAT", 1, limitedEngine.storageLimit(db, POOL, "WHEAT")); return null; }));
+        assertTrue(full.getMessage().contains("вже заповнений (120/120)"), full.getMessage());
+        assertEquals(180, db.quantity("donor", "WHEAT"));
+
+        // Personal offers must not exceed the hard cap either.
+        db.rules(new OrderStore.Rules(128, 64, List.of(new OrderStore.Rank("Знайомий", 10, 0)), "EMERALD"));
+        var personalRules = new OrderRotation.Personal(86400L, List.of(32), List.of(0), 0, 0L, "DIAMOND", List.of(), 100, List.of());
+        change(() -> { db.resolve(db.prepare("p", "WHEAT", 10), true); return null; });
+        // Give reputation so personal offers are unlocked.
+        change(() -> { limitedEngine.tick(db); return null; });
+        bring("p", 32);
+        change(() -> { limitedEngine.tick(db); return null; });
+        bring("p", 8);
+        change(() -> { limitedEngine.tick(db); return null; });
+        assertTrue(site().done(), "granary is complete");
+        assertEquals(180, limitedEngine.storageLimit(db, POOL, "WHEAT"), "+50% bonus from finished granary");
+        // Stage 1 (32 cobblestone) paid 16 wheat from the fund, leaving 104/180 wheat -> 76 free space.
+        assertEquals(76, limitedEngine.storageSpace(db, POOL, "WHEAT"));
+
+        // With 104/180 wheat in stock, personal offers allow <=76 (e.g. 32), and once full (180/180) skip wheat.
+        var offersWithRoom = limitedEngine.personalOffers(db, POOL, "p", personalRules);
+        assertFalse(offersWithRoom.isEmpty());
+        for (var offer : offersWithRoom) {
+            if (offer.spec().itemKey().equals("WHEAT")) assertTrue(offer.spec().goal() <= 76);
+        }
+
+        change(() -> { db.fund("donor", POOL, "WHEAT", 76, limitedEngine.storageLimit(db, POOL, "WHEAT")); return null; });
+        assertEquals(180, db.quantity(FUND, "WHEAT"));
+        assertThrows(IllegalArgumentException.class,
+            () -> change(() -> { db.fund("donor", POOL, "WHEAT", 1, limitedEngine.storageLimit(db, POOL, "WHEAT")); return null; }));
+        var offersWhenFull = limitedEngine.personalOffers(db, POOL, "p", personalRules);
+        assertTrue(offersWhenFull.stream().noneMatch(o -> o.spec().itemKey().equals("WHEAT")),
+            "personal offers must skip items already at the hard storage limit");
+    }
+
+    @Test void defaultConfigDeclaresStorageCapacityLimits() throws Exception {
+        String text = Files.readString(Path.of("src/main/resources/config.yml"));
+        assertTrue(text.contains("storage:"));
+        assertTrue(text.contains("default-cap: 512"));
+        assertTrue(text.contains("COBBLESTONE: 512"));
+        assertTrue(text.contains("OAK_LOG: 384"));
+        assertTrue(text.contains("WHEAT: 384"));
+        assertTrue(text.contains("SPRUCE_LOG: 256"));
+        assertTrue(text.contains("SPRUCE_PLANKS: 256"));
+    }
+
     private long count(String sql) throws Exception {
         try (var link=DriverManager.getConnection("jdbc:sqlite:"+dir.resolve("orders.db")); var s=link.createStatement(); var r=s.executeQuery(sql)) {
             r.next();

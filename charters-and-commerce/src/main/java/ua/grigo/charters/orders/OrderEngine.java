@@ -41,10 +41,17 @@ final class OrderEngine {
     private final OrderRotation plan;
     private final Tuning tuning;
     private final Project project;
+    private final OrderStore.StorageCap storage;
 
     OrderEngine(OrderRotation plan) { this(plan,Tuning.NONE); }
     OrderEngine(OrderRotation plan,Tuning tuning) { this(plan,tuning,Project.NONE); }
-    OrderEngine(OrderRotation plan,Tuning tuning,Project project) { this.plan=plan; this.tuning=tuning; this.project=project; }
+    OrderEngine(OrderRotation plan,Tuning tuning,Project project) { this(plan,tuning,project,OrderStore.StorageCap.UNLIMITED); }
+    OrderEngine(OrderRotation plan,Tuning tuning,Project project,OrderStore.StorageCap storage) {
+        this.plan=plan;
+        this.tuning=tuning;
+        this.project=project;
+        this.storage=storage==null?OrderStore.StorageCap.UNLIMITED:storage;
+    }
 
     static boolean isVillagePool(String pool) {
         return pool != null && pool.startsWith("v-");
@@ -156,6 +163,16 @@ final class OrderEngine {
         return site!=null && site.done() ? 100+project.stockBonusPercent() : 100;
     }
 
+    /** Hard stock capacity for one material in a settlement, expanded by a finished storehouse. 0 means unlimited. */
+    int storageLimit(OrderStore store,String pool,String item) throws SQLException {
+        return storage.limit(item,capacity(store,pool));
+    }
+    /** Remaining room before hitting the hard stock capacity; Long.MAX_VALUE if unlimited. */
+    long storageSpace(OrderStore store,String pool,String item) throws SQLException {
+        int lim=storageLimit(store,pool,item);
+        return lim<=0 ? Long.MAX_VALUE : Math.max(0L,lim-store.quantity(OrderStore.fund(pool),item));
+    }
+
     /** Income above the demand would put back everything the settlement uses up, and it would never ask again. */
     private OrderRotation.Income incomeUpToDemand(OrderStore store,String pool) throws SQLException {
         var income=plan.income();
@@ -165,6 +182,8 @@ final class OrderEngine {
         var items=new HashMap<>(income.items());
         items.replaceAll((item,stock)->{
             int cap=(int)((long)stock.cap()*capacity/100);
+            int hardCap=storage.limit(item,capacity);
+            if (hardCap>0) cap=Math.min(cap,hardCap);
             int goal=plan.candidates().stream().filter(c->c.spec().itemKey().equals(item)).mapToInt(c->demand(moods,capacity,c)).max().orElse(cap);
             return new OrderRotation.Stock(stock.amount(),Math.min(cap,goal));
         });
@@ -400,6 +419,8 @@ final class OrderEngine {
         if (!store.askedRecently(pool,actor,false,rules.everySeconds())) {
             offer: for (int goal = size; goal >= 8; goal /= 2) for (var c : wanted) {
                 var spec = c.spec();
+                int hardCap = storage.limit(spec.itemKey(), capacity);
+                if (hardCap > 0 && store.projectedStock(pool, spec.itemKey(), 0) + goal > hardCap) continue;
                 int bonus = shortage.get(c.id())>=0.75 ? OrderRotation.Personal.at(rules.bonusPercent(),rank) : 0;
                 int amount = (int)((long)goal*spec.amount()*(100+bonus)/(spec.goal()*100L));
                 if (amount < 1 || amount > store.personalBudget(pool,spec.reward(),rules.reservePercent())) continue;

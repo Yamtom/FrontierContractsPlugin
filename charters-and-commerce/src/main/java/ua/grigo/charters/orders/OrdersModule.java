@@ -67,7 +67,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         templates=Templates.load(plugin.getConfig());
         rotation=Templates.rotation(plugin.getConfig(),templates);
         project=Templates.project(plugin.getConfig(),rotation);
-        engine=new OrderEngine(rotation,Templates.tuning(plugin.getConfig()),project);
+        engine=new OrderEngine(rotation,Templates.tuning(plugin.getConfig()),project,Templates.storage(plugin.getConfig()));
         personal=Templates.personal(plugin.getConfig());
         services=Templates.services(plugin.getConfig());
         Class.forName("org.sqlite.JDBC");
@@ -451,19 +451,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         int people=plaque.contributors().size();
         // Reading a name may need the player's file, so only those that fit are looked up.
         var names=plaque.contributors().stream().limit(site.done() ? 7 : 0).map(who->playerName(who.actor())).toList();
-        var lines=new ArrayList<Component>();
-        lines.add(Component.text(project.title(),NamedTextColor.GOLD));
-        if (site.done()) names.stream().limit(3).forEach(name->lines.add(Component.text(name)));
-        else lines.addAll(List.of(Component.text("Етап "+(site.stage()+1)+" з "+project.stages().size()),
-            Component.text(stageTitle(site.stage())),Component.text("ПКМ · подробиці")));
-        var back=new ArrayList<Component>();
-        if (site.done()) {
-            names.stream().skip(3).limit(people>7 ? 3 : 4).forEach(name->back.add(Component.text(name)));
-            if (people>7) back.add(Component.text("і ще "+(people-6)));
-        }
+        var text=Project.formatPlaque(project.title(),site.stage(),project.stages().size(),
+            site.done() ? "" : stageTitle(site.stage()),site.done(),names,people);
         for (int i=0;i<4;i++) {
-            sign.getSide(Side.FRONT).line(i,i<lines.size()?lines.get(i):Component.empty());
-            sign.getSide(Side.BACK).line(i,i<back.size()?back.get(i):Component.empty());
+            var frontText=text.front().get(i);
+            sign.getSide(Side.FRONT).line(i,frontText.isEmpty()?Component.empty()
+                :i==0?Component.text(frontText,NamedTextColor.GOLD):Component.text(frontText));
+            var backText=text.back().get(i);
+            sign.getSide(Side.BACK).line(i,backText.isEmpty()?Component.empty():Component.text(backText));
         }
         sign.setWaxed(true);
         tags.set(plaqueKey,PersistentDataType.STRING,site.pool());
@@ -675,7 +670,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 case "fund" -> {
                     String from=actor(player(s)),pool=pool(arg(args,1)),item=Templates.material(arg(args,2)).name();
                     int n=positive(arg(args,3));
-                    run(s,()->{store.fund(from,pool,item,n);return n;},v->s.sendMessage("Внесено до фонду: "+v));
+                    run(s,()->{store.fund(from,pool,item,n,engine.storageLimit(store,pool,item));return n;},v->s.sendMessage("Внесено до фонду: "+v));
                 }
                 case "publish" -> {
                     admin(s);var spec=templates.get(arg(args,1));String pool=pool(arg(args,2));
@@ -1649,20 +1644,37 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private void settlementFund(Player p,String pool,int page) {
         String actor=actor(p);
         // Books belong to the scriptorium; a fund could do nothing with them.
-        runRead(p,()->new FundView(store.wallet(OrderStore.fund(pool)),
-            store.wallet(actor).stream().filter(row->!Book.is(row.item())).toList(),store.consumed(pool),
-            engine.needs(store,pool),engine.nextUse(store,pool)), view->{
+        runRead(p,()->{
+            var fundRows=store.wallet(OrderStore.fund(pool));
+            var personalRows=store.wallet(actor).stream().filter(row->!Book.is(row.item())).toList();
+            var limits=new HashMap<String,Integer>();
+            for (var row:fundRows) limits.put(row.item(),engine.storageLimit(store,pool,row.item()));
+            for (var row:personalRows) limits.computeIfAbsent(row.item(),k->{
+                try { return engine.storageLimit(store,pool,k); } catch (java.sql.SQLException ex) { throw new RuntimeException(ex); }
+            });
+            var site=project.enabled() ? store.project(pool,Project.STOREHOUSE) : null;
+            boolean granaryExpanded=project.enabled() && project.stockBonusPercent()>0 && site!=null && site.done();
+            return new FundView(fundRows,personalRows,store.consumed(pool),
+                engine.needs(store,pool),engine.nextUse(store,pool),limits,granaryExpanded);
+        }, view->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Запаси й пожертви",36);
             var stock=new ArrayList<Component>();
+            var stockByItem=new HashMap<String,Long>();
+            for (var row:view.stock()) stockByItem.put(row.item(),row.quantity());
             stock.add(label(Component.text("Вільні запаси фонду")));
             if (p.hasPermission("orders.admin")) stock.add(line("ID: "+pool,NamedTextColor.DARK_GRAY));
+            if (view.granaryExpanded()) stock.add(line("Комора розширює склад (+"+project.stockBonusPercent()+"%)",NamedTextColor.GREEN));
             if (view.stock().isEmpty()) stock.add(line("Вільних запасів немає.",NamedTextColor.GRAY));
             // What the settlement is about to use up comes first, so that a long list does not hide it.
             var needs=view.nextUse()>0?view.needs():Map.<String,Integer>of();
             view.stock().stream().sorted(Comparator.comparing(row->!needs.containsKey(row.item()))).limit(10).forEach(row->{
+                int limit=view.limits().getOrDefault(row.item(),0);
                 var text=line("",NamedTextColor.GRAY).append(itemCount(Templates.material(row.item()),row.quantity()));
-                stock.add(needs.containsKey(row.item()) ? text.append(line(" · піде "+needs.get(row.item()),NamedTextColor.YELLOW)) : text);
+                if (limit>0) text=text.append(line(" / "+limit,NamedTextColor.DARK_GRAY));
+                if (limit>0 && row.quantity()>=limit) text=text.append(line(" · ПОВНИЙ",NamedTextColor.RED));
+                else if (needs.containsKey(row.item())) text=text.append(line(" · піде "+needs.get(row.item()),NamedTextColor.YELLOW));
+                stock.add(text);
             });
             if (view.stock().size()>10) stock.add(line("Ще видів: "+(view.stock().size()-10),NamedTextColor.GRAY));
             if (!needs.isEmpty()) stock.add(line("Наступні витрати громади · "
@@ -1676,13 +1688,27 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             for (int i=0;i<27 && page*27+i<view.personal().size();i++) {
                 var row=view.personal().get(page*27+i);
                 var item=Templates.material(row.item());
-                int max=(int)Math.min(Integer.MAX_VALUE,row.quantity());
-                menu.button(i,item,List.of(label(itemCount(item,row.quantity())),
-                        line("Пожертвувати: нагороди не буде",NamedTextColor.RED)),()->
-                    quantity(p,"Пожертвувати",item,max,1,"Це подарунок фонду, нагороди не буде",n->run(p,()->{
-                        store.fund(actor,pool,row.item(),n);
-                        return n;
-                    },value->p.sendMessage(Component.text("Пожертвувано фонду: ").append(itemCount(item,value)))),()->settlementFund(p,pool,page)));
+                int limit=view.limits().getOrDefault(row.item(),0);
+                long stockQty=stockByItem.getOrDefault(row.item(),0L);
+                long space=limit>0 ? Math.max(0L,limit-stockQty) : Long.MAX_VALUE;
+                var lore=new ArrayList<Component>();
+                lore.add(label(itemCount(item,row.quantity())));
+                if (limit>0 && space<=0) {
+                    lore.add(line("Склад заповнений ("+stockQty+"/"+limit+")",NamedTextColor.RED));
+                    if (!view.granaryExpanded() && project.enabled() && project.stockBonusPercent()>0)
+                        lore.add(line("Збудуйте Комору, щоб розширити склад",NamedTextColor.GRAY));
+                    menu.button(i,item,lore,()->p.sendMessage(Component.text("Склад поселення для ",NamedTextColor.RED)
+                        .append(itemName(item)).append(Component.text(" вже заповнений ("+stockQty+"/"+limit+").",NamedTextColor.RED))));
+                } else {
+                    int max=(int)Math.min(Math.min(Integer.MAX_VALUE,row.quantity()),space);
+                    if (limit>0) lore.add(line("Вільне місце на складі: "+space+" (до "+limit+")",NamedTextColor.GRAY));
+                    lore.add(line("Пожертвувати: нагороди не буде",NamedTextColor.RED));
+                    menu.button(i,item,lore,()->
+                        quantity(p,"Пожертвувати",item,max,1,"Це подарунок фонду, нагороди не буде",n->run(p,()->{
+                            store.fund(actor,pool,row.item(),n,engine.storageLimit(store,pool,row.item()));
+                            return n;
+                        },value->p.sendMessage(Component.text("Пожертвувано фонду: ").append(itemCount(item,value)))),()->settlementFund(p,pool,page)));
+                }
             }
             menu.button(29,Material.HOPPER,"Покласти з руки на рахунок",
                 List.of("Щоб потім пожертвувати.","Здати замовлення можна в його картці."),()->{
@@ -1698,7 +1724,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
     private record FundView(List<OrderStore.Balance> stock,List<OrderStore.Balance> personal,
-                            List<OrderStore.Balance> used,Map<String,Integer> needs,long nextUse) {}
+                            List<OrderStore.Balance> used,Map<String,Integer> needs,long nextUse,
+                            Map<String,Integer> limits,boolean granaryExpanded) {}
 
     private void openSettlementBoard(Player p,String pool, Map<String,Integer> starterStock) {
         String viewer=actor(p);

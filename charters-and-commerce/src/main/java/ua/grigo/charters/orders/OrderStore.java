@@ -1239,7 +1239,31 @@ final class OrderStore implements AutoCloseable {
             ORDER BY pool
             """,r -> r.getString(1));
     }
+    record StorageCap(int defaultCap, Map<String, Integer> items) {
+        static final StorageCap UNLIMITED = new StorageCap(0, Map.of());
+        StorageCap {
+            items = items == null ? Map.of() : Map.copyOf(items);
+        }
+        boolean enabled() { return defaultCap > 0 || !items.isEmpty(); }
+        int baseLimit(String item) { return items.getOrDefault(item, defaultCap); }
+        int limit(String item, int capacityPercent) {
+            int base = baseLimit(item);
+            if (base <= 0) return 0;
+            return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, (long) base * capacityPercent / 100L));
+        }
+    }
+
     void fund(String actor,String pool,String item,int n) throws SQLException {
+        fund(actor,pool,item,n,0);
+    }
+    void fund(String actor,String pool,String item,int n,int capacity) throws SQLException {
+        positive(n);
+        if (capacity>0) {
+            long current=quantity(fund(pool),item);
+            long free=capacity-current;
+            require(free>0,"Склад цього поселення для цього матеріалу вже заповнений ("+current+"/"+capacity+").");
+            require(n<=free,"У склад вміститься ще щонайбільше "+free+" (зараз "+current+"/"+capacity+").");
+        }
         debit(actor,item,n);
         credit(fund(pool),item,n);
     }

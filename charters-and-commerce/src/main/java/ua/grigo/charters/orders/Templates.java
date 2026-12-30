@@ -151,6 +151,18 @@ final class Templates {
             between(s,"crew.max-cards",1,27));
     }
 
+    static OrderStore.StorageCap storage(ConfigurationSection config) {
+        var s = configuredSection(config,config.getRoot().getDefaults(),"orders.storage");
+        if (s == null || !s.getBoolean("enabled", true)) return OrderStore.StorageCap.UNLIMITED;
+        int defaultCap = s.isSet("default-cap") ? between(s, "default-cap", 0, 100000) : 0;
+        var items = new TreeMap<String,Integer>();
+        var list = s.getConfigurationSection("items");
+        if (list != null) for (String key : list.getKeys(false)) {
+            items.put(material(key).name(), between(list, key, 1, 100000));
+        }
+        return new OrderStore.StorageCap(defaultCap, items);
+    }
+
     /** Every material needs a stock goal, because its card names the price. */
     static Project project(ConfigurationSection config, OrderRotation rotation) {
         String path = "orders.project";
