@@ -156,7 +156,8 @@ def advice(m: dict[str, Any], rules: dict[str, int]) -> dict[str, Any]:
         notes.append(f"Каталог заповнено ({m['max_slots_used']}/{rules['slots']}). Якщо гравцям відмовляли в новому зразку, "
                      "наступного тижня збільште slots, а не квоту.")
     quota, cost = rules["daily-copies"], rules["emeralds-per-cost"]
-    if m["busiest_24h"] > quota * 2:
+    detour = m["busiest_24h"] >= quota * 2  # одне село дає за добу щонайбільше одну квоту
+    if detour:
         notes.append(f"Хтось замовив {m['busiest_24h']} копій за добу в різних селах. Квота діє на кожне село окремо, "
                      "тож загальну кількість стримує лише ціна.")
     price_up = {"key": "emeralds-per-cost", "from": cost, "to": cost + 1}
@@ -175,11 +176,11 @@ def advice(m: dict[str, Any], rules: dict[str, int]) -> dict[str, Any]:
     elif m["repeat_share"] >= REPEATS_MANY:
         change, why = price_up, "Ті самі книги беруть про запас: копія надто дешева. Квоту не піднімайте."
     elif m["quota_share"] >= QUOTA_OFTEN:
-        if m["busiest_24h"] > quota * 2:
+        if detour:
             change, why = price_up, "Квоту вибирають повністю й обходять через інші села, тож діє лише ціна."
         else:
             change = {"key": "daily-copies", "from": quota, "to": quota + 1}
-            why = "Квоту часто вибирають повністю, і книги різні: гравцям справді бракує копій."
+            why = "Квоту часто вибирають повністю, і книги різні. Піднімайте її, лише якщо гравці самі сказали, що квота завадила."
     return {"enough": True, "change": change, "why": why, "notes": notes}
 
 
@@ -193,7 +194,7 @@ def report(m: dict[str, Any], rules: dict[str, int], verdict: dict[str, Any]) ->
     print(f"| Замовлень · на гравця за тиждень | {m['orders']} · {m['orders_per_player']} | від {FEW_ORDERS} на гравця |")
     print(f"| Дні, коли квоту ({rules['daily-copies']}) вибрано повністю | {percent(m['quota_share'])} "
           f"| {percent(QUOTA_RARE)}–{percent(QUOTA_OFTEN)} |")
-    print(f"| Найбільше копій за добу в усіх селах | {m['busiest_24h']} | до {rules['daily-copies'] * 2} |")
+    print(f"| Найбільше копій за добу в усіх селах | {m['busiest_24h']} | менше {rules['daily-copies'] * 2} |")
     print(f"| Третя й наступні копії тієї самої книги | {percent(m['repeat_share'])} | до {percent(REPEATS_MANY)} |")
     print(f"| Вилучено смарагдів · медіанна ціна | {m['emeralds']} · {m['median_price']} | порівняти з опитуванням |")
     print(f"| Різних книг · зразків за тиждень | {m['books']} · {m['samples']} | від {ENOUGH_BOOKS} книг |")
