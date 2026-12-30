@@ -96,6 +96,25 @@ class ServicesTest {
         assertThrows(IllegalArgumentException.class,()->new Book("minecraft:mending",0));
     }
 
+    /** Dungeons and Taverns ships its own power, multishot and piercing next to the vanilla ones. */
+    @Test void datapackEnchantmentsWithVanillaNamesAreSeparateBooks() throws Exception {
+        var vanilla=new Book("minecraft:power",3);
+        var datapack=new Book("nova_structures:power",3);
+        assertNotEquals(vanilla.key(),datapack.key());
+        equip("finder",2,0,vanilla,datapack);
+        assertTrue(sample("finder",vanilla));
+        assertTrue(sample("finder",datapack),"the datapack book is a discovery of its own");
+        equip("buyer",1,100);
+        copy(SERVICES,"buyer",datapack,1);
+        assertEquals(3,db.catalogEntry(POOL,vanilla).copiesLeft(),"the vanilla entry keeps every copy");
+        assertEquals(2,db.catalogEntry(POOL,datapack).copiesLeft());
+        time.now+=HALF_HOUR;
+        finish();
+        collect("buyer");
+        assertEquals(1,db.quantity("buyer",datapack.asCopy().key()));
+        assertEquals(0,db.quantity("buyer",vanilla.asCopy().key()));
+    }
+
     @Test void oneFindServesTheWholeCommunityAndEveryBookArrivesOnce() throws Exception {
         equip("finder",1,0,MENDING);
         assertTrue(sample("finder",MENDING));
