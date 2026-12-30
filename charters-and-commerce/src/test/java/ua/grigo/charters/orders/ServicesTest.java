@@ -1,6 +1,7 @@
 package ua.grigo.charters.orders;
 
 import static org.junit.jupiter.api.Assertions.*;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -489,31 +491,6 @@ class ServicesTest {
         }
         assertTrue(burned>0 && copies>5,"burned "+burned+", copies "+copies);
     }
-    @Test void eachBiomeKeepsItsOwnEnchantmentsAndEveryVillageTakesTheRest() throws Exception {
-        var plain=SERVICES.scriptorium();
-        var rules=new Services.Scriptorium(2,3,2,HALF_HOUR,4,2,MATERIALS,16,7*DAY,Map.of(
-            VillageTrade.PLAINS,java.util.Set.of("minecraft:efficiency"),
-            VillageTrade.DESERT,java.util.Set.of("minecraft:thorns","minecraft:sharpness"),
-            VillageTrade.SAVANNA,java.util.Set.of("minecraft:sharpness")));
-        var services=new Services(50,rules,List.of());
-        Book efficiency=new Book("minecraft:efficiency",1), thorns=new Book("minecraft:thorns",1);
-        assertNotNull(services.checkSample(db,POOL,efficiency),"Its own enchantment");
-        assertNotNull(services.checkSample(db,POOL,MENDING),"Nobody claims mending");
-        refused("пустельне село або саванове село",()->services.checkSample(db,POOL,SHARP));
-        assertTrue(plain.accepts(VillageTrade.PLAINS,"minecraft:sharpness"),"No lists, no limits");
-        assertTrue(rules.accepts(null,"minecraft:thorns"),"A settlement of an unknown biome takes everything");
-        assertFalse(rules.accepts(VillageTrade.SNOWY,"minecraft:thorns"),"A village without its own list takes only the rest");
-
-        // A refused sample takes nothing; a book the village already knows stays welcome.
-        equip("a",2,0,thorns);
-        refused("пустельне село",()->db.transaction(()->services.giveSample(db,POOL,"a","A",thorns,1)));
-        assertEquals(1,db.quantity("a",thorns.key()));
-        assertEquals(6,db.quantity("a","PAPER"));
-        db.transaction(()->SERVICES.giveSample(db,POOL,"a","A",thorns,1));
-        var known=assertThrows(IllegalArgumentException.class,()->services.checkSample(db,POOL,thorns));
-        assertTrue(known.getMessage().contains("вже є в каталозі"),known.getMessage());
-    }
-
     @Test void scriptoriumCardDescribesAllFourStatesAndQuotaLimit() {
         var rules=SERVICES.scriptorium();
         long now=1000L;
@@ -576,6 +553,108 @@ class ServicesTest {
         assertEquals(1,badge.activeForPlayer());
         assertEquals(1,badge.readyForPlayer());
         assertEquals(300,badge.soonestRemainingSeconds());
+        assertNull(badge.specialtyTitle());
+    }
+
+    private static Services specializedServices(boolean strict) {
+        var spec=new Services.Specialization(strict,75,150,75,125,50,Map.of(
+            VillageTrade.PLAINS,new Services.Specialty("Школа господарів і ремесла","Інструменти, лагодження",
+                Set.of("minecraft:mending","minecraft:efficiency")),
+            VillageTrade.DESERT,new Services.Specialty("Школа жару й піщаної варти","Мечі, вогонь",
+                Set.of("minecraft:sharpness","minecraft:fire_aspect"))
+        ));
+        return new Services(50,new Services.Scriptorium(4,8,4,HALF_HOUR,4,2,MATERIALS,16,7*DAY,spec),List.of(BREAD,PICKAXE));
+    }
+
+    @Test void specialtyDiscountsPriceSpeedsUpAndGrantsMoreCopies() throws Exception {
+        var spec=specializedServices(false);
+        var rules=spec.scriptorium();
+        var datapack=new Book("nova_structures:gravity",1);
+
+        assertEquals(Services.SpecialtyFit.SPECIALTY,rules.fit(VillageTrade.PLAINS,MENDING));
+        assertEquals(Services.SpecialtyFit.OFF_SPECIALTY,rules.fit(VillageTrade.PLAINS,SHARP));
+        assertEquals(Services.SpecialtyFit.NEUTRAL,rules.fit(VillageTrade.PLAINS,datapack));
+
+        equip("finder",3,0,MENDING,SHARP,datapack);
+        assertTrue(db.transaction(()->spec.giveSample(db,POOL,"finder","Nick-finder",MENDING,4)));
+        assertTrue(db.transaction(()->spec.giveSample(db,POOL,"finder","Nick-finder",SHARP,1)));
+        assertTrue(db.transaction(()->spec.giveSample(db,POOL,"finder","Nick-finder",datapack,2)));
+
+        assertEquals(12,db.catalogEntry(POOL,MENDING).copiesLeft(),"specialty grants 150% of 8 copies");
+        assertEquals(4,db.catalogEntry(POOL,SHARP).copiesLeft(),"off-specialty grants 50% of 8 copies");
+        assertEquals(8,db.catalogEntry(POOL,datapack).copiesLeft(),"datapack enchant stays neutral at 8 copies");
+
+        assertEquals(9,rules.emeralds(MENDING,4,VillageTrade.PLAINS),"75% of 12 emeralds");
+        assertEquals(18,rules.emeralds(SHARP,1,VillageTrade.PLAINS),"125% of 14 emeralds (Sharpness V) -> rounded 18");
+        assertEquals(8,rules.emeralds(datapack,2,VillageTrade.PLAINS),"neutral stays at base 8 emeralds");
+        assertEquals(1350,rules.secondsFor(VillageTrade.PLAINS,MENDING),"75% of 30 minutes");
+        assertEquals(HALF_HOUR,rules.secondsFor(VillageTrade.PLAINS,SHARP));
+        assertEquals(HALF_HOUR,rules.secondsFor(VillageTrade.PLAINS,datapack));
+
+        equip("buyer",3,9+18+8);
+        db.transaction(()->spec.orderCopy(db,POOL,"buyer",MENDING,4));
+        db.transaction(()->spec.orderCopy(db,POOL,"buyer",SHARP,1));
+        db.transaction(()->spec.orderCopy(db,POOL,"buyer",datapack,2));
+        assertEquals(0,db.quantity("buyer",Services.EMERALD));
+        var pending=db.pendingWork(POOL,"buyer");
+        assertEquals(time.now+1350,pending.get(MENDING.key()));
+        assertEquals(time.now+HALF_HOUR,pending.get(SHARP.key()));
+        assertEquals(time.now+HALF_HOUR,pending.get(datapack.key()));
+    }
+
+    @Test void strictSpecializationRefusesOffSpecialtyWithRecommendation() throws Exception {
+        var spec=specializedServices(true);
+        equip("finder",1,0,SHARP);
+        var before=db.balances("finder");
+        int journalBefore=db.latestJournal("",100).size();
+
+        var err=assertThrows(IllegalArgumentException.class,
+            ()->db.transaction(()->spec.giveSample(db,POOL,"finder","Nick-finder",SHARP,1)));
+        assertTrue(err.getMessage().contains("Пустеля"),err.getMessage());
+        assertEquals(before,db.balances("finder"));
+        assertEquals(journalBefore,db.latestJournal("",100).size());
+        assertTrue(db.catalog(POOL).isEmpty());
+    }
+
+    @Test void scriptoriumCardAndBadgeIncludeSpecialization() {
+        var rules=specializedServices(false).scriptorium();
+        long now=2000L;
+
+        var mendingCard=rules.describeCard(new OrderStore.CatalogEntry(MENDING,"Nick",12),null,4,0,now,VillageTrade.PLAINS);
+        assertEquals(Services.SpecialtyFit.SPECIALTY,mendingCard.fit());
+        assertEquals(9,mendingCard.price().get(Services.EMERALD));
+        assertEquals(1350,mendingCard.workSeconds());
+
+        var sharpCard=rules.describeCard(new OrderStore.CatalogEntry(SHARP,"Nick",4),null,1,0,now,VillageTrade.PLAINS);
+        assertEquals(Services.SpecialtyFit.OFF_SPECIALTY,sharpCard.fit());
+        assertEquals(18,sharpCard.price().get(Services.EMERALD));
+        assertEquals(HALF_HOUR,sharpCard.workSeconds());
+
+        var badge=rules.describeBadge(2,Map.of(),now,VillageTrade.PLAINS);
+        assertEquals("Школа господарів і ремесла",badge.specialtyTitle());
+        assertNull(rules.describeBadge(2,Map.of(),now,null).specialtyTitle());
+    }
+
+    @Test void defaultConfigDeclaresAllFiveBiomeSpecializations() throws Exception {
+        String text=Files.readString(Path.of("src/main/resources/config.yml"));
+        assertTrue(text.contains("specialization:"));
+        assertTrue(text.contains("strict: false"));
+        assertTrue(text.contains("specialty-emerald-percent: 75"));
+        assertTrue(text.contains("specialty-copies-percent: 150"));
+        assertTrue(text.contains("specialty-time-percent: 75"));
+        assertTrue(text.contains("off-specialty-emerald-percent: 125"));
+        assertTrue(text.contains("off-specialty-copies-percent: 50"));
+        for (var trade:VillageTrade.values()) {
+            assertTrue(text.contains("          "+trade.name()+":"),"missing biome "+trade.name());
+        }
+        for (String enchant:List.of("minecraft:mending","minecraft:infinity","minecraft:sharpness",
+                "minecraft:density","minecraft:protection")) {
+            assertTrue(text.contains("- "+enchant),"missing enchant "+enchant);
+        }
+        // Also double-check the actual Services.Specialization helper with the 5 biomes
+        var empty=Services.Specialization.NONE;
+        assertFalse(empty.active());
+        assertEquals(Services.SpecialtyFit.NEUTRAL,empty.fit(VillageTrade.PLAINS,MENDING));
     }
 
     private static long count(Path file,String sql) throws SQLException {

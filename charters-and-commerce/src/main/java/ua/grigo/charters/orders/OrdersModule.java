@@ -5,11 +5,13 @@ import org.bukkit.block.Block;
 import org.bukkit.block.Sign;
 import org.bukkit.block.Bell;
 import org.bukkit.block.TileState;
+import org.bukkit.block.data.type.WallSign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.command.*;
 import org.bukkit.entity.*;
 import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.SignChangeEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
@@ -23,6 +25,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import java.time.*;
 import java.sql.SQLException;
 import java.util.*;
@@ -55,9 +58,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private record MerchantBoard(String pool,Location position) {}
     private final Map<UUID,MerchantBoard> merchantBoards=new HashMap<>();
     private volatile List<String> knownPools=List.of("system");
+    private final Map<String,String> villageNames=new java.util.concurrent.ConcurrentHashMap<>();
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
-    private NamespacedKey receipt, selected, boardKey, boardPoolKey, surveyKey, plaqueKey;
+    private NamespacedKey receipt, selected, boardKey, boardPoolKey, boardPanelKey, surveyKey, plaqueKey;
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
@@ -72,11 +76,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.delivery(plugin.getConfig().getInt("orders.delivery.minutes"),
             Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
         store.transaction(()->{store.rewritePlaques();return refreshOrders();});
+        villageNames.putAll(store.allVillageNames());
         // These keys also occur in playerdata and signs created by the first preview.
         receipt=NamespacedKey.fromString("chartersorders:inventory_receipt");
         selected=NamespacedKey.fromString("chartersorders:selected");
         boardKey=NamespacedKey.fromString("chartersorders:board");
         boardPoolKey=NamespacedKey.fromString("chartersorders:board_pool");
+        boardPanelKey=NamespacedKey.fromString("chartersorders:board_panel");
         surveyKey=NamespacedKey.fromString("chartersorders:survey_start");
         plaqueKey=NamespacedKey.fromString("chartersorders:project_plaque");
         var cmd=Objects.requireNonNull(plugin.getCommand("orders"));
@@ -305,9 +311,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 store.consumed(targetPool), engine.needs(store, targetPool), engine.nextUse(store, targetPool)
             ), detail -> {
                 String profileTag = detail.trade() == null ? "" : " · профіль: " + detail.trade().name();
+                String resolvedName = poolDisplayName(targetPool);
                 s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
                     .append(clickablePool(targetPool))
-                    .append(Component.text((detail.settlement() ? " [село]" : " [фонд]") + profileTag, NamedTextColor.DARK_GRAY)));
+                    .append(Component.text(" · «" + resolvedName + "»" + (detail.settlement() ? " [село]" : " [фонд]") + profileTag, NamedTextColor.DARK_GRAY)));
                 s.sendMessage(Component.text("Запаси: " + stockSummary(detail.stock()), NamedTextColor.GRAY));
                 if (!detail.used().isEmpty())
                     s.sendMessage(Component.text("Витрачено за добу: " + stockSummary(detail.used()), NamedTextColor.GRAY));
@@ -1066,6 +1073,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (pool == null || pool.isEmpty() || pool.equals(sharedPool())) return "Спільні замовлення";
         String custom = plugin.getConfig().getString("orders.village-names." + pool);
         if (custom != null && !custom.isBlank()) return custom.trim();
+        String generated = villageNames.get(pool);
+        if (generated != null && !generated.isBlank()) return generated;
         if (pool.startsWith("v-")) return OrderStore.villageLabel(pool);
         return pool;
     }
@@ -1086,7 +1095,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             Services.ScriptoriumBadge badge=null;
             if (settlement && services.scriptorium()!=null) {
                 long now=Instant.now().getEpochSecond();
-                badge=services.scriptorium().describeBadge(store.booksInUse(filterPool),store.pendingWork(filterPool,viewer),now);
+                badge=services.scriptorium().describeBadge(store.booksInUse(filterPool),store.pendingWork(filterPool,viewer),
+                    now,store.villageTrade(filterPool));
             }
             return new BoardView(store.board(page, filterPool),
                 filterPool==null?null:store.standing(filterPool,viewer),
@@ -1277,6 +1287,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private static List<Component> scriptoriumBadgeLines(Services.ScriptoriumBadge badge) {
         var lines=new ArrayList<Component>();
         lines.add(line("Каталог / Скрипторій",NamedTextColor.WHITE));
+        if (badge.specialtyTitle()!=null) {
+            lines.add(line("Профіль: "+badge.specialtyTitle(),NamedTextColor.GOLD));
+        }
         lines.add(badge.usedSlots()==0
             ? line("Каталог порожній · здай першу книгу",NamedTextColor.GRAY)
             : line("Книг у каталозі: "+badge.usedSlots()+"/"+badge.maxSlots(),NamedTextColor.AQUA));
@@ -1299,17 +1312,38 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
 
-    private record Shelf(List<OrderStore.CatalogEntry> entries,Map<String,Long> pending,long used,int today,VillageTrade biome) {}
+    private record Shelf(List<OrderStore.CatalogEntry> entries,Map<String,Long> pending,long used,int today,VillageTrade trade) {}
+    private record CopyRequest(VillageTrade trade) {}
+    private record SampleRequest(Services.Sample sample,VillageTrade trade) {}
+    private static Component specialtyHint(Services.Scriptorium rules,VillageTrade trade,Book book,boolean detailed) {
+        if (!rules.specialization().active() || trade==null) return null;
+        return switch (rules.fit(trade,book)) {
+            case SPECIALTY -> line(detailed ? "★ Профільний чар села: більше копій і швидше" : "★ Профільний чар",
+                NamedTextColor.GOLD);
+            case OFF_SPECIALTY -> {
+                if (!detailed) yield line("Непрофільний чар",NamedTextColor.YELLOW);
+                var better=rules.specialization().recommendedFor(book).stream().map(b->{
+                    var s=rules.specialty(b);
+                    return b.biomeLabel()+(s!=null ? " («"+s.title()+"»)" : "");
+                }).toList();
+                yield line(better.isEmpty() ? "Непрофільний чар" : "Непрофільний чар · краще: "+String.join(", ",better),
+                    NamedTextColor.YELLOW);
+            }
+            case NEUTRAL -> detailed ? line("Рідкісний чар мандрівника · стандартні умови",NamedTextColor.AQUA) : null;
+        };
+    }
     /** The second level of the board: every known book in one of three states (plus ready-to-claim). */
     private void scriptorium(Player p,String pool,int page) {
         var rules=services.scriptorium();
         String actor=actor(p);
         String title="Каталог / Скрипторій"+(pool!=null && !pool.isEmpty()?" · "+poolDisplayName(pool):"");
-        runRead(p,()->new Shelf(store.catalog(pool),store.pendingWork(pool,actor),store.booksInUse(pool),store.copiesToday(pool,actor),store.villageTrade(pool)),shelf->{
+        runRead(p,()->new Shelf(store.catalog(pool),store.pendingWork(pool,actor),store.booksInUse(pool),
+            store.copiesToday(pool,actor),store.villageTrade(pool)),shelf->{
             if (!p.isOnline()) return;
             long now=Instant.now().getEpochSecond();
             var menu=new OrdersMenu(title,36);
             var entries=shelf.entries();
+            var spec=rules.specialty(shelf.trade());
             for (int i=0;i<27 && page*27+i<entries.size();i++) {
                 var entry=entries.get(page*27+i);
                 var book=entry.book();
@@ -1321,22 +1355,27 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     menu.button(i,Material.BARRIER,lines,null);
                     continue;
                 }
-                var card=rules.describeCard(entry,shelf.pending().get(book.key()),Items.anvilCost(book),shelf.today(),now);
+                var card=rules.describeCard(entry,shelf.pending().get(book.key()),Items.anvilCost(book),
+                    shelf.today(),now,shelf.trade());
+                var fitLine=specialtyHint(rules,shelf.trade(),book,false);
                 Runnable action=null;
                 switch (card.state()) {
                     case READY -> {
                         lines.add(line("Готово · натисни, щоб забрати на рахунок",NamedTextColor.GREEN));
+                        if (fitLine!=null) lines.add(fitLine);
                         lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
                         action=()->refreshScriptorium(p,pool,page);
                     }
                     case TRANSCRIBING -> {
                         lines.add(line("Переписується · "+timeLeft(card.remainingSeconds()),NamedTextColor.YELLOW));
+                        if (fitLine!=null) lines.add(fitLine);
                         lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
                         lines.add(line("Натисни, щоб оновити таймер",NamedTextColor.DARK_GRAY));
                         action=()->refreshScriptorium(p,pool,page);
                     }
                     case AVAILABLE -> {
                         lines.add(line("Доступно · копій: "+card.copiesLeft(),NamedTextColor.GREEN));
+                        if (fitLine!=null) lines.add(fitLine);
                         lines.addAll(priceLines(card.price()));
                         lines.add(duration(card.workSeconds()));
                         lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
@@ -1349,6 +1388,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     }
                     case NEEDS_SAMPLE -> {
                         lines.add(line("Потрібен зразок",NamedTextColor.RED));
+                        if (fitLine!=null) lines.add(fitLine);
                         lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
                         lines.add(line("Принеси новий зразок і натисни «Здати зразок»",NamedTextColor.GRAY));
                     }
@@ -1360,49 +1400,57 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var sampleLines=new ArrayList<Component>();
             sampleLines.add(line("Здати зразок",NamedTextColor.WHITE));
             sampleLines.add(line("Візьми в руку книгу з одним чаром.",NamedTextColor.GRAY));
+            if (spec!=null) sampleLines.add(line("Профіль села: "+spec.summary(),NamedTextColor.GOLD));
             sampleLines.add(line("Перший, хто її приніс, отримає копію й репутацію.",NamedTextColor.GRAY));
             sampleLines.addAll(priceLines(rules.materials()));
             menu.button(29,Material.HOPPER,sampleLines,()->giveSample(p,pool));
             menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
-            if (!rules.specialization().isEmpty())
-                menu.button(30,Material.BOOKSHELF,specializationLines(rules,shelf.biome()),null);
-            menu.button(33,Material.BOOK,"Правила Скрипторію",List.of("Місць зайнято: "+shelf.used()+"/"+rules.slots(),
-                "Сьогодні ще копій для тебе: "+Math.max(0,rules.dailyCopies()-shelf.today()),
-                "Копій з одного зразка: "+rules.copiesPerSample(),
-                "Натисни, щоб оновити каталог"),()->refreshScriptorium(p,pool,page));
+            var ruleLines=new ArrayList<Component>();
+            ruleLines.add(line("Правила Скрипторію",NamedTextColor.WHITE));
+            if (spec!=null) {
+                var sp=rules.specialization();
+                ruleLines.add(line("Профіль: "+spec.title()+" ("+shelf.trade().biomeLabel()+")",NamedTextColor.GOLD));
+                ruleLines.add(line(spec.summary(),NamedTextColor.GRAY));
+                ruleLines.add(line("Профільні: "+sp.specialtyEmeraldPercent()+"% смарагдів · "
+                    +sp.specialtyCopiesPercent()+"% копій · "+sp.specialtyTimePercent()+"% часу",NamedTextColor.GREEN));
+                ruleLines.add(line(sp.strict()
+                    ? "Непрофільні книги не приймаються"
+                    : "Непрофільні: "+sp.offSpecialtyEmeraldPercent()+"% смарагдів · "+sp.offSpecialtyCopiesPercent()+"% копій",
+                    sp.strict() ? NamedTextColor.RED : NamedTextColor.YELLOW));
+            }
+            ruleLines.add(line("Місць зайнято: "+shelf.used()+"/"+rules.slots(),NamedTextColor.AQUA));
+            ruleLines.add(line("Сьогодні ще копій для тебе: "+Math.max(0,rules.dailyCopies()-shelf.today()),NamedTextColor.GRAY));
+            ruleLines.add(line("Копій з одного зразка (базово): "+rules.copiesPerSample(),NamedTextColor.GRAY));
+            ruleLines.add(line("Натисни, щоб оновити каталог",NamedTextColor.DARK_GRAY));
+            menu.button(33,Material.BOOK,ruleLines,()->refreshScriptorium(p,pool,page));
             if (page>0) menu.button(27,Material.ARROW,"Назад",List.of(),()->scriptorium(p,pool,page-1));
             if ((page+1)*27<entries.size()) menu.button(35,Material.ARROW,"Далі",List.of(),()->scriptorium(p,pool,page+1));
             menu.open(p);
             p.playSound(p.getLocation(),Sound.ITEM_BOOK_PAGE_TURN,0.8f,1f);
         });
     }
-    private static List<Component> specializationLines(Services.Scriptorium rules,VillageTrade biome) {
-        var lines=new ArrayList<Component>();
-        lines.add(line("Спеціалізація: "+(biome==null?"будь-які книги":biome.village()),NamedTextColor.WHITE));
-        if (biome==null) return lines;
-        var own=rules.specialization().getOrDefault(biome,Set.of());
-        if (!own.isEmpty()) lines.add(line("Особливі чари цього села:",NamedTextColor.GRAY));
-        for (var key:own) {
-            var name=Items.enchantmentName(key);
-            if (name!=null) lines.add(line("• ",NamedTextColor.AQUA).append(name));
-        }
-        lines.add(line("Чари інших сіл тут не приймають.",NamedTextColor.GRAY));
-        lines.add(line("Решту книг приймають усюди.",NamedTextColor.GRAY));
-        return lines;
-    }
     private void orderCopy(Player p,String pool,Book book) {
         String actor=actor(p);
         int cost=Items.anvilCost(book);
         var rules=services.scriptorium();
-        runRead(p,()->{services.checkCopy(store,pool,actor,book);return null;},unused->{
-            var price=rules.price(book,cost);
+        runRead(p,()->{services.checkCopy(store,pool,actor,book);return new CopyRequest(store.villageTrade(pool));},req->{
+            var trade=req.trade();
+            var price=rules.price(book,cost,trade);
+            long workSeconds=rules.secondsFor(trade,book);
             var lines=new ArrayList<Component>();
             lines.add(label(Items.name(book.key())));
+            if (rules.specialization().active() && trade!=null) {
+                switch (rules.fit(trade,book)) {
+                    case SPECIALTY -> lines.add(line("★ Профільна знижка",NamedTextColor.GOLD));
+                    case OFF_SPECIALTY -> lines.add(line("Непрофільна націнка",NamedTextColor.YELLOW));
+                    case NEUTRAL -> {}
+                }
+            }
             lines.addAll(priceLines(price));
-            lines.add(duration(rules.seconds()));
+            lines.add(duration(workSeconds));
             confirmService(p,Items.stack(book.key()),lines,price,()->scriptorium(p,pool,0),
                 ()->{services.checkCopy(store,pool,actor,book);return null;},
-                ()->submit(()->services.orderCopy(store,pool,actor,book,cost),id->ordered(p,rules.seconds()),e->refused(p,e,true)));
+                ()->submit(()->services.orderCopy(store,pool,actor,book,cost),id->ordered(p,workSeconds),e->refused(p,e,true)));
         });
     }
     private void giveSample(Player p,String pool) {
@@ -1413,21 +1461,27 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         var rules=services.scriptorium();
         String actor=actor(p), name=p.getName();
         int cost=Items.anvilCost(book);
-        runRead(p,()->services.checkSample(store,pool,book),sample->{
+        runRead(p,()->new SampleRequest(services.checkSample(store,pool,book),store.villageTrade(pool)),req->{
+            var sample=req.sample();
+            var trade=req.trade();
             boolean first=sample.first();
+            long workSeconds=rules.secondsFor(trade,book);
+            int copies=rules.copiesFor(trade,book);
             var lines=new ArrayList<Component>();
             lines.add(label(Items.name(book.key())));
             lines.add(line("Книга залишиться в Скрипторії",NamedTextColor.RED));
+            var fitLine=specialtyHint(rules,trade,book,true);
+            if (fitLine!=null) lines.add(fitLine);
             if (first) {
                 lines.add(line("Ти отримаєш її копію",NamedTextColor.GREEN));
                 int reputation=rules.reputation(book,cost);
                 if (reputation>0) lines.add(line("Репутація тут: +"+reputation,NamedTextColor.GREEN));
             } else lines.add(line("Копії для першовідкривача вже зроблено",NamedTextColor.GRAY));
-            lines.add(line("Громада зможе замовити копій: "+rules.copiesPerSample(),NamedTextColor.AQUA));
+            lines.add(line("Громада зможе замовити копій: "+copies,NamedTextColor.AQUA));
             if (sample.replaces()!=null) lines.add(line("Замінить у каталозі, бо її давно не замовляли: ",NamedTextColor.YELLOW)
                 .append(Items.name(sample.replaces().key())));
             lines.addAll(priceLines(rules.materials()));
-            if (first) lines.add(duration(rules.seconds()));
+            if (first) lines.add(duration(workSeconds));
             confirmService(p,Items.stack(book.key()),lines,rules.materials(),()->scriptorium(p,pool,0),
                 ()->services.checkSample(store,pool,book),
                 ()->transfer(p,book.key(),1,false,()->submit(()->{
@@ -1437,7 +1491,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     return new Sampled(discovered,Objects.equals(before,rank)?null:rank);
                 },done->{
                     p.sendMessage(Component.text("Скрипторій прийняв зразок: ",NamedTextColor.GREEN).append(Items.name(book.key()))
-                        .append(Component.text(done.first() ? ". Твоя копія буде на «Моєму рахунку» через "+timeLeft(rules.seconds())+"." : ".")));
+                        .append(Component.text(done.first() ? ". Твоя копія буде на «Моєму рахунку» через "+timeLeft(workSeconds)+"." : ".")));
                     if (done.reached()!=null) p.sendMessage(Component.text("Тебе тут тепер знають як «"+done.reached().name()
                         +"». Подарунок чекає на «Моєму рахунку», а добовий ліміт зріс.",NamedTextColor.GREEN));
                     p.playSound(p.getLocation(),Sound.ITEM_BOOK_PAGE_TURN,1f,1f);
@@ -2057,12 +2111,21 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     else {
                         var starter=plugin.getConfig().getBoolean("orders.village-starter-stock",true)
                             ? VillageFunds.starterStock(bell.getWorld(),village) : Map.<String,Integer>of();
+                        var nameCtx=villageNames.containsKey(village.pool())
+                            ? null : VillageFunds.inspectContext(bell.getWorld(),village);
                         // Queued ahead of the board's own work on the same database thread.
                         run(p,()->{
                             store.adoptPool(village.legacyPool(),village.pool());
                             if (store.registerVillageTrade(village.pool(),VillageFunds.trade(village))) {
                                 store.grantVillageStock(village.pool(),starter);
                                 engine.introduceVillageTrade(store,village.pool());
+                            }
+                            if (nameCtx!=null) {
+                                String assigned=store.ensureVillageName(village.pool(),nameCtx);
+                                villageNames.put(village.pool(),assigned);
+                            } else {
+                                String existing=store.villageName(village.pool());
+                                if (existing!=null && !existing.isBlank()) villageNames.put(village.pool(),existing);
                             }
                             return null;
                         },unused->{});
@@ -2082,7 +2145,32 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }
         if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
             e.setCancelled(true);
-            useBoard(p,e.getClickedBlock(),sign.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING),Map.of());
+            var tags=sign.getPersistentDataContainer();
+            String pool=tags.get(boardPoolKey,PersistentDataType.STRING);
+            String targetPool=pool==null || pool.isBlank() ? sharedPool() : pool;
+            var panel=SignBoard.parsePanel(tags.get(boardPanelKey,PersistentDataType.STRING));
+            var hand=p.getInventory().getItemInMainHand();
+            boolean quickHandIn=p.isSneaking() && !hand.getType().isAir();
+            if (tags.has(boardPanelKey,PersistentDataType.STRING)) {
+                refreshBoardSign(e.getClickedBlock(),targetPool,panel);
+            }
+            if (quickHandIn) {
+                useBoard(p,e.getClickedBlock(),targetPool,Map.of());
+                return;
+            }
+            switch (panel) {
+                case MAIN, ORDERS -> useBoard(p,e.getClickedBlock(),targetPool,Map.of());
+                case SCRIPTORIUM -> {
+                    if (services.scriptorium()!=null && targetPool.startsWith("v-")) scriptorium(p,targetPool,0);
+                    else useBoard(p,e.getClickedBlock(),targetPool,Map.of());
+                }
+                case PROJECT -> {
+                    if (project.enabled() && targetPool.startsWith("v-")) building(p,targetPool);
+                    else useBoard(p,e.getClickedBlock(),targetPool,Map.of());
+                }
+                case STOCK -> settlementFund(p,targetPool,0);
+                case ACCOUNT -> wallet(p,0,targetPool);
+            }
             return;
         }
         if (!hauling || !at(p,order.spec().origin())) return;
@@ -2090,6 +2178,166 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (!hand.getType().isAir() && !hand.isSimilar(new ItemStack(Templates.material(order.spec().itemKey())))) return;
         e.setCancelled(true);
         load(p,order);
+    }
+
+    @EventHandler(ignoreCancelled = true) public void onSignChange(SignChangeEvent e) {
+        var plain=PlainTextComponentSerializer.plainText();
+        String first=plain.serialize(e.line(0)==null ? Component.empty() : e.line(0));
+        if (!SignBoard.isTrigger(first)) return;
+        var p=e.getPlayer();
+        var block=e.getBlock();
+        if (!(block.getState() instanceof Sign anchor)) return;
+        if (anchor.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING)) {
+            p.sendMessage("Ця табличка показує проєкт. Постав для дошки іншу.");
+            return;
+        }
+        String query=plain.serialize(e.line(1)==null ? Component.empty() : e.line(1)).trim();
+        var localVillage=VillageFunds.find(block);
+        var panelBlocks=new LinkedHashMap<SignBoard.Panel,Block>();
+        if (block.getBlockData() instanceof WallSign ws) {
+            var facing=ws.getFacing();
+            for (var entry:SignBoard.layout(facing.getModX(),facing.getModZ()).entrySet()) {
+                var off=entry.getValue();
+                var candidate=block.getRelative(off.dx(),off.dy(),off.dz());
+                if (candidate.getBlockData() instanceof WallSign cws
+                    && cws.getFacing()==facing
+                    && candidate.getState() instanceof Sign cs
+                    && !cs.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING)) {
+                    panelBlocks.put(entry.getKey(),candidate);
+                }
+            }
+        } else {
+            panelBlocks.put(SignBoard.Panel.MAIN,block);
+        }
+        var starter=(localVillage!=null && plugin.getConfig().getBoolean("orders.village-starter-stock",true))
+            ? VillageFunds.starterStock(block.getWorld(),localVillage) : Map.<String,Integer>of();
+        var nameCtx=(localVillage!=null && !villageNames.containsKey(localVillage.pool()))
+            ? VillageFunds.inspectContext(block.getWorld(),localVillage) : null;
+
+        e.line(0,Component.text("══ ДОШКА ══",NamedTextColor.GOLD));
+        e.line(1,Component.text("Підключення...",NamedTextColor.GRAY));
+        e.line(2,Component.empty());
+        e.line(3,Component.empty());
+
+        run(p,()->{
+            var knownSettlements=store.settlements();
+            var allNames=new HashMap<String,String>(villageNames);
+            allNames.putAll(store.allVillageNames());
+            var cfgNames=plugin.getConfig().getConfigurationSection("orders.village-names");
+            if (cfgNames!=null) {
+                for (String key:cfgNames.getKeys(false)) {
+                    String val=cfgNames.getString(key);
+                    if (val!=null && !val.isBlank()) allNames.put(key,val.trim());
+                }
+            }
+            String targetPool=query.isEmpty()
+                ? (localVillage!=null ? localVillage.pool() : sharedPool())
+                : SignBoard.resolvePoolQuery(query,sharedPool(),knownSettlements,allNames);
+            if (localVillage!=null && localVillage.pool().equals(targetPool)) {
+                store.adoptPool(localVillage.legacyPool(),localVillage.pool());
+                if (store.registerVillageTrade(localVillage.pool(),VillageFunds.trade(localVillage))) {
+                    store.grantVillageStock(localVillage.pool(),starter);
+                    engine.introduceVillageTrade(store,localVillage.pool());
+                }
+                if (nameCtx!=null) {
+                    String assigned=store.ensureVillageName(localVillage.pool(),nameCtx);
+                    villageNames.put(localVillage.pool(),assigned);
+                } else {
+                    String existing=store.villageName(localVillage.pool());
+                    if (existing!=null && !existing.isBlank()) villageNames.put(localVillage.pool(),existing);
+                }
+            }
+            return buildBoardSnapshot(targetPool);
+        },snapshot->{
+            if (!p.isOnline()) return;
+            int count=0;
+            for (var entry:panelBlocks.entrySet()) {
+                var target=entry.getValue();
+                if (!target.getWorld().isChunkLoaded(target.getX()>>4,target.getZ()>>4)) continue;
+                if (writeBoardSign(target,snapshot,entry.getKey())) count++;
+            }
+            p.playSound(p.getLocation(),Sound.UI_CARTOGRAPHY_TABLE_TAKE_RESULT,0.9f,1.0f);
+            p.sendMessage(Component.text("Дошку «"+snapshot.title()+"» створено (панелей: "+count+"). ",NamedTextColor.GREEN)
+                .append(Component.text("ПКМ відкриває розділ, Shift + ПКМ здає предмети.",NamedTextColor.GRAY)));
+        });
+    }
+
+    private SignBoard.Snapshot buildBoardSnapshot(String pool) throws SQLException {
+        boolean settlement=!pool.equals(sharedPool()) && store.isSettlement(pool);
+        int openOrders=store.board(0,pool).size();
+        var rules=services.scriptorium();
+        int usedBooks=0, maxBooks=0;
+        String specialty="";
+        if (settlement && rules!=null) {
+            usedBooks=(int)store.booksInUse(pool);
+            maxBooks=rules.slots();
+            var trade=store.villageTrade(pool);
+            var spec=rules.specialty(trade);
+            if (spec!=null) specialty=spec.title();
+        }
+        String projectTitle=project.enabled() ? project.title() : "";
+        int stage=0, stages=0;
+        boolean done=false;
+        if (settlement && project.enabled()) {
+            var b=engine.building(store,pool,"");
+            if (b!=null) {
+                stage=b.site().stage();
+                stages=project.stages().size();
+                done=b.site().done();
+            }
+        }
+        String mood="";
+        if (settlement) {
+            var moods=engine.moods(store,pool);
+            if (!moods.isEmpty()) mood=moods.getFirst().name();
+        }
+        var stock=store.wallet(OrderStore.fund(pool));
+        String stockLine=stock.isEmpty() ? "Порожньо" : stock.stream().limit(2)
+            .map(row->shortItem(row.item())+" "+row.quantity())
+            .reduce((a,b)->a+" · "+b).orElse("Порожньо");
+        return new SignBoard.Snapshot(pool,poolDisplayName(pool),settlement,openOrders,usedBooks,maxBooks,
+            specialty,projectTitle,stage,stages,done,mood,stockLine);
+    }
+
+    private static String shortItem(String item) {
+        return switch (item) {
+            case "COBBLESTONE" -> "Брук";
+            case "OAK_LOG" -> "Дуб";
+            case "SPRUCE_LOG" -> "Ял.";
+            case "WHEAT" -> "Зерн";
+            case "IRON_INGOT" -> "Зал";
+            case "EMERALD" -> "Смар";
+            default -> item.length()<=4 ? item : item.substring(0,4);
+        };
+    }
+
+    private boolean writeBoardSign(Block block,SignBoard.Snapshot snapshot,SignBoard.Panel panel) {
+        if (!(block.getState() instanceof Sign sign)) return false;
+        var tags=sign.getPersistentDataContainer();
+        if (tags.has(plaqueKey,PersistentDataType.STRING)) return false;
+        var lines=SignBoard.panelLines(panel,snapshot);
+        for (int i=0;i<4;i++) {
+            NamedTextColor color=switch (i) {
+                case 0 -> panel==SignBoard.Panel.MAIN ? NamedTextColor.GOLD : NamedTextColor.DARK_AQUA;
+                case 3 -> NamedTextColor.DARK_GRAY;
+                default -> NamedTextColor.BLACK;
+            };
+            sign.getSide(Side.FRONT).line(i,Component.text(lines.get(i),color));
+        }
+        sign.setWaxed(true);
+        tags.set(boardKey,PersistentDataType.BYTE,(byte)1);
+        tags.set(boardPoolKey,PersistentDataType.STRING,snapshot.pool());
+        tags.set(boardPanelKey,PersistentDataType.STRING,panel.name());
+        return sign.update();
+    }
+
+    private void refreshBoardSign(Block block,String pool,SignBoard.Panel panel) {
+        var world=block.getWorld();
+        int x=block.getX(), y=block.getY(), z=block.getZ();
+        submitRead(()->buildBoardSnapshot(pool),snapshot->{
+            if (!plugin.isEnabled() || !world.isChunkLoaded(x>>4,z>>4)) return;
+            writeBoardSign(world.getBlockAt(x,y,z),snapshot,panel);
+        },this::logFailure);
     }
 
     private void recover(Player p) {

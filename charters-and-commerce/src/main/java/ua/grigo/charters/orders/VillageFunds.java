@@ -101,6 +101,73 @@ final class VillageFunds {
         return Map.copyOf(starter);
     }
 
+    /** Аналізує лише завантажені чанки навколо центру села, щоб підібрати природний контекст для назви. */
+    static VillageNames.Context inspectContext(World world, Village village) {
+        int centerY = world.getHighestBlockYAt(village.x(), village.z(), HeightMap.MOTION_BLOCKING_NO_LEAVES);
+        int minY = centerY, maxY = centerY;
+        int water = 0, trees = 0, farm = 0, smithy = 0, library = 0, harbor = 0;
+
+        for (int dx = -28; dx <= 28; dx += 4) for (int dz = -28; dz <= 28; dz += 4) {
+            int x = village.x() + dx, z = village.z() + dz;
+            if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
+            int top = world.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING_NO_LEAVES);
+            if (top < minY) minY = top;
+            if (top > maxY) maxY = top;
+            Material surface = world.getBlockAt(x, top, z).getType();
+            Material below = top > world.getMinHeight() ? world.getBlockAt(x, top - 1, z).getType() : surface;
+            if (surface == Material.WATER || below == Material.WATER
+                || surface == Material.ICE || surface == Material.PACKED_ICE) {
+                water++;
+            }
+            if (surface.name().endsWith("_LEAVES") || surface.name().endsWith("_LOG")
+                || below.name().endsWith("_LOG")) {
+                trees++;
+            }
+            if (surface == Material.FARMLAND || below == Material.FARMLAND
+                || surface == Material.HAY_BLOCK || surface == Material.COMPOSTER || surface == Material.WHEAT) {
+                farm++;
+            }
+            if (surface == Material.GRINDSTONE || surface == Material.ANVIL
+                || surface == Material.BLAST_FURNACE || surface == Material.SMITHING_TABLE) {
+                smithy++;
+            }
+            if (surface == Material.LECTERN) {
+                library++;
+            }
+        }
+
+        // Перевіряємо tile entities у вже завантажених чанках (±32 бл.) — без завантаження нових чанків.
+        int minCx = (village.x() - 32) >> 4, maxCx = (village.x() + 32) >> 4;
+        int minCz = (village.z() - 32) >> 4, maxCz = (village.z() + 32) >> 4;
+        for (int cx = minCx; cx <= maxCx; cx++) for (int cz = minCz; cz <= maxCz; cz++) {
+            if (!world.isChunkLoaded(cx, cz)) continue;
+            for (var tile : world.getChunkAt(cx, cz).getTileEntities()) {
+                int bx = tile.getX() - village.x(), bz = tile.getZ() - village.z();
+                if (Math.abs(bx) > 32 || Math.abs(bz) > 32) continue;
+                switch (tile.getType()) {
+                    case BLAST_FURNACE -> smithy += 2;
+                    case LECTERN -> library += 2;
+                    case SMOKER, BARREL -> harbor++;
+                    default -> {}
+                }
+            }
+        }
+
+        VillageNames.Terrain terrain = water >= 4 ? VillageNames.Terrain.WATER
+            : (centerY >= 85 || (maxY - minY) >= 10) ? VillageNames.Terrain.HIGHLAND
+            : trees >= 6 ? VillageNames.Terrain.FOREST
+            : VillageNames.Terrain.OPEN;
+
+        VillageNames.Landmark landmark;
+        if (water >= 4 && harbor >= 1) landmark = VillageNames.Landmark.HARBOR;
+        else if (library >= 2) landmark = VillageNames.Landmark.LIBRARY;
+        else if (smithy >= 1) landmark = VillageNames.Landmark.SMITHY;
+        else if (farm >= 3) landmark = VillageNames.Landmark.FARM;
+        else landmark = VillageNames.Landmark.NONE;
+
+        return new VillageNames.Context(trade(village), terrain, landmark);
+    }
+
     private static String id(java.util.UUID world, int x, int z) {
         return "v-"+world.toString().replace("-","")+"_"+Integer.toString(x,36)+"_"+Integer.toString(z,36);
     }

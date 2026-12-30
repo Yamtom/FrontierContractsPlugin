@@ -46,14 +46,78 @@ orders:
       materials: {PAPER: 3, LEATHER: 1, LAPIS_LAZULI: 8}
       idle-days: 7               # коли місць немає, новий зразок замінить книгу, яку стільки діб ніхто не замовляв
       discovery-reputation: 8    # × вартість чару на ковадлі × рівень; одноразово тому, хто першим приніс цю книгу
-      # Біом села → чари, нові зразки яких беруть лише такі села. Чари поза всіма списками (mending, unbreaking,
-      # чари з датапаків) приймають усюди; книгу, яка вже є в каталозі, село бере й далі. specialization: {} вимикає.
-      specialization:
-        PLAINS: [efficiency, fortune, silk_touch]                          # праця в полі
-        DESERT: [protection, fire_protection, blast_protection, projectile_protection, thorns]   # захист
-        SAVANNA: [sharpness, smite, bane_of_arthropods, knockback, sweeping_edge, looting]      # ближній бій
-        SNOWY: [aqua_affinity, respiration, depth_strider, frost_walker, feather_falling, luck_of_the_sea, lure]  # вода й лід
-        TAIGA: [power, punch, flame, infinity, multishot, piercing, quick_charge, fire_aspect]  # лук і вогонь
+      specialization:            # біомна спеціалізація: профільні книги дешевші й швидші, датапакові (поза списком) — нейтральні
+        enabled: true
+        strict: false            # false — м’який режим (націнка й менше копій для чужих шкіл); true — відмова непрофільних
+        specialty-emerald-percent: 75
+        specialty-copies-percent: 150
+        specialty-time-percent: 75
+        off-specialty-emerald-percent: 125
+        off-specialty-copies-percent: 50
+        biomes:
+          PLAINS:
+            title: Школа господарів і ремесла
+            summary: Інструменти, видобуток, лагодження, риболовля
+            enchantments:
+              - minecraft:efficiency
+              - minecraft:fortune
+              - minecraft:silk_touch
+              - minecraft:unbreaking
+              - minecraft:mending
+              - minecraft:lure
+              - minecraft:luck_of_the_sea
+          TAIGA:
+            title: Школа лучників і лісу
+            summary: Луки, арбалети, крадіжка, лісорубство
+            enchantments:
+              - minecraft:power
+              - minecraft:punch
+              - minecraft:flame
+              - minecraft:infinity
+              - minecraft:quick_charge
+              - minecraft:multishot
+              - minecraft:piercing
+              - minecraft:swift_sneak
+              - minecraft:efficiency
+          DESERT:
+            title: Школа жару й піщаної варти
+            summary: Мечі, вогонь, здобич, шипи
+            enchantments:
+              - minecraft:sharpness
+              - minecraft:smite
+              - minecraft:bane_of_arthropods
+              - minecraft:fire_aspect
+              - minecraft:looting
+              - minecraft:sweeping_edge
+              - minecraft:fire_protection
+              - minecraft:thorns
+          SAVANNA:
+            title: Школа кочових вершників
+            summary: Булава, штурм, відкидання, витривалість
+            enchantments:
+              - minecraft:knockback
+              - minecraft:unbreaking
+              - minecraft:feather_falling
+              - minecraft:blast_protection
+              - minecraft:projectile_protection
+              - minecraft:density
+              - minecraft:breach
+              - minecraft:wind_burst
+              - minecraft:lunge
+          SNOWY:
+            title: Школа північної криги й захисту
+            summary: Броня, мороз, вода, тризуб
+            enchantments:
+              - minecraft:protection
+              - minecraft:frost_walker
+              - minecraft:depth_strider
+              - minecraft:respiration
+              - minecraft:aqua_affinity
+              - minecraft:soul_speed
+              - minecraft:loyalty
+              - minecraft:riptide
+              - minecraft:channeling
+              - minecraft:impaling
     goods:                       # stock — що громада бере на роботу з власного фонду; goods: {} вимикає продаж виробів
       bread:
         title: Хліб у дорогу

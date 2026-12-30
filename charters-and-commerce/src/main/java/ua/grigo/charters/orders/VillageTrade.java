@@ -21,17 +21,17 @@ enum VillageTrade {
         this.reason=reason;
     }
 
-    String village() {
+    private String id() { return "region-"+name().toLowerCase(java.util.Locale.ROOT); }
+
+    String biomeLabel() {
         return switch (this) {
-            case PLAINS -> "рівнинне село";
-            case DESERT -> "пустельне село";
-            case SAVANNA -> "саванове село";
-            case SNOWY -> "засніжене село";
-            case TAIGA -> "тайгове село";
+            case PLAINS -> "Рівнини";
+            case DESERT -> "Пустеля";
+            case SAVANNA -> "Савана";
+            case SNOWY -> "Засніжені рівнини";
+            case TAIGA -> "Тайга";
         };
     }
-
-    private String id() { return "region-"+name().toLowerCase(java.util.Locale.ROOT); }
 
     OrderRotation.Candidate purchase(int desiredStock) {
         return new OrderRotation.Candidate(id()+"-buy",

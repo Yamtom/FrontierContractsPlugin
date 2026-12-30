@@ -50,12 +50,6 @@ final class Items {
                 : enchantment.displayName(book.level()).color(null));
         return book.copy() ? name.append(Component.text(" (копія)")) : name;
     }
-    /** The name of an enchantment without a level, or null if this server does not know it. */
-    static Component enchantmentName(String key) {
-        var id=NamespacedKey.fromString(key);
-        var enchantment=id==null ? null : RegistryAccess.registryAccess().getRegistry(RegistryKey.ENCHANTMENT).get(id);
-        return enchantment==null ? null : enchantment.description().color(null);
-    }
     static Component count(String key,long n) { return name(key).append(Component.text(" × "+n)); }
 
     /** The sample in this stack, or null: a book that a plain one could not replace exactly, such as a renamed one, is refused. */
