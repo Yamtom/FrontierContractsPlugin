@@ -7,14 +7,18 @@
 Використання:
   python parse_spark_profile.py <file.sparkprofile> [--json]
   python parse_spark_profile.py --compare <baseline.sparkprofile> <control.sparkprofile> [--db orders.db] [--json]
+  python parse_spark_profile.py --readiness --base <baseline.sparkprofile> [--control <file>] [--db orders.db]
+До кожного режиму можна додати --write-report <файл>: той самий текст збережеться у UTF-8.
 
 Час рахується по хвилинних вікнах профілю: фоновий профайлер зберігає лише останню годину, тому ділити
 на всі тіки сесії не можна. Якщо крок семплера кратний тіку (10 мс і 50 мс), зразки хвилинами влучають
-в ті самі точки тіку, і сутності отримують то 0, то 10 мс. Такий профіль позначено ненадійним. Так само
-позначено профіль, де семпльований тік розходиться з MSPT, який виміряв сам сервер.
+в ті самі точки тіку, і сутності отримують то 0, то 10 мс. Такий профіль позначено ненадійним. Хвилину, де
+семпльований тік розходиться з MSPT, який виміряв сам сервер, відкинуто; якщо таких більше чверті, ненадійний увесь.
 
---compare бере з обох файлів лише повні хвилини з тією самою кількістю гравців, друкує таблицю Markdown
-і перевіряє, чи годяться файли. Код виходу 1 — не годяться.
+--compare бере з обох файлів лише повні хвилини з тією самою кількістю гравців, коли поруч були селяни, друкує
+таблицю Markdown і перевіряє, чи годяться файли. Рішення спирається на весь інтервал похибки, а не на середнє.
+Код виходу: 0 — висновок є (добрий чи поганий), 1 — висновку немає, 3 — файлу немає або він не читається.
+--readiness: 0 — можна знімати або порівнювати, 1 — непридатна база, 2 — ще чекати або зняти новий контроль, 3 — те саме.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -62,18 +66,17 @@ def iter_fields(buf: bytes) -> Iterator[tuple[int, int, Any]]:
         if wtype == 0:
             v, pos = read_varint(buf, pos)
             yield field, wtype, v
-        elif wtype == 1:
-            yield field, wtype, buf[pos : pos + 8]
-            pos += 8
-        elif wtype == 2:
-            ln, pos = read_varint(buf, pos)
-            yield field, wtype, buf[pos : pos + ln]
-            pos += ln
-        elif wtype == 5:
-            yield field, wtype, buf[pos : pos + 4]
-            pos += 4
+            continue
+        if wtype == 2:
+            size, pos = read_varint(buf, pos)
+        elif wtype in (1, 5):
+            size = 8 if wtype == 1 else 4
         else:
             raise ValueError(f"Unsupported protobuf wire type {wtype} at offset {pos}")
+        if pos + size > end:
+            raise ValueError(f"поле {field} обірвано на байті {end}")
+        yield field, wtype, buf[pos : pos + size]
+        pos += size
 
 
 def parse_packed_doubles(buf: bytes) -> list[float]:
@@ -184,7 +187,12 @@ def parse_platform_stats(buf: bytes) -> dict[str, Any]:
 SCRIPTORIUM_SINCE = (0, 3, 4)  # перша версія ChartersAndCommerce з екраном Скрипторію
 CONTROL_AFTER_DAYS = 7
 MINUTES_NEEDED = 4
-HALL_SIGN_MS = 0.5  # менша зміна не схожа на торгову залу: 40 бібліотекарів додають від 1,6 мс/тік
+VILLAGERS_MAX = 25
+CHARTERS_MAX = 0.5  # % потоку сервера
+HALL_SIGN_MS = 0.5  # поріг приросту: на тестовому комп’ютері 40 бібліотекарів додають від 1,6 мс/тік
+NEARBY_MS = 0.03  # менше дають лише далекі селяни: у живих профілях до 0,025, а поруч від 0,067
+HALL_MINUTES = 2  # стільки дорогих хвилин уже не випадковість, навіть якщо середнє мале
+JERKY_MAX = 0.25  # більша частка хвилин із ривками робить ненадійним увесь профіль
 # Коефіцієнт Стьюдента для 95% за кількістю хвилин мінус один
 STUDENT = (12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18, 2.16, 2.14, 2.13)
 FULL_MINUTE_TICKS = 600
@@ -435,9 +443,14 @@ def parse_profile(path: Path) -> dict[str, Any]:
     ticks = max(1, covered_ticks)
     full = [w for w in minutes if w["ticks"] >= FULL_MINUTE_TICKS and w["players"] > 0]
     # Семпльований тік кожної хвилини має бути близьким до MSPT, який сервер виміряв сам.
-    ratios = [w["tick_ms"] / w["mspt_median"] for w in full if w["mspt_median"] > 0]
+    # Одна зупинка сервера псує одну хвилину, а не всі десять.
+    measured = [w for w in full if w["mspt_median"] > 0]
+    steady = [w for w in measured if 0.5 <= w["tick_ms"] / w["mspt_median"] <= 1.75]
+    jerky = len(measured) - len(steady)
     grid_ms = math.gcd(interval_us, TICK_US) / 1000.0
-    reliable = (grid_ms <= MAX_GRID_MS and all(0.5 <= r <= 1.75 for r in ratios)) if ratios else None
+    reliable = (grid_ms <= MAX_GRID_MS and jerky <= JERKY_MAX * len(measured)) if measured else None
+    good = steady if reliable else full
+    ratios = [w["tick_ms"] / w["mspt_median"] for w in (good if reliable else measured)]
     thread_denom = root_total_ms if root_total_ms > 0 else 1.0
     te_denom = tick_entities_ms if tick_entities_ms > 0 else 1.0
 
@@ -478,12 +491,14 @@ def parse_profile(path: Path) -> dict[str, Any]:
         "session_ticks": num_ticks,
         "covered_minutes": round(root_total_ms / 60000.0, 1),
         "minutes_with_players": len(full),
-        "players": statistics.mode(w["players"] for w in full) if full else 0,
-        "loaded_chunks": round(statistics.median(w["chunks"] for w in full)) if full else None,
+        "jerky_minutes": jerky,
+        "players": statistics.mode(w["players"] for w in good) if good else 0,
+        "loaded_chunks": round(statistics.median(w["chunks"] for w in good)) if good else None,
         "reliable": reliable,
         "sampler_grid_ms": grid_ms,
         "sampled_to_measured_tick": [round(min(ratios), 2), round(max(ratios), 2)] if ratios else None,
-        "full_minutes": full,
+        "full_minutes": good,
+        "dropped_minutes": [w for w in measured if w not in steady] if reliable else [],
         "plugin_versions": plugin_versions,
         "nodes": len(nodes),
         "server_thread_ms": round(root_total_ms, 1),
@@ -517,7 +532,8 @@ def reliability(rep: dict[str, Any]) -> str:
         return "невідома: немає повних хвилин із гравцями"
     low, high = rep["sampled_to_measured_tick"]
     if rep["reliable"]:
-        return f"добра, семпльований тік = {low}–{high} від виміряного MSPT"
+        dropped = f"; відкинуто хвилин із ривками: {rep['jerky_minutes']}" if rep["jerky_minutes"] else ""
+        return f"добра, семпльований тік = {low}–{high} від виміряного MSPT{dropped}"
     why = (f"крок {rep['interval_ms']} мс іде в ногу з тіком" if rep["sampler_grid_ms"] > MAX_GRID_MS
            else "сервер гальмував ривками або зразків замало")
     return f"НЕНАДІЙНИЙ, семпльований тік = {low}–{high} від виміряного MSPT: {why}"
@@ -560,24 +576,48 @@ def print_report(rep: dict[str, Any]) -> None:
 
 
 def scriptorium_use(db: Path, control_ms: float) -> dict[str, Any]:
-    """Скільки книг замовлено в Скрипторії до контрольного заміру і за скільки діб до нього була перша."""
+    """Книги Скрипторію до контрольного заміру: коли була перша, скільки їх замовлено і в скільки різних днів."""
+    until = (int(control_ms / 1000),)
     con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         user_ver = con.execute("PRAGMA user_version").fetchone()[0]
-        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='transcription_jobs'").fetchone():
-            return {"jobs": 0, "days": 0.0, "old": True, "user_version": user_ver, "first_utc": None}
-        first, jobs = con.execute("SELECT min(started_at), count(*) FROM transcription_jobs WHERE started_at<=?",
-                                  (int(control_ms / 1000),)).fetchone()
+        tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "transcription_jobs" not in tables:
+            return {"jobs": 0, "free": 0, "active_days": 0, "days": 0.0, "old": True, "user_version": user_ver,
+                    "first_utc": None}
+        first, jobs, active = con.execute(
+            "SELECT min(started_at), count(*), count(DISTINCT date(started_at,'unixepoch','localtime')) "
+            "FROM transcription_jobs WHERE started_at<=?", until).fetchone()
+        # Копію першовідкривача плагін створює сам, щойно здано зразок.
+        free = con.execute("SELECT count(*) FROM transcription_jobs WHERE started_at<=? AND job_id IN "
+                           "(SELECT job_id FROM settlement_samples)", until).fetchone()[0] if "settlement_samples" in tables else 0
     finally:
         con.close()
-    first_utc = datetime.fromtimestamp(first, tz=timezone.utc).isoformat() if first else None
     return {
         "jobs": jobs,
-        "days": round((control_ms - first * 1000) / 86_400_000, 1) if jobs else 0.0,
+        "free": free,
+        "active_days": active,
+        "days": math.floor((control_ms - first * 1000) / 8_640_000) / 10 if jobs else 0.0,
         "old": False,
         "user_version": user_ver,
-        "first_utc": first_utc,
+        "first_utc": datetime.fromtimestamp(first, tz=timezone.utc).isoformat() if first else None,
     }
+
+
+def use_text(use: dict[str, Any]) -> str:
+    return (f"перша книга Скрипторію була {use['days']} доби тому (треба {CONTROL_AFTER_DAYS}); усього {use['jobs']}: "
+            f"замовлено {use['jobs'] - use['free']}, безкоштовних {use['free']}, днів із книгами {use['active_days']}")
+
+
+NO_DB = "використання Скрипторію не перевірено: додайте --db ШЛЯХ/orders.db"
+
+
+def local_time(iso: str) -> str:
+    return f"{datetime.fromisoformat(iso).astimezone():%d.%m.%Y %H:%M}"
+
+
+def start_ms_of(rep: dict[str, Any]) -> float:
+    return datetime.fromisoformat(rep["start_utc"]).timestamp() * 1000
 
 
 def evaluate_readiness(
@@ -586,94 +626,102 @@ def evaluate_readiness(
     ctrl: dict[str, Any] | None = None,
     now_ms: float | None = None,
 ) -> dict[str, Any]:
-    """Перевіряє, чи готова пара (база + orders.db [+ контроль]) до фінального тижневого порівняння."""
-    ref_ms = now_ms if now_ms is not None else (
-        datetime.fromisoformat(ctrl["start_utc"]).timestamp() * 1000
-        if ctrl is not None
-        else datetime.now(tz=timezone.utc).timestamp() * 1000
-    )
+    """Що робити далі. status: base (негодна база), wait, capture (час знімати), recapture (негодний контроль), compare.
+
+    Чи минув тиждень, рахуємо від сьогодні, а не від дати профілю: найновіший файл на сервері може бути старим."""
+    now = now_ms if now_ms is not None else datetime.now(tz=timezone.utc).timestamp() * 1000
+    if ctrl is not None:
+        now = max(now, start_ms_of(ctrl))
     base_start = datetime.fromisoformat(base["start_utc"])
     base_ver = base["plugin_versions"].get("ChartersAndCommerce", "немає")
-    earliest_from_base = base_start + timedelta(days=CONTROL_AFTER_DAYS)
-    base_ok = (
-        base["reliable"] is True
-        and base["players"] > 0
-        and same_players(base, base["players"])["minutes"] >= MINUTES_NEEDED
-        and version_tuple(base_ver) < SCRIPTORIUM_SINCE
-    )
-    days_since_base = max(0.0, (ref_ms - base_start.timestamp() * 1000) / 86_400_000)
-    use = scriptorium_use(db, ref_ms) if db is not None else None
-    checks: list[dict[str, Any]] = [
-        {"ok": base["reliable"] is True, "text": f"база: {reliability(base)}"},
-        {"ok": version_tuple(base_ver) < SCRIPTORIUM_SINCE,
-         "text": f"версія бази ChartersAndCommerce: {base_ver} (має бути < 0.3.4)"},
-        {"ok": base["players"] > 0 and same_players(base, base["players"])["minutes"] >= MINUTES_NEEDED,
-         "text": f"у базі {same_players(base, base['players'])['minutes']} повних хв при {base['players']} гравцях (треба {MINUTES_NEEDED})"},
-        {"ok": days_since_base >= CONTROL_AFTER_DAYS,
-         "text": f"від бази минуло {days_since_base:.1f} / {CONTROL_AFTER_DAYS} діб (не раніше {earliest_from_base.isoformat()})"},
+    base_minutes = same_players(base, base["players"])["minutes"]
+    base_checks = [
+        (base["reliable"] is True, f"база: {reliability(base)}"),
+        (version_tuple(base_ver) < SCRIPTORIUM_SINCE, f"версія бази ChartersAndCommerce: {base_ver} (має бути < 0.3.4)"),
+        (base["players"] > 0 and base_minutes >= MINUTES_NEEDED,
+         f"у базі {base_minutes} повних хв при {base['players']} гравцях і селянах поруч (треба {MINUTES_NEEDED})"),
     ]
-    earliest_from_scriptorium = None
+    from_base = base_start + timedelta(days=CONTROL_AFTER_DAYS)
+    since_base = (now - base_start.timestamp() * 1000) / 86_400_000
+    time_checks = [(since_base >= CONTROL_AFTER_DAYS,
+                    f"від бази минуло {math.floor(since_base * 10) / 10} / {CONTROL_AFTER_DAYS} діб")]
+    use = scriptorium_use(db, now) if db is not None else None
+    from_book = None
     if use is not None:
         if use["old"]:
-            checks.append({"ok": False, "text": f"orders.db v{use['user_version']} ще без таблиці transcription_jobs"})
-        elif use["jobs"] <= 0:
-            checks.append({"ok": False, "text": f"orders.db v{use['user_version']}: 0 книг у Скрипторії (очікуємо першу книгу)"})
+            time_checks.append((False, f"orders.db v{use['user_version']} ще без таблиці transcription_jobs"))
+        elif not use["jobs"]:
+            time_checks.append((False, f"orders.db v{use['user_version']}: 0 книг у Скрипторії (очікуємо першу книгу)"))
         else:
-            first_dt = datetime.fromisoformat(use["first_utc"])
-            earliest_from_scriptorium = (first_dt + timedelta(days=CONTROL_AFTER_DAYS)).isoformat()
-            checks.append({
-                "ok": use["days"] >= CONTROL_AFTER_DAYS,
-                "text": f"orders.db v{use['user_version']}: {use['jobs']} книг у Скрипторії, {use['days']:.1f} / {CONTROL_AFTER_DAYS} діб від першої ({use['first_utc']})",
-            })
+            from_book = datetime.fromisoformat(use["first_utc"]) + timedelta(days=CONTROL_AFTER_DAYS)
+            time_checks.append((use["days"] >= CONTROL_AFTER_DAYS, use_text(use)))
+    control_checks = []
     if ctrl is not None:
-        ctrl_ver = ctrl["plugin_versions"].get("ChartersAndCommerce", "немає")
-        ctrl_min = same_players(ctrl, base["players"])["minutes"]
-        checks.append({"ok": ctrl["reliable"] is True, "text": f"контроль: {reliability(ctrl)}"})
-        checks.append({"ok": version_tuple(ctrl_ver) >= SCRIPTORIUM_SINCE,
-                       "text": f"версія контролю ChartersAndCommerce: {ctrl_ver} (має бути >= 0.3.4)"})
-        checks.append({"ok": ctrl_min >= MINUTES_NEEDED,
-                       "text": f"у контролі {ctrl_min} повних хв при {base['players']} гравцях (треба {MINUTES_NEEDED})"})
+        control_checks = check_control(base, ctrl, scriptorium_use(db, start_ms_of(ctrl)) if db is not None else None)[1:]
 
-    all_ok = all(c["ok"] for c in checks)
+    def ok(checks: list[tuple[bool, str]]) -> bool:
+        return all(passed for passed, _ in checks)
+
+    status = ("base" if not ok(base_checks) else "wait" if not ok(time_checks) else "capture" if ctrl is None
+              else "compare" if ok(control_checks) else "recapture")
+    shown = base_checks + time_checks + (control_checks if status in ("recapture", "compare") else [])
+    earliest = max(from_base, from_book) if from_book else from_base if db is None else None
     return {
-        "ready": all_ok,
-        "base_valid": base_ok,
+        "status": status,
+        "ready": status in ("capture", "compare"),
+        "base_valid": ok(base_checks),
         "base_file": str(base["file"]),
         "base_version": base_ver,
         "base_players": base["players"],
         "base_start_utc": base["start_utc"],
-        "earliest_control_from_base_utc": earliest_from_base.isoformat(),
-        "earliest_control_from_scriptorium_utc": earliest_from_scriptorium,
+        "control_file": str(ctrl["file"]) if ctrl is not None else None,
+        "control_start_utc": ctrl["start_utc"] if ctrl is not None else None,
+        "earliest_control_from_base_utc": from_base.isoformat(),
+        "earliest_control_from_scriptorium_utc": from_book.isoformat() if from_book else None,
+        "earliest_control_utc": earliest.isoformat() if earliest else None,
         "scriptorium": use,
-        "checks": checks,
+        "checks": [{"ok": passed, "text": text} for passed, text in shown],
+        "notes": [] if db is not None else [NO_DB],
         "capture_command": "spark profiler start --interval 3.7 --timeout 600 --save-to-file",
         "compare_command": (
-            f"python tools/parse_spark_profile.py --compare \"{base['file']}\" "
-            f"\"backups/spark-baselines/control.sparkprofile\""
+            f"python \"{Path(__file__).resolve()}\" --compare \"{base['file']}\" \"{ctrl['file']}\""
             + (f" --db \"{db}\"" if db is not None else "")
-        ),
+        ) if ctrl is not None else None,
     }
+
+
+STATUS_TEXT = {
+    "base": "БАЗА НЕПРИДАТНА: потрібен чистий базовий профіль на версії, старішій за 0.3.4.",
+    "wait": "ОЧІКУВАННЯ: контроль знімати зарано.",
+    "capture": "ЧАС ЗНІМАТИ КОНТРОЛЬ.",
+    "recapture": "КОНТРОЛЬ НЕПРИДАТНИЙ: тиждень минув, зніміть новий профіль.",
+    "compare": "ГОТОВО ДО ФІНАЛЬНОГО ПОРІВНЯННЯ.",
+}
 
 
 def print_readiness(rep: dict[str, Any]) -> None:
     print("=== Готовність живого контролю spark (Скрипторій) ===")
-    print(f"База: {Path(rep['base_file']).name} (v{rep['base_version']}, гравців: {rep['base_players']}, старт: {rep['base_start_utc']})")
-    print(f"Найраніша дата контролю від бази: {rep['earliest_control_from_base_utc']}")
-    if rep["earliest_control_from_scriptorium_utc"]:
-        print(f"Найраніша дата контролю від 1-ї книги: {rep['earliest_control_from_scriptorium_utc']}")
+    print(f"База: {Path(rep['base_file']).name} (v{rep['base_version']}, гравців: {rep['base_players']}, старт: {local_time(rep['base_start_utc'])})")
+    if rep["control_file"]:
+        early = " — контролем не вважаємо, зарано" if rep["status"] == "wait" else ""
+        print(f"Профіль: {Path(rep['control_file']).name} (старт: {local_time(rep['control_start_utc'])}){early}")
+    if rep["earliest_control_utc"]:
+        print(f"Контроль можна знімати від {local_time(rep['earliest_control_utc'])} за годинником цього комп’ютера")
+    else:
+        print("Дати контролю ще немає: її визначить перша книга в Скрипторії, від неї має минути "
+              f"{CONTROL_AFTER_DAYS} діб")
     print("\nПеревірки:")
     for c in rep["checks"]:
         print(f"  {'✓' if c['ok'] else '✗'} {c['text']}")
-    if rep["ready"]:
-        print("\nСтатус: ГОТОВО ДО ФІНАЛЬНОГО ПОРІВНЯННЯ.")
-    elif not rep["base_valid"]:
-        print("\nСтатус: БАЗА НЕПРИДАТНА (потрібен чистий базовий профіль на 0.3.2).")
-    else:
-        print("\nСтатус: ОЧІКУВАННЯ (тижневе вікно або використання Скрипторію ще не виконано).")
-    print("\nКоманда зняття контролю (коли онлайн стільки ж гравців, як у базі):")
-    print(f"  {rep['capture_command']}")
-    print("Команда порівняння:")
-    print(f"  {rep['compare_command']}")
+    for note in rep["notes"]:
+        print(f"  ! {note}")
+    print(f"\nСтатус: {STATUS_TEXT[rep['status']]}")
+    if rep["status"] in ("capture", "recapture"):
+        print("\nКоманда зняття контролю (коли онлайн стільки ж гравців, як у базі, і поруч є селяни):")
+        print(f"  {rep['capture_command']}")
+    if rep["status"] == "compare":
+        print("\nКоманда порівняння:")
+        print(f"  {rep['compare_command']}")
 
 
 def sharing(db: Path) -> dict[str, Any] | None:
@@ -723,8 +771,11 @@ def print_sharing(report: dict[str, Any] | None) -> None:
 
 
 def same_players(rep: dict[str, Any], players: int) -> dict[str, Any]:
-    """Середні лише за повні хвилини, коли онлайн було рівно стільки гравців."""
-    minutes = [w for w in rep["full_minutes"] if w["players"] == players]
+    """Середні лише за повні хвилини, коли онлайн було рівно стільки гравців і поруч були селяни.
+
+    Хвилина далеко від села показує, де були гравці, а не скільки коштують селяни."""
+    online = [w for w in rep["full_minutes"] if w["players"] == players]
+    minutes = [w for w in online if w["villager_ms"] >= NEARBY_MS]
     ticks = sum(w["ticks"] for w in minutes) or 1
 
     def per_tick(name: str) -> float:
@@ -733,6 +784,7 @@ def same_players(rep: dict[str, Any], players: int) -> dict[str, Any]:
     entities, villager = per_tick("entities_ms"), per_tick("villager_ms")
     count = rep["villager_entity_count"]
     return {
+        "online": len(online),
         "minutes": len(minutes),
         "tick": per_tick("tick_ms"),
         "entities": entities,
@@ -743,6 +795,16 @@ def same_players(rep: dict[str, Any], players: int) -> dict[str, Any]:
         "charters": sum(w["charters_ms"] for w in minutes) * 100 / (sum(w["thread_ms"] for w in minutes) or 1),
         "by_minute": [w["villager_ms"] for w in minutes],
     }
+
+
+def hall_minutes(rep: dict[str, Any], players: int, usual: float) -> list[float]:
+    """Хвилини, коли селяни коштували на цілу залу більше, ніж у базі. Середнє їх ховає, а ривки відкидають.
+
+    Відкинуту хвилину враховано, лише якщо зайвий час тіку здебільшого забрали самі селяни."""
+    kept = [w["villager_ms"] - usual for w in rep["full_minutes"] if w["players"] == players]
+    dropped = [w["villager_ms"] - usual for w in rep["dropped_minutes"] if w["players"] == players
+               and (w["villager_ms"] - usual) * 2 >= w["tick_ms"] - w["mspt_median"]]
+    return [extra for extra in kept + dropped if extra >= HALL_SIGN_MS]
 
 
 def error_of(values: list[float]) -> float:
@@ -758,38 +820,94 @@ def check_control(base: dict[str, Any], ctrl: dict[str, Any], use: dict[str, Any
     days = (start_c - start_b).total_seconds() / 86_400
     before, after = (r["plugin_versions"].get("ChartersAndCommerce", "немає") for r in (base, ctrl))
     players = base["players"]
-    minutes = [same_players(r, players)["minutes"] for r in (base, ctrl)]
+    same = [same_players(r, players) for r in (base, ctrl)]
     checks = [
         (base["reliable"] is True, f"база: {reliability(base)}"),
         (ctrl["reliable"] is True, f"контроль: {reliability(ctrl)}"),
-        (players > 0 and min(minutes) >= MINUTES_NEEDED,
-         f"повних хвилин, коли гравців онлайн {players}: {minutes[0]} у базі, {minutes[1]} у контролі (треба {MINUTES_NEEDED})"),
-        (days >= CONTROL_AFTER_DAYS, f"контроль через {days:.1f} доби після бази (треба {CONTROL_AFTER_DAYS})"),
+        (players > 0 and min(m["minutes"] for m in same) >= MINUTES_NEEDED,
+         f"повних хвилин, коли гравців онлайн {players}: {same[0]['online']} у базі, {same[1]['online']} у контролі; "
+         f"з них із селянами поруч: {same[0]['minutes']} і {same[1]['minutes']} (треба по {MINUTES_NEEDED})"),
+        (days >= CONTROL_AFTER_DAYS, f"контроль через {math.floor(days * 10) / 10} доби після бази (треба {CONTROL_AFTER_DAYS})"),
         (version_tuple(before) < SCRIPTORIUM_SINCE <= version_tuple(after),
          f"ChartersAndCommerce: {before} у базі, {after} у контролі (Скрипторій є з 0.3.4)"),
     ]
     if use is not None:
-        text = f"книг у Скрипторії: {use['jobs']}, перша за {use['days']} доби до контролю (треба {CONTROL_AFTER_DAYS})"
+        text = "станом на початок контролю " + use_text(use)
         if use["old"]:
             text = "orders.db ще без Скрипторію: це стара копія бази"
         elif not use["jobs"]:
-            text += "; якщо книги замовляли, скопіюйте orders.db разом з orders.db-wal"
+            text = "до контролю книг у Скрипторії не було; якщо були, скопіюйте orders.db разом з orders.db-wal"
         checks.append((use["jobs"] > 0 and use["days"] >= CONTROL_AFTER_DAYS, text))
     return checks
 
 
-def print_compare(base: dict[str, Any], ctrl: dict[str, Any], use: dict[str, Any] | None) -> bool:
+def judge(base: dict[str, Any], ctrl: dict[str, Any], use: dict[str, Any] | None) -> dict[str, Any]:
+    """Висновок і його підстави. verdict: unfit (не порівняти), unclear (поріг усередині похибки), fail, pass."""
     checks = check_control(base, ctrl, use)
     b, c = (same_players(r, base["players"]) for r in (base, ctrl))
+    out: dict[str, Any] = {"checks": [{"ok": passed, "text": text} for passed, text in checks],
+                           "verdict": "unfit", "delta_ms": None, "error_ms": None, "goals": [],
+                           "notes": compare_notes(base, ctrl, use)}
+    if not all(passed for passed, _ in checks):
+        return out
     delta = c["villager"] - b["villager"]
     error = math.hypot(error_of(b["by_minute"]), error_of(c["by_minute"]))
+    low, high = delta - error, delta + error
+    goals: list[tuple[bool | None, str]] = []
+    costly = hall_minutes(ctrl, base["players"], b["villager"])
+    if high < HALL_SIGN_MS and len(costly) >= HALL_MINUTES:
+        goals.append((None, f"у середньому приріст малий, але {len(costly)} хв селяни коштували щонайменше на "
+                            f"{min(costly):.2f} мс/тік більше за базу: можливо, гравці були біля зали лише частину запису"))
+    elif high < HALL_SIGN_MS:
+        goals.append((True, f"приріст разом із похибкою менший за {HALL_SIGN_MS} мс/тік"))
+    elif low >= HALL_SIGN_MS:
+        goals.append((False, f"приріст щонайменше {low:.2f} мс/тік, а поріг {HALL_SIGN_MS}: схоже на торгову залу"))
+    else:
+        goals.append((None, f"приріст між {low:+.2f} і {high:+.2f} мс/тік: поріг {HALL_SIGN_MS} усередині похибки, "
+                            "зніміть довший профіль"))
+    # Кількість селян spark записує лише раз, наприкінці: нуль тут означає, що гравці саме відійшли.
+    if not c["count"]:
+        goals.append((None, "скільки селян, невідомо: наприкінці запису поруч їх не було. "
+                            "Звірте з числом, яке консоль показала перед записом"))
+    else:
+        goals.append((c["count"] <= VILLAGERS_MAX, f"селян наприкінці запису {c['count']} (не більше {VILLAGERS_MAX})"))
+    goals.append((c["charters"] < CHARTERS_MAX,
+                  f"ChartersAndCommerce забирає {c['charters']:.2f} % потоку (треба менше {CHARTERS_MAX})"))
+    passed = [ok for ok, _ in goals]
+    return out | {"delta_ms": round(delta, 4), "error_ms": round(error, 4),
+                  "goals": [{"ok": ok, "text": text} for ok, text in goals],
+                  "verdict": "fail" if False in passed else "unclear" if None in passed else "pass"}
+
+
+def compare_notes(base: dict[str, Any], ctrl: dict[str, Any], use: dict[str, Any] | None) -> list[str]:
+    """Те, що не забороняє порівняння, але про що треба знати, читаючи висновок."""
+    notes = [] if use is not None else [NO_DB]
+    before, after = base["villager_entity_count"], ctrl["villager_entity_count"]
+    if 0 < after < before / 2:
+        notes.append(f"селян завантажено {after} проти {before} у базі: зали, якої під час запису ніхто не завантажив, "
+                     "профіль не бачить. Запитайте гравців, чи вона є")
+    changed = [] if base["server"] == ctrl["server"] else [f"сервер {base['server']} → {ctrl['server']}"]
+    old, new = base["plugin_versions"], ctrl["plugin_versions"]
+    changed += [f"{name} {old.get(name, 'не було')} → {new.get(name, 'немає')}" for name in sorted({*old, *new})
+                if name != "ChartersAndCommerce" and old.get(name) != new.get(name)]
+    if changed:
+        notes.append("крім ChartersAndCommerce, від бази змінилося: " + ", ".join(changed))
+    return notes
+
+
+MARK = {True: "✓", False: "✗", None: "?"}
+
+
+def print_compare(base: dict[str, Any], ctrl: dict[str, Any], result: dict[str, Any]) -> None:
+    b, c = (same_players(r, base["players"]) | {"chunks": r["loaded_chunks"]} for r in (base, ctrl))
 
     def row(label: str, key: str, digits: int) -> str:
-        if b[key] is None or c[key] is None:
-            return f"| {label} | — | — | — |"
-        return f"| {label} | {b[key]:.{digits}f} | {c[key]:.{digits}f} | {c[key] - b[key]:+.{digits}f} |"
+        cells = [f"{m[key]:.{digits}f}" if m[key] is not None and (m["minutes"] or key in ("minutes", "count", "chunks")) else "—"
+                 for m in (b, c)]
+        change = "—" if "—" in cells else f"{c[key] - b[key]:+.{digits}f}"
+        return f"| {label} | {cells[0]} | {cells[1]} | {change} |"
 
-    print(f"Лише повні хвилини, коли гравців онлайн {base['players']}.\n")
+    print(f"Лише повні хвилини, коли гравців онлайн {base['players']}, а поруч були селяни.\n")
     print("| Метрика | База | Контроль | Δ |")
     print("|---|---:|---:|---:|")
     print(f"| Файл | {Path(base['file']).name} | {Path(ctrl['file']).name} | |")
@@ -798,26 +916,77 @@ def print_compare(base: dict[str, Any], ctrl: dict[str, Any], use: dict[str, Any
     print(row("`tickEntities`, мс/тік", "entities", 3))
     print(row("`Villager`, мс/тік", "villager", 3))
     print(row("`Villager`, % `tickEntities`", "share", 1))
-    print(row("Селян", "count", 0))
+    print(row("Селян наприкінці запису", "count", 0))
     print(row("Мс/тік на одного селянина", "each", 4))
     print(row("`ChartersAndCommerce`, % потоку", "charters", 2))
+    print(row("Завантажених чанків", "chunks", 0))
     print("\nЧи можна порівнювати:")
-    for passed, text in checks:
-        print(f"  {'✓' if passed else '✗'} {text}")
-    if not all(passed for passed, _ in checks):
+    for check in result["checks"]:
+        print(f"  {MARK[check['ok']]} {check['text']}")
+    for note in result["notes"]:
+        print(f"  ! {note}")
+    if result["verdict"] == "unfit":
         print("\nВисновок робити зарано: умови, позначені ✗, не виконано.")
-        return False
-    if error > HALL_SIGN_MS:
-        print(f"\nВисновку немає: похибка ±{error:.2f} мс/тік завелика. Зніміть довший профіль.")
-        return False
-    if abs(delta) <= error:
-        print(f"\nВисновок: час селян не змінився понад похибку ({delta:+.3f} ± {error:.3f} мс/тік).")
-    else:
-        print(f"\nВисновок: час селян {'зменшився' if delta < 0 else 'зріс'} ({delta:+.3f} ± {error:.3f} мс/тік).")
-    print(f"  {'✓' if delta < HALL_SIGN_MS else '✗'} приріст менший за {HALL_SIGN_MS} мс/тік: на залу не схоже")
-    print(f"  {'✓' if c['count'] <= 25 else '✗'} селян не більше 25")
-    print(f"  {'✓' if c['charters'] < 0.5 else '✗'} ChartersAndCommerce менше 0,5% потоку")
-    return True
+        return
+    delta, error = result["delta_ms"], result["error_ms"]
+    change = "не змінився понад похибку" if abs(delta) <= error else "зменшився" if delta < 0 else "зріс"
+    print(f"\nЧас селян {change} ({delta:+.3f} ± {error:.3f} мс/тік). Ознака успіху:")
+    for goal in result["goals"]:
+        print(f"  {MARK[goal['ok']]} {goal['text']}")
+    print({"pass": "\nВисновок: ознаку успіху виконано.", "fail": "\nВисновок: ознаку успіху НЕ виконано.",
+           "unclear": "\nВисновку немає: пункти, позначені ?, не визначено."}[result["verdict"]])
+
+
+def load(path: Path) -> dict[str, Any]:
+    try:
+        rep = parse_profile(path)
+        if rep["start_utc"] is None:
+            raise ValueError("файл порожній або без метаданих spark")
+        return rep
+    except (OSError, EOFError, ValueError, IndexError, struct.error) as exc:
+        print(f"Не вдалося прочитати {path}: {exc}. Якщо файл завантажено не повністю, завантажте його ще раз.", file=sys.stderr)
+        raise SystemExit(3) from None
+
+
+def run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    def show(data: Any, as_text: Callable[[Any], None]) -> None:
+        if args.json:
+            print(json.dumps(data, ensure_ascii=False, indent=2))
+        else:
+            as_text(data)
+
+    if args.readiness:
+        if not args.base:
+            parser.error("--readiness requires --base <baseline.sparkprofile>")
+        rep = evaluate_readiness(load(args.base), args.db, load(args.control) if args.control else None)
+        show(rep, print_readiness)
+        return 0 if rep["ready"] else 2 if rep["base_valid"] else 1
+
+    if args.compare:
+        if len(args.files) != 2:
+            parser.error("--compare requires exactly 2 files: <baseline> <control>")
+        base, ctrl = (load(Path(f)) for f in args.files)
+        use = scriptorium_use(args.db, start_ms_of(ctrl)) if args.db else None
+        result = judge(base, ctrl, use)
+        shared = sharing(args.db) if args.db else None
+        if args.json:
+            print(json.dumps({"baseline": base, "control": ctrl, **result, "sharing": shared}, ensure_ascii=False, indent=2))
+        else:
+            print_compare(base, ctrl, result)
+            if args.db:
+                print()
+                print_sharing(shared)
+        return 0 if result["verdict"] in ("pass", "fail") else 1
+
+    if args.db and not args.files:
+        show(sharing(args.db), print_sharing)
+        return 0
+
+    if len(args.files) != 1:
+        parser.error("Expected 1 .sparkprofile file (or use --compare <baseline> <control>)")
+    rep = load(Path(args.files[0]))
+    show(rep, print_report)
+    return 0
 
 
 def main() -> int:
@@ -827,77 +996,23 @@ def main() -> int:
     parser.add_argument("--readiness", action="store_true", help="Check whether baseline + orders.db [+ control] are ready for the 7-day verdict")
     parser.add_argument("--base", type=Path, help="Baseline .sparkprofile for --readiness")
     parser.add_argument("--control", type=Path, help="Optional candidate control .sparkprofile for --readiness")
-    parser.add_argument("--db", type=Path, help="orders.db: чи грали зі Скрипторієм тиждень і чи ділилися знахідками")
-    parser.add_argument("--write-report", type=Path, help="Save the formatted Markdown report to this UTF-8 file")
+    parser.add_argument("--db", type=Path, help="orders.db: чи минув тиждень від першої книги і чи ділилися знахідками")
+    parser.add_argument("--write-report", type=Path, help="Save the same output to this UTF-8 file")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args()
-
-    if args.readiness:
-        if not args.base:
-            parser.error("--readiness requires --base <baseline.sparkprofile>")
-        base = parse_profile(args.base)
-        ctrl = parse_profile(args.control) if args.control else None
-        rep = evaluate_readiness(base, args.db, ctrl)
-        if args.json:
-            text = json.dumps(rep, ensure_ascii=False, indent=2) + "\n"
-        else:
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                print_readiness(rep)
-            text = buf.getvalue()
-        sys.stdout.write(text)
-        if args.write_report:
-            args.write_report.parent.mkdir(parents=True, exist_ok=True)
-            args.write_report.write_text(text, encoding="utf-8")
-        if rep["ready"]:
-            return 0
-        return 1 if not rep["base_valid"] else 2
-
-    if args.compare:
-        if len(args.files) != 2:
-            parser.error("--compare requires exactly 2 files: <baseline> <control>")
-        base = parse_profile(Path(args.files[0]))
-        ctrl = parse_profile(Path(args.files[1]))
-        use = None
-        if args.db:
-            use = scriptorium_use(args.db, datetime.fromisoformat(ctrl["start_utc"]).timestamp() * 1000)
-        if args.json:
-            checks = [{"ok": passed, "text": text} for passed, text in check_control(base, ctrl, use)]
-            text = json.dumps({"baseline": base, "control": ctrl, "checks": checks,
-                               "sharing": sharing(args.db) if args.db else None}, ensure_ascii=False, indent=2) + "\n"
-            sys.stdout.write(text)
-            if args.write_report:
-                args.write_report.parent.mkdir(parents=True, exist_ok=True)
-                args.write_report.write_text(text, encoding="utf-8")
-            return 0 if all(c["ok"] for c in checks) else 1
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            passed = print_compare(base, ctrl, use)
-            if args.db:
-                print()
-                print_sharing(sharing(args.db))
-        text = buf.getvalue()
-        sys.stdout.write(text)
-        if args.write_report:
-            args.write_report.parent.mkdir(parents=True, exist_ok=True)
-            args.write_report.write_text(text, encoding="utf-8")
-        return 0 if passed else 1
-
-    if args.db and not args.files:
-        if args.json:
-            print(json.dumps(sharing(args.db), ensure_ascii=False, indent=2))
-        else:
-            print_sharing(sharing(args.db))
-        return 0
-
-    if len(args.files) != 1:
-        parser.error("Expected 1 .sparkprofile file (or use --compare <baseline> <control>)")
-    rep = parse_profile(Path(args.files[0]))
-    if args.json:
-        print(json.dumps(rep, ensure_ascii=False, indent=2))
-    else:
-        print_report(rep)
-    return 0
+    text = io.StringIO()
+    try:
+        if not args.write_report:
+            return run(args, parser)
+        with contextlib.redirect_stdout(text):
+            code = run(args, parser)
+    except sqlite3.Error as exc:
+        print(f"Не вдалося прочитати базу {args.db}: {exc}. Перевірте шлях або завантажте її ще раз.", file=sys.stderr)
+        return 3
+    sys.stdout.write(text.getvalue())
+    args.write_report.parent.mkdir(parents=True, exist_ok=True)
+    args.write_report.write_text(text.getvalue(), encoding="utf-8")
+    return code
 
 
 if __name__ == "__main__":
