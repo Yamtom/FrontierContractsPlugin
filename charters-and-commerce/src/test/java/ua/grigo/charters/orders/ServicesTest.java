@@ -657,6 +657,59 @@ class ServicesTest {
         assertEquals(Services.SpecialtyFit.NEUTRAL,empty.fit(VillageTrade.PLAINS,MENDING));
     }
 
+    @Test void specializationQuotaAndWalletDeliverySurviveReopen() throws Exception {
+        var specialization=new Services.Specialization(false,75,150,75,125,50,Map.of(
+            VillageTrade.PLAINS,new Services.Specialty("Школа господарів і ремесла","Інструменти, лагодження",
+                Set.of("minecraft:mending","minecraft:efficiency")),
+            VillageTrade.DESERT,new Services.Specialty("Школа жару й піщаної варти","Мечі, вогонь",
+                Set.of("minecraft:sharpness","minecraft:fire_aspect"))
+        ));
+        var spec=new Services(50,new Services.Scriptorium(4,8,2,HALF_HOUR,4,2,MATERIALS,16,7*DAY,specialization),List.of(BREAD,PICKAXE));
+        var efficiency=new Book("minecraft:efficiency",5);
+        String desert="v-desert";
+        db.transaction(()->{db.registerVillageTrade(desert,VillageTrade.DESERT);return null;});
+
+        equip("finder",4,0,MENDING,SHARP,efficiency,SHARP);
+        assertTrue(db.transaction(()->spec.giveSample(db,POOL,"finder","Nick-finder",MENDING,4)));
+        assertTrue(db.transaction(()->spec.giveSample(db,POOL,"finder","Nick-finder",SHARP,1)));
+        assertTrue(db.transaction(()->spec.giveSample(db,POOL,"finder","Nick-finder",efficiency,1)));
+        assertTrue(db.transaction(()->spec.giveSample(db,desert,"finder","Nick-finder",SHARP,1)));
+
+        assertEquals(12,db.catalogEntry(POOL,MENDING).copiesLeft());
+        assertEquals(4,db.catalogEntry(POOL,SHARP).copiesLeft());
+        assertEquals(12,db.catalogEntry(desert,SHARP).copiesLeft());
+
+        equip("buyer",4,9+18+11+11);
+        long plainsMending=db.transaction(()->spec.orderCopy(db,POOL,"buyer",MENDING,4));
+        long plainsSharp=db.transaction(()->spec.orderCopy(db,POOL,"buyer",SHARP,1));
+        refused("Сьогодні",()->db.transaction(()->spec.orderCopy(db,POOL,"buyer",efficiency,1)));
+        long desertSharp=db.transaction(()->spec.orderCopy(db,desert,"buyer",SHARP,1));
+
+        assertEquals(27,db.burned(POOL,0),"9 + 18 emeralds burned in PLAINS");
+        assertEquals(11,db.burned(desert,0),"11 emeralds burned in DESERT");
+
+        reopen();
+        time.now+=1350;
+        finish();
+        var readyEarly=collect("buyer");
+        assertEquals(2,readyEarly.size(),"both specialty copies finish at 1350s");
+        assertEquals(Set.of(plainsMending,desertSharp),
+            readyEarly.stream().map(OrderStore.Finished::id).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(1,db.quantity("buyer",MENDING.asCopy().key()));
+        assertEquals(1,db.quantity("buyer",SHARP.asCopy().key()));
+
+        reopen();
+        time.now+=450;
+        finish();
+        var readyLate=collect("buyer");
+        assertEquals(List.of(new OrderStore.Finished(plainsSharp,POOL,true,SHARP.asCopy().key(),1)),readyLate);
+        assertTrue(collect("buyer").isEmpty());
+        assertEquals(1,db.quantity("buyer",MENDING.asCopy().key()));
+        assertEquals(2,db.quantity("buyer",SHARP.asCopy().key()));
+        assertEquals(27,db.burned(POOL,0));
+        assertEquals(11,db.burned(desert,0));
+    }
+
     private static long count(Path file,String sql) throws SQLException {
         try (var link=DriverManager.getConnection("jdbc:sqlite:"+file); var s=link.createStatement(); var row=s.executeQuery(sql)) {
             return row.next()?row.getLong(1):0;
