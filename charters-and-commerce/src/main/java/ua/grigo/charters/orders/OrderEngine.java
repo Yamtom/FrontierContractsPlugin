@@ -289,9 +289,9 @@ final class OrderEngine {
      * Stock goals by item, none above what the store holds: a share of an unreachable goal would never be used up, and
      * a full settlement would ask for nothing again. The logs of a working workshop are its input, so only its planks count.
      */
-    Map<String,Integer> goals(OrderStore store,String pool) throws SQLException {
+    Map<String,Integer> goals(OrderStore store,String pool) throws SQLException { return goals(store,pool,moods(store,pool)); }
+    Map<String,Integer> goals(OrderStore store,String pool,List<VillageLife.Mood> moods) throws SQLException {
         var goals=new TreeMap<String,Integer>();
-        var moods=moods(store,pool);
         int capacity=capacity(store,pool);
         for (var candidate:plan.candidates()) goals.merge(candidate.spec().itemKey(),demand(moods,capacity,candidate),Math::max);
         var trade=store.villageTrade(pool);

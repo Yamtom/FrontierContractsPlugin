@@ -3,6 +3,8 @@ package ua.grigo.charters.orders;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,8 +14,9 @@ import java.util.Set;
  * What a settlement does for a player who pays in advance. The result waits on the account when the time is up,
  * the materials are used up, and the emeralds leave the game.
  */
-record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
+record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News news) {
     static final String EMERALD="EMERALD";
+    Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) { this(keepPercent,scriptorium,goods,null); }
     static final Services NONE=new Services(0,null,List.of());
 
     enum ScriptoriumState { AVAILABLE, TRANSCRIBING, READY, NEEDS_SAMPLE }
@@ -155,7 +158,27 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
         }
     }
     /** Goods made from the settlement's own stock. */
-    record Good(String id,String title,Map<String,Integer> stock,int emeralds,String output,int amount,long seconds) {}
+    record Good(String id,String title,Map<String,Integer> stock,int emeralds,String output,int amount,long seconds,Voice voice) {
+        Good(String id,String title,Map<String,Integer> stock,int emeralds,String output,int amount,long seconds) {
+            this(id,title,stock,emeralds,output,amount,seconds,Voice.NONE);
+        }
+    }
+    /** What people say about a service, in words only: working when it goes on, lacking by the material that is short. */
+    record Voice(String working,Map<String,String> lacking) {
+        static final Voice NONE=new Voice("",Map.of());
+    }
+    /** A change that has lasted settleSeconds is told to those who dealt with the settlement during the last audienceSeconds. */
+    record News(long settleSeconds,long audienceSeconds) {}
+
+    enum State { WORKING, LAST, PAUSED }
+    /**
+     * LAST: one more order would stop the service. item is what is short, why is the settlement's own explanation or "".
+     * wanted: the board asks for this item, so an order helps too.
+     */
+    record Condition(State state,String item,String why,boolean wanted) {}
+    static String advice(boolean wanted) {
+        return wanted ? "Допоможе пожертва або замовлення на дошці." : "Допоможе пожертва.";
+    }
 
     private static void require(boolean condition,String message) {
         if (!condition) throw new IllegalArgumentException(message);
@@ -217,19 +240,120 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) {
             EMERALD,scriptorium.emeralds(book,anvilCost,biome),scriptorium.secondsFor(biome,book)).id();
     }
 
+    /** What the services of a settlement are judged by. calm: the goals if nothing special were going on. */
+    private record Storeroom(Map<String,Integer> goals,Map<String,Integer> calm,List<VillageLife.Mood> moods,
+                             Map<String,Long> stock,Map<String,Long> used) {}
+    private static Storeroom storeroom(OrderStore store,OrderEngine engine,String pool) throws SQLException {
+        var moods=engine.moods(store,pool);
+        var goals=engine.goals(store,pool,moods);
+        return new Storeroom(goals,moods.isEmpty() ? goals : engine.goals(store,pool,List.of()),moods,
+            amounts(store.wallet(OrderStore.fund(pool))),amounts(store.consumed(pool)));
+    }
+    private static Map<String,Long> amounts(List<OrderStore.Balance> rows) {
+        var result=new HashMap<String,Long>();
+        for (var row:rows) result.put(row.item(),row.quantity());
+        return result;
+    }
     /** The settlement never sells the last part of a stock goal: it pays for orders with it. */
-    boolean inStock(OrderStore store,OrderEngine engine,String pool,Good good) throws SQLException {
-        var goals=engine.goals(store,pool);
-        for (var part:good.stock().entrySet()) {
-            long keep=((long)goals.getOrDefault(part.getKey(),0)*keepPercent+99)/100;
-            if (store.quantity(OrderStore.fund(pool),part.getKey())-keep<part.getValue()) return false;
+    private long spare(Map<String,Integer> goals,Storeroom room,String item) {
+        return room.stock().getOrDefault(item,0L)-((long)goals.getOrDefault(item,0)*keepPercent+99)/100;
+    }
+    /** The first material there is not enough of for this many orders, or "". */
+    private String lacking(Storeroom room,Good good,int orders) {
+        return good.stock().entrySet().stream().filter(part->spare(room.goals(),room,part.getKey())<(long)part.getValue()*orders)
+            .map(Map.Entry::getKey).sorted().findFirst().orElse("");
+    }
+    private static final String DAILY="Громада витратила запас на щоденні потреби";
+    /** Named only if it explains the shortage by itself: a mood that makes people save, or what they used up today. */
+    private String why(Storeroom room,Good good,String item) {
+        int need=good.stock().get(item);
+        if (spare(room.calm(),room,item)>=need) {
+            String line=VillageLife.reason(room.moods(),item);
+            if (!line.isEmpty()) return line;
         }
-        return true;
+        long used=room.used().getOrDefault(item,0L);
+        return used>0 && spare(room.goals(),room,item)+used>=need ? DAILY : "";
+    }
+    /** How every service of the settlement is doing, for its screen. */
+    Map<String,Condition> conditions(OrderStore store,OrderEngine engine,String pool) throws SQLException {
+        var room=storeroom(store,engine,pool);
+        var result=new HashMap<String,Condition>();
+        for (var good:goods) {
+            String item=lacking(room,good,1);
+            result.put(good.id(),!item.isEmpty() ? new Condition(State.PAUSED,item,why(room,good,item),store.wanted(pool,item))
+                : new Condition(lacking(room,good,2).isEmpty() ? State.WORKING : State.LAST,"","",false));
+        }
+        return result;
+    }
+
+    /** The stock does not move where a settlement rests, so it is watched only while a change waits there to be told. */
+    void watch(OrderStore store,OrderEngine engine,String shared) throws SQLException {
+        if (news==null) return;
+        var unsettled=store.unsettledServices();
+        for (String pool:store.settlements())
+            if (!engine.rests(pool) || unsettled.contains(pool)) watchPool(store,engine,pool,shared);
+    }
+    /** Looking at every resting settlement puts off its next check, so its services are looked at here as well. */
+    void catchUp(OrderStore store,OrderEngine engine,String shared) throws SQLException {
+        var asleep=engine.resting();
+        engine.catchUp(store);
+        if (news!=null) for (String pool:asleep) if (store.isSettlement(pool)) watchPool(store,engine,pool,shared);
+    }
+    /** A mood may pass while the settlement rests, so the news is checked once more before it is told. */
+    List<OrderStore.ServiceNews> takeNews(OrderStore store,OrderEngine engine,String actor) throws SQLException {
+        if (news==null) return List.of();
+        for (String pool:store.newsPools(actor)) watchPool(store,engine,pool,"");
+        return store.takeServiceNews(actor);
+    }
+    /** The first look at a service only remembers how it is doing. The shared fund offers no services. */
+    private void watchPool(OrderStore store,OrderEngine engine,String pool,String shared) throws SQLException {
+        if (pool.equals(shared)) return;
+        var known=store.serviceStates(pool);
+        var offered=new HashSet<String>();
+        if (!goods.isEmpty()) {
+            var room=storeroom(store,engine,pool);
+            for (var good:goods) {
+                offered.add(good.id());
+                String item=lacking(room,good,1);
+                String why=item.isEmpty() ? "" : why(room,good,item);
+                var old=known.get(good.id());
+                // What was used up stays the reason after its day has passed. A mood is one only while it lasts.
+                if (why.isEmpty() && old!=null && old.lacking().equals(item) && old.why().equals(DAILY)) why=DAILY;
+                follow(store,pool,good.id(),old,item,why);
+            }
+        }
+        if (scriptorium!=null) for (var entry:store.catalog(pool)) {
+            String key=entry.book().key();
+            offered.add(key);
+            follow(store,pool,key,known.get(key),entry.copiesLeft()>0 ? "" : key,"");
+        }
+        for (String service:known.keySet()) if (!offered.contains(service)) store.forgetService(pool,service);
+    }
+    private void follow(OrderStore store,String pool,String service,OrderStore.ServiceState old,String lacking,String why) throws SQLException {
+        long now=store.time();
+        boolean works=lacking.isEmpty();
+        if (old==null) {
+            store.saveService(pool,service,new OrderStore.ServiceState(lacking,why,now,works,
+                works || store.serviceKnown(pool,service)));
+            return;
+        }
+        // A start in the future was written by a wrong system clock.
+        long since=works!=old.works() || old.since()>now ? now : old.since();
+        boolean told=old.told(), launched=old.launched();
+        if (works!=told && now-since>=news.settleSeconds()) {
+            store.tellService(pool,service,works,!launched,news.audienceSeconds());
+            told=works;
+            launched|=works;
+        }
+        var state=new OrderStore.ServiceState(lacking,why,since,told,launched);
+        if (!state.equals(old)) store.saveService(pool,service,state);
     }
     void checkGood(OrderStore store,OrderEngine engine,String pool,String actor,Good good) throws SQLException {
         settlement(store,pool);
         require(!store.pendingWork(pool,actor).containsKey(good.id()),"Це замовлення для тебе вже виконують.");
-        require(inStock(store,engine,pool,good),"Громаді бракує запасів для цього. Спробуй пізніше.");
+        String item=lacking(storeroom(store,engine,pool),good,1);
+        if (!item.isEmpty()) throw new IllegalArgumentException(
+            good.voice().lacking().getOrDefault(item,"Громаді бракує запасів для цього")+". "+advice(store.wanted(pool,item)));
     }
     long orderGood(OrderStore store,OrderEngine engine,String pool,String actor,Good good) throws SQLException {
         checkGood(store,engine,pool,actor,good);

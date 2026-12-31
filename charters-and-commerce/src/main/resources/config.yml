@@ -118,7 +118,14 @@ orders:
               - minecraft:riptide
               - minecraft:channeling
               - minecraft:impaling
-    goods:                       # stock — що громада бере на роботу з власного фонду; goods: {} вимикає продаж виробів
+    # Новини послуг: чат каже, хто взявся до роботи, хто став і чому. Лише словами, без відсотків і порогів.
+    news:
+      enabled: true
+      settle-minutes: 15         # зміна має протриматися стільки, інакше про неї не скажуть; 0 — казати одразу
+      audience-days: 7           # кому: хто за стільки діб здавав замовлення цього села або користувався цією послугою
+    # stock — що громада бере на роботу з власного фонду; goods: {} вимикає продаж виробів.
+    # working — слова, коли робота йде, lacking — коли бракує саме цього матеріалу. До 64 символів, без крапки в кінці.
+    goods:
       bread:
         title: Хліб у дорогу
         stock: {WHEAT: 24}
@@ -126,6 +133,8 @@ orders:
         output: BREAD
         amount: 8
         minutes: 30
+        working: "Пекар розпалив піч: зерна вистачає"
+        lacking: {WHEAT: "Пекар погасив піч: вільного зерна в коморі немає"}
       stone-bricks:
         title: Кам’яна цегла від муляра
         stock: {COBBLESTONE: 32}
@@ -133,6 +142,8 @@ orders:
         output: STONE_BRICKS
         amount: 32
         minutes: 30
+        working: "Муляр теше цеглу: каменю вистачає"
+        lacking: {COBBLESTONE: "Муляр склав знаряддя: вільного каменю в коморі немає"}
       chests:
         title: Скрині від столяра
         stock: {OAK_LOG: 16}
@@ -140,6 +151,8 @@ orders:
         output: CHEST
         amount: 8
         minutes: 30
+        working: "Столяр узявся за скрині: деревини вистачає"
+        lacking: {OAK_LOG: "Столяр відклав пилку: вільної деревини в коморі немає"}
       iron-pickaxe:
         title: Кирка від коваля
         stock: {IRON_INGOT: 3, OAK_LOG: 1}
@@ -147,6 +160,8 @@ orders:
         output: IRON_PICKAXE
         amount: 1
         minutes: 60
+        working: "Коваль розпалив горно: є з чого кувати"
+        lacking: {IRON_INGOT: "Коваль загасив горно: вільного заліза в коморі немає", OAK_LOG: "Коваль відклав молот: немає деревини на держаки"}
   delivery:
     minutes: 30            # після цього вантаж повертається на рахунок; 0 вимикає строк
     max-load-percent: 50   # ліміт лише для доставки, відкритої попередньою версією

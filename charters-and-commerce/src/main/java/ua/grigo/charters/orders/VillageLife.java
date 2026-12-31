@@ -67,7 +67,7 @@ record VillageLife(long seasonSeconds, List<Mood> seasons, long eventSeconds, Li
     }
 
     /** Empty when nothing special is going on: then the reason from the template stays on the card. */
-    private static String reason(List<Mood> moods, String item) {
+    static String reason(List<Mood> moods, String item) {
         for (var mood : moods) if (mood.need().getOrDefault(item, 100) > 100 && !mood.line().isEmpty()) return mood.line();
         return "";
     }

@@ -332,8 +332,10 @@ final class Templates {
         if (list != null) for (String id : list.getKeys(false)) {
             var s = list.getConfigurationSection(id);
             if (s == null) throw new IllegalArgumentException("Некоректна послуга в orders.services.goods: "+id);
-            goods.add(new Services.Good(id, required(s,"title"), items(config,defaults,path+".goods."+id+".stock"),
-                between(s,"emeralds",0,2304), material(required(s,"output")).name(), between(s,"amount",1,2304), between(s,"minutes",1,10080)*60L));
+            var stock = items(config,defaults,path+".goods."+id+".stock");
+            goods.add(new Services.Good(id, required(s,"title"), stock,
+                between(s,"emeralds",0,2304), material(required(s,"output")).name(), between(s,"amount",1,2304), between(s,"minutes",1,10080)*60L,
+                voice(config,defaults,path+".goods."+id,stock)));
         }
         if (goods.size() > 18) throw new IllegalArgumentException("У orders.services.goods може бути до 18 послуг.");
         Services.Scriptorium scriptorium = null;
@@ -344,7 +346,36 @@ final class Templates {
             items(config,defaults,path+".scriptorium.materials"),
             between(s,"discovery-reputation",0,10000), between(s,"idle-days",1,3650)*86400L,
             specialization(configuredSection(config,defaults,path+".scriptorium.specialization")));
-        return new Services(keep, scriptorium, List.copyOf(goods));
+        var n = configuredSection(config,defaults,path+".news");
+        return new Services(keep, scriptorium, List.copyOf(goods), n == null || !n.getBoolean("enabled") ? null
+            : new Services.News(between(n,"settle-minutes",0,10080)*60L, between(n,"audience-days",1,3650)*86400L));
+    }
+    /** Words for goods the administrator has not described come from the defaults, if the material is the same. */
+    private static Services.Voice voice(ConfigurationSection config, ConfigurationSection defaults, String path, Map<String,Integer> stock) {
+        var usual = defaults == null ? null : defaults.getConfigurationSection(path+".stock");
+        boolean same = usual != null && usual.getKeys(false).equals(stock.keySet());
+        var own = config.isSet(path+".lacking") ? config.getConfigurationSection(path+".lacking") : null;
+        if (own == null && config.isSet(path+".lacking"))
+            throw new IllegalArgumentException("Перевірте "+path+".lacking: потрібно {ПРЕДМЕТ: \"текст\"}.");
+        var texts = new HashMap<String,String>();
+        for (String item : stock.keySet()) {
+            String text = phrase(config,path+".lacking."+item);
+            if (!text.isEmpty()) texts.put(item,text);
+        }
+        if (own != null) for (String name : own.getKeys(false)) {
+            String item = material(name).name();
+            if (!stock.containsKey(item)) throw new IllegalArgumentException("Перевірте "+path+".lacking: "+item+" немає в stock.");
+            texts.put(item,phrase(config,path+".lacking."+name));
+        }
+        // An empty text means that the administrator wants the general words.
+        texts.values().removeIf(String::isEmpty);
+        return new Services.Voice(same || config.isSet(path+".working") ? phrase(config,path+".working") : "",Map.copyOf(texts));
+    }
+    private static String phrase(ConfigurationSection config, String path) {
+        String text = Objects.requireNonNullElse(config.getString(path),"").trim();
+        if (text.length() > 64 || text.contains("\n") || text.contains("§"))
+            throw new IllegalArgumentException("Перевірте "+path+": один рядок до 64 символів.");
+        return text;
     }
 
     private static Services.Specialization specialization(ConfigurationSection s) {
