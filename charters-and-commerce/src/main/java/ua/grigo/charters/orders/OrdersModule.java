@@ -619,7 +619,6 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 case "playtest" -> playtest(s, args);
                 case "list" -> {
                     var p=player(s);String wanted=args.length>1?pool(args[1]):null;
-                    if (wanted!=null) wake(p,wanted);
                     list(p,0,wanted);
                 }
                 case "info","track" -> {
@@ -685,7 +684,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 case "publish" -> {
                     admin(s);var spec=templates.get(arg(args,1));String pool=pool(arg(args,2));
                     if(spec==null) throw new IllegalArgumentException("Невідомий шаблон. /orders templates");
-                    run(s,()->store.publish(pool,spec),id->s.sendMessage("Опубліковано замовлення #"+id));
+                    run(s,()->engine.publish(store,pool,spec),id->s.sendMessage("Опубліковано замовлення #"+id));
                 }
                 case "cancel" -> {
                     admin(s);long id=positive(arg(args,1));
@@ -1095,6 +1094,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private void list(Player p, int page, String filterPool) {
         String title = boardTitle(filterPool, page);
         String viewer=actor(p);
+        wake(p,filterPool);
         runRead(p, () -> {
             boolean settlement=filterPool!=null && !filterPool.equals(sharedPool()) && store.isSettlement(filterPool);
             Services.ScriptoriumBadge badge=null;
@@ -1209,6 +1209,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     /** What we build, what is missing and what this player has brought. */
     private void building(Player p,String pool) {
         String actor=actor(p);
+        wake(p,pool);
         runRead(p,()->engine.building(store,pool,actor),building->{
             if (!p.isOnline()) return;
             if (building==null) {p.sendMessage("Це поселення нічого не будує.");return;}
@@ -1653,6 +1654,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
 
     private void settlementFund(Player p,String pool,int page) {
         String actor=actor(p);
+        wake(p,pool);
         // Books belong to the scriptorium; a fund could do nothing with them.
         runRead(p,()->{
             var fundRows=store.wallet(OrderStore.fund(pool));
@@ -1741,8 +1743,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         },id->{if(p.isOnline())list(p,0,id);});
     }
 
-    /** Queued ahead of whatever is about to be shown. */
-    private void wake(Player p,String pool) { run(p,()->{engine.wake(store,pool);return null;},unused->{}); }
+    /** Queued ahead of whatever is about to be shown, so nobody reads the board of a settlement that is behind. null means all of them. */
+    private void wake(Player p,String pool) {
+        if (pool==null ? !engine.resting().isEmpty() : engine.rests(pool)) run(p,()->{
+            if (pool==null) engine.catchUp(store); else engine.wake(store,pool);
+            return null;
+        },unused->{});
+    }
 
     /** A board with no pool of its own offers the shared orders, never other villages'. */
     private String sharedPool() { return rotation.pool().isEmpty() ? "system" : rotation.pool(); }
@@ -1920,6 +1927,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String local=pool==null?sharedPool():pool;
         String viewer=actor(p);
         boolean signHint=isSign;
+        wake(p,local);
         runRead(p,()->new PreviewView(visible(local,viewer),engine.workshop(store,local)),view->{
             if (!p.isOnline()) return;
             var rows=view.rows();
@@ -2176,7 +2184,6 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING)) {
             e.setCancelled(true);
             String built=sign.getPersistentDataContainer().get(plaqueKey,PersistentDataType.STRING);
-            wake(p,built);
             building(p,built);
             return;
         }

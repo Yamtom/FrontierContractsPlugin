@@ -114,6 +114,40 @@ class SettlementRestTest {
         assertEquals(before,db.board(0,FAR));
     }
 
+    /** The list of all orders is read at once, but one glance must not keep every settlement awake. */
+    @Test void theListOfAllOrdersIsFreshAndEveryoneRestsOn() throws Exception {
+        for (var pool:List.of(NEAR,FAR)) village(pool,VillageTrade.DESERT,Map.of("COBBLESTONE",128,"OAK_LOG",128,"WHEAT",64,"CACTUS",32));
+        pass();
+        time.now+=DAY-CHECK/2;
+        pass();
+        time.now+=CHECK/2;
+        assertEquals(0,pass());
+        assertTrue(db.board(0,null).isEmpty());
+        assertTrue(engine.rests(FAR) && engine.rests(NEAR));
+        db.transaction(()->{engine.catchUp(db);return null;});
+        assertFalse(db.board(0,FAR).isEmpty());
+        assertEquals(db.board(0,FAR).size()+db.board(0,NEAR).size(),db.board(0,null).size());
+        // New cards keep a settlement awake; without them it would rest from the next pass on.
+        passAfter(AWAKE);
+        assertEquals(0,passAfter(5));
+        db.transaction(()->{engine.catchUp(db);return null;});
+        assertEquals(0,passAfter(5));
+    }
+
+    @Test void delaysOfARestingSettlementDoNotAddUp() throws Exception {
+        village(FAR,null,Map.of("COBBLESTONE",100000));
+        pass();
+        long first=db.lastUpkeep(FAR);
+        for (int day=1;day<=10;day++) {
+            while (time.now<first+day*DAY+CHECK) passAfter(60);
+            assertEquals(first+day*DAY,db.lastUpkeep(FAR),"day "+day);
+        }
+        assertEquals(10*32,100000-db.quantity(OrderStore.fund(FAR),"COBBLESTONE")-db.reservedRewards(FAR,"COBBLESTONE",false));
+        time.now=first+10*DAY+DAY*19/10;
+        pass();
+        assertEquals(time.now,db.lastUpkeep(FAR),"after a long stop two periods do not end in a row");
+    }
+
     @Test void giftsContributionsAndExpiryWakeTheSettlement() throws Exception {
         village(FAR,null,Map.of("COBBLESTONE",44));
         db.transaction(()->{db.resolve(db.prepare("a","WHEAT",24),true);db.resolve(db.prepare("a","OAK_LOG",64),true);return null;});

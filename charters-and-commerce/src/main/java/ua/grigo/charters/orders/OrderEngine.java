@@ -4,12 +4,12 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The one place that decides what settlements ask for and what they use up. Each pass it observes a settlement
@@ -53,7 +53,8 @@ final class OrderEngine {
     private final OrderStore.StorageCap storage;
     private final Pace pace;
     private final Map<String,Long> looked=new HashMap<>();
-    private final Set<String> resting=new HashSet<>();
+    /** Changed on the database thread only, but anyone may ask whether a settlement rests. */
+    private final Set<String> resting=ConcurrentHashMap.newKeySet();
 
     OrderEngine(OrderRotation plan) { this(plan,Tuning.NONE); }
     OrderEngine(OrderRotation plan,Tuning tuning) { this(plan,tuning,Project.NONE); }
@@ -80,22 +81,33 @@ final class OrderEngine {
         var pools = new LinkedHashSet<String>();
         pools.add(plan.pool());
         pools.addAll(store.settlements());
-        resting.clear();
+        int looks=0;
         for (String pool : pools) {
-            if (due(store,pool)) look(store,pool);
-            else resting.add(pool);
+            if (due(store,pool)) {
+                resting.remove(pool);
+                look(store,pool);
+                looks++;
+            } else resting.add(pool);
         }
-        return pools.size()-resting.size();
+        return looks;
     }
     /** Somebody is about to read this board: a resting settlement first catches up with what time has changed. */
     void wake(OrderStore store,String pool) throws SQLException {
         if (!pool.equals(plan.pool()) && !store.isSettlement(pool)) return;
         store.stir(pool);
+        catchUp(store,pool);
+    }
+    /** Somebody is about to read the orders of every settlement. Those that rest catch up and rest on. */
+    void catchUp(OrderStore store) throws SQLException {
+        for (String pool:resting()) catchUp(store,pool);
+    }
+    private void catchUp(OrderStore store,String pool) throws SQLException {
         if (!resting.remove(pool)) return;
         look(store,pool);
         // The second look asks for what the first may have used up.
         look(store,pool);
     }
+    boolean rests(String pool) { return resting.contains(pool); }
     /** Those the latest pass left alone, for the administrator's overview. */
     Set<String> resting() { return Set.copyOf(resting); }
     private boolean due(OrderStore store,String pool) {
@@ -202,7 +214,25 @@ final class OrderEngine {
 
     /** Hard stock capacity for one material in a settlement, expanded by a finished storehouse. 0 means unlimited. */
     int storageLimit(OrderStore store,String pool,String item) throws SQLException {
-        return storage.limit(item,capacity(store,pool));
+        return limit(item,capacity(store,pool));
+    }
+    /** The workshop's own materials always have room for two batches: one in use and one on the way. */
+    private int limit(String item,int capacity) {
+        int cap=storage.limit(item,capacity);
+        if (cap<=0 || plan.carpentrySeconds()<=0) return cap;
+        var recipe=plan.carpentry();
+        int batch=item.equals(recipe.output()) ? recipe.produced() : item.equals(recipe.input()) ? recipe.consumed() : 0;
+        return (int)Math.max(cap,Math.min(Integer.MAX_VALUE,2L*batch));
+    }
+    /** An administrator's order, unless filling it would lift the stock over the limit. */
+    long publish(OrderStore store,String pool,Spec spec) throws SQLException {
+        var before=room(store,pool,spec.itemKey());
+        long id=store.publish(pool,spec);
+        var after=room(store,pool,spec.itemKey());
+        long full=after.stock()+after.taken();
+        if (after.limit()>0 && full>after.limit() && full>before.stock()+before.taken())
+            throw new IllegalArgumentException("Замовлення просить "+spec.goal()+". "+before.refusal());
+        return id;
     }
     OrderStore.Room room(OrderStore store,String pool,String item) throws SQLException {
         return store.room(pool,item,storageLimit(store,pool,item));
@@ -230,7 +260,7 @@ final class OrderEngine {
                 int grown=(int)((long)cap*capacity/100);
                 cap=Math.min(grown,plan.candidates().stream().filter(c->c.spec().itemKey().equals(item)).mapToInt(c->demand(moods,capacity,c)).max().orElse(grown));
             }
-            var room=store.room(pool,item,storage.limit(item,capacity));
+            var room=store.room(pool,item,limit(item,capacity));
             if (room.limit()>0) cap=(int)Math.min(cap,room.stock()+room.free());
             items.put(item,new OrderRotation.Stock(entry.getValue().amount(),cap));
         }
@@ -255,7 +285,10 @@ final class OrderEngine {
             : VillageLife.demand(moods,candidate.spec().itemKey(),(int)((long)candidate.desiredStock()*capacity/100));
     }
 
-    /** Stock goals by item. The logs of a working workshop are its input, so only its planks count. */
+    /**
+     * Stock goals by item, none above what the store holds: a share of an unreachable goal would never be used up, and
+     * a full settlement would ask for nothing again. The logs of a working workshop are its input, so only its planks count.
+     */
     Map<String,Integer> goals(OrderStore store,String pool) throws SQLException {
         var goals=new TreeMap<String,Integer>();
         var moods=moods(store,pool);
@@ -265,6 +298,10 @@ final class OrderEngine {
         if (plan.hasCarpentry(trade)) goals.merge(plan.carpentry().output(),plan.carpentry().produced(),Math::max);
         else if (trade!=null) for (var candidate:trade.catalog())
             goals.merge(candidate.spec().itemKey(),candidate.desiredStock(),Math::max);
+        goals.replaceAll((item,goal)->{
+            int limit=limit(item,capacity);
+            return limit>0 ? Math.min(goal,limit) : goal;
+        });
         return goals;
     }
 
@@ -394,10 +431,10 @@ final class OrderEngine {
             if (stale!=null && item.equals(stale.spec().reward())) missing-=stale.spec().amount();
             long last=store.lastRotationOrder(pool,candidate.id());
             var need=candidate.regional()?VillageLife.Need.USUAL:plan.life().need(moods,item,(double)missing/demand);
-            int limit=storage.limit(item,capacity);
+            int limit=limit(item,capacity);
             // A raid may want more than the storehouse holds. The need stays as pressing, only the card gets smaller.
-            // The workshop's fixed exchange goes on, or a full store would leave it without work.
-            if (limit>0 && !candidate.regional())
+            // The workshop's exchange goes on, or a full store would leave it without work.
+            if (limit>0 && !candidate.id().equals(plan.plankTrade().id()))
                 missing=Math.min(missing,limit-store.projectedStock(pool,item,stale==null?0:stale.id())-store.reservedRewards(pool,item,false));
             seen.add(new Assessment(candidate,demand,missing,candidate.regional()?100:tempo(store,pool,candidate.id()),need,
                 last,last!=0 && store.order(last).state().equals("OPEN")));
@@ -471,7 +508,7 @@ final class OrderEngine {
         if (!store.askedRecently(pool,actor,false,rules.everySeconds())) {
             offer: for (int goal = size; goal >= 8; goal /= 2) for (var c : wanted) {
                 var spec = c.spec();
-                if (store.room(pool,spec.itemKey(),storage.limit(spec.itemKey(),capacity)).free() < goal) continue;
+                if (store.room(pool,spec.itemKey(),limit(spec.itemKey(),capacity)).free() < goal) continue;
                 int bonus = shortage.get(c.id())>=0.75 ? OrderRotation.Personal.at(rules.bonusPercent(),rank) : 0;
                 int amount = (int)((long)goal*spec.amount()*(100+bonus)/(spec.goal()*100L));
                 if (amount < 1 || amount > store.personalBudget(pool,spec.reward(),rules.reservePercent())) continue;
@@ -490,7 +527,7 @@ final class OrderEngine {
             // other people's gifts must not take a player's weekly request away.
             for (int i=0;i<kinds;i++) {
                 var other = rules.specialItems().get((first+i)%kinds);
-                if (store.room(pool,other.target(),storage.limit(other.target(),capacity)).free() < (long) other.goal()*scale) continue;
+                if (store.room(pool,other.target(),limit(other.target(),capacity)).free() < (long) other.goal()*scale) continue;
                 item = other;
                 break;
             }

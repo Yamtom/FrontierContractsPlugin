@@ -399,13 +399,15 @@ final class OrderStore implements AutoCloseable {
             WHERE r.pool=? AND o.state='OPEN'
             """,pool);
     }
+    /** Stock with all that is on its way: open cards, a running batch and the village's own cargo until its delivery is closed. */
     long projectedStock(String pool,String item,long replacedOrder) throws SQLException {
         long incoming=number("""
             SELECT coalesce(sum(goal-done),0) FROM orders
             WHERE pool=? AND target IN (?,?) AND kind IN ('SUPPLY','CRAFT','HUNT','FISH','DELIVER')
-                AND (kind NOT IN ('HUNT','FISH') OR target=?) AND state='OPEN' AND ends>? AND id<>?
+                AND (kind NOT IN ('HUNT','FISH') OR target=?) AND state='OPEN' AND id<>?
+                AND (ends>? OR id IN (SELECT order_id FROM village_delivery))
                 AND id NOT IN (SELECT order_id FROM project_orders)
-            """,pool,item,"ITEM:"+item,"ITEM:"+item,now(),replacedOrder);
+            """,pool,item,"ITEM:"+item,"ITEM:"+item,replacedOrder,now());
         long inProduction=number("""
             SELECT coalesce(sum(produced),0) FROM workshop_batches
             WHERE pool=? AND output=? AND completed_at IS NULL
@@ -1013,8 +1015,14 @@ final class OrderStore implements AutoCloseable {
             long room=stock.cap()-quantity(fund(pool),entry.getKey());
             if (room>0) credit(fund(pool),entry.getKey(),Math.min(room,stock.amount()));
         }
-        update("INSERT INTO village_income VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,now());
+        update("INSERT INTO village_income VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,
+            age<0 ? now() : periodStart(last.getFirst(),age,income.periodSeconds()));
     }
+    /**
+     * A period that ended a little earlier than somebody looked, as in a resting settlement, keeps its hour, or the
+     * delays would add up. After a longer stop the next period starts now, so that two do not end in a row.
+     */
+    private long periodStart(long last,long age,long period) { return age<period+period/4 ? last+period : now(); }
     /**
      * True once per period. Like income, missed periods do not pile up. The first sight only starts the clock, and so
      * does a time from the future, left by a wrong system clock.
@@ -1022,8 +1030,10 @@ final class OrderStore implements AutoCloseable {
     boolean upkeepDue(String pool,long periodSeconds) throws SQLException {
         long last=lastUpkeep(pool), age=now()-last;
         if (last!=0 && age>=0 && age<periodSeconds) return false;
-        update("INSERT INTO village_upkeep VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,now());
-        return last!=0 && age>=0;
+        boolean due=last!=0 && age>=0;
+        update("INSERT INTO village_upkeep VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET last=excluded.last",pool,
+            due ? periodStart(last,age,periodSeconds) : now());
+        return due;
     }
     /** 0 for a settlement whose clock has not started. */
     long lastUpkeep(String pool) throws SQLException {

@@ -133,7 +133,7 @@ class StorageCapTest {
         village(null,Map.of("COBBLESTONE",400,"OAK_LOG",368,"WHEAT",384));
         var engine=engine(HARD);
         change(()->{engine.afterRaid(db,POOL);return null;});
-        assertEquals(512,engine.goals(db,POOL).get("OAK_LOG"),"the wish itself is above the limit of 384");
+        assertEquals(384,engine.goals(db,POOL).get("OAK_LOG"),"twice the usual 256 would not fit");
         for (int i=0;i<40;i++) {
             for (var card:db.board(0,POOL)) fill(card,"a");
             tick(engine);
@@ -176,6 +176,81 @@ class StorageCapTest {
     }
     private String special(OrderEngine engine) throws Exception {
         return engine.personalOffers(db,POOL,"friend",PERSONAL).stream().filter(OrderEngine.Offer::special).findFirst().orElseThrow().spec().itemKey();
+    }
+
+    /** Half of a goal of 2000 is above the limit, and the settlement once lived on without ever asking for anything. */
+    @Test void aGoalAboveTheLimitDoesNotFreezeTheSettlement() throws Exception {
+        village(null,Map.of("COBBLESTONE",1500,"OAK_LOG",1500,"WHEAT",1500));
+        var large=CATALOG.stream().map(c->new OrderRotation.Candidate(c.id(),c.spec(),2000)).toList();
+        var engine=new OrderEngine(new OrderRotation("system",2,large,NO_INCOME,0,300,DAILY),OrderEngine.Tuning.NONE,Project.NONE,CAP);
+        int cards=0;
+        for (int day=0;day<60;day++) {
+            tick(engine);
+            for (var card:db.board(0,POOL)) { fill(card,"a"); cards++; }
+            time.now+=DAY;
+        }
+        assertTrue(cards>40,cards+" cards");
+        for (var item:List.of("COBBLESTONE","OAK_LOG","WHEAT")) {
+            var room=engine.room(db,POOL,item);
+            assertTrue(room.stock()+room.taken()<=room.limit(),item+" "+room);
+        }
+    }
+
+    @Test void theAdministratorsOrderHasToFitToo() throws Exception {
+        village(null,Map.of("OAK_LOG",300,"IRON_INGOT",48,"STONE",512));
+        var engine=engine(VillageLife.NONE);
+        var wood=new Spec("Деревина",Spec.Kind.SUPPLY,"OAK_LOG","","",128,"IRON_INGOT",16,168);
+        var error=assertThrows(IllegalArgumentException.class,()->change(()->engine.publish(db,POOL,wood)));
+        assertEquals("Замовлення просить 128. У склад вміститься ще щонайбільше 84 (зараз 300/384).",error.getMessage());
+        assertEquals(48,db.quantity(FUND,"IRON_INGOT"),"nothing was reserved");
+        assertTrue(db.board(0,POOL).isEmpty());
+        long id=change(()->engine.publish(db,POOL,wood.resized("Деревина",84,"IRON_INGOT",16,168)));
+        fill(db.order(id),"a");
+        assertEquals(384,db.quantity(FUND,"OAK_LOG"));
+        var tools=new Spec("Кирки",Spec.Kind.CRAFT,"IRON_PICKAXE","","",4,"IRON_INGOT",16,168);
+        change(()->engine.publish(db,POOL,tools));
+        var haul=new Spec("Камінь",Spec.Kind.DELIVER,"STONE","world,0,64,0","world,200,64,0",64,"IRON_INGOT",16,1);
+        change(()->engine.publish(db,POOL,haul));
+        assertEquals(new OrderStore.Room(512,448,64),engine.room(db,POOL,"STONE"),"cargo from a full store takes no more room");
+        time.now+=3600;
+        assertEquals(0,engine.room(db,POOL,"STONE").free(),"the term is over, but the cargo has not come back yet");
+        change(()->{db.expire();return null;});
+        assertEquals(512,db.quantity(FUND,"STONE"));
+    }
+
+    @Test void theWorkshopHasRoomForItsBatches() throws Exception {
+        village(VillageTrade.TAIGA,Map.of("SPRUCE_LOG",64));
+        var big=new OrderRotation.Recipe("spruce_planks","SPRUCE_LOG",64,"SPRUCE_PLANKS",256);
+        var engine=new OrderEngine(new OrderRotation("system",2,CATALOG,NO_INCOME,0,300,OrderRotation.Upkeep.NONE,big,
+            OrderRotation.plankTradeFor(big,16),VillageLife.NONE),OrderEngine.Tuning.NONE,Project.NONE,CAP);
+        assertEquals(512,engine.storageLimit(db,POOL,"SPRUCE_PLANKS"));
+        assertEquals(256,engine.storageLimit(db,POOL,"SPRUCE_LOG"));
+        donate(engine,"SPRUCE_PLANKS",255);
+        tick(engine);
+        assertNotNull(db.pendingBatch(POOL));
+        refuse(engine,"SPRUCE_PLANKS",2,"щонайбільше 1");
+        time.now+=300;
+        change(()->{db.finishBatches();return null;});
+        assertEquals(1,engine.room(db,POOL,"SPRUCE_PLANKS").free());
+        assertEquals(511,db.quantity(FUND,"SPRUCE_PLANKS")+db.reservedRewards(POOL,"SPRUCE_PLANKS",false),"with what the exchange card pays");
+    }
+
+    @Test void localPurchasesStopAtTheLimitAndGoOnWhenThereIsRoom() throws Exception {
+        village(VillageTrade.PLAINS,Map.of("COBBLESTONE",300,"OAK_LOG",128,"WHEAT",64));
+        var engine=engine(VillageLife.NONE,NO_INCOME,DAILY,Project.NONE,new OrderStore.StorageCap(16,Map.of("COBBLESTONE",512,"OAK_LOG",384,"WHEAT",384)));
+        int bought=0;
+        for (int day=0;day<12;day++) {
+            for (int i=0;i<4;i++) {
+                tick(engine);
+                for (var card:db.board(0,POOL)) if (db.regionalOrder(card.id())) {
+                    if (card.spec().itemKey().equals("CARROT")) bought+=card.spec().goal();
+                    fill(card,"a");
+                }
+                assertTrue(db.quantity(FUND,"CARROT")<=16,"carrots "+db.quantity(FUND,"CARROT"));
+            }
+            time.now+=DAY;
+        }
+        assertTrue(bought>16,"the village goes on buying what it uses up: "+bought);
     }
 
     @Test void onlyASettlementWithAnUnfinishedStorehouseCanExpand() throws Exception {
