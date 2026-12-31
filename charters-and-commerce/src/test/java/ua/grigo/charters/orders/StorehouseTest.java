@@ -503,7 +503,7 @@ class StorehouseTest {
         var limitedEngine = new OrderEngine(rotation, OrderEngine.Tuning.NONE, SMALL, cap);
 
         assertEquals(120, limitedEngine.storageLimit(db, POOL, "WHEAT"));
-        assertEquals(20, limitedEngine.storageSpace(db, POOL, "WHEAT"));
+        assertEquals(20, limitedEngine.room(db, POOL, "WHEAT").free());
 
         change(() -> { db.resolve(db.prepare("donor", "WHEAT", 200), true); return null; });
         var over = assertThrows(IllegalArgumentException.class,
@@ -532,7 +532,7 @@ class StorehouseTest {
         assertTrue(site().done(), "granary is complete");
         assertEquals(180, limitedEngine.storageLimit(db, POOL, "WHEAT"), "+50% bonus from finished granary");
         // Stage 1 (32 cobblestone) paid 16 wheat from the fund, leaving 104/180 wheat -> 76 free space.
-        assertEquals(76, limitedEngine.storageSpace(db, POOL, "WHEAT"));
+        assertEquals(76, limitedEngine.room(db, POOL, "WHEAT").free());
 
         // With 104/180 wheat in stock, personal offers allow <=76 (e.g. 32), and once full (180/180) skip wheat.
         var offersWithRoom = limitedEngine.personalOffers(db, POOL, "p", personalRules);

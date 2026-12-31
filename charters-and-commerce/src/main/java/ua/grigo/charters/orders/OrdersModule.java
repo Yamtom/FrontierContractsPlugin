@@ -1657,33 +1657,28 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         runRead(p,()->{
             var fundRows=store.wallet(OrderStore.fund(pool));
             var personalRows=store.wallet(actor).stream().filter(row->!Book.is(row.item())).toList();
-            var limits=new HashMap<String,Integer>();
-            for (var row:fundRows) limits.put(row.item(),engine.storageLimit(store,pool,row.item()));
-            for (var row:personalRows) limits.computeIfAbsent(row.item(),k->{
-                try { return engine.storageLimit(store,pool,k); } catch (java.sql.SQLException ex) { throw new RuntimeException(ex); }
-            });
-            var site=project.enabled() ? store.project(pool,Project.STOREHOUSE) : null;
-            boolean granaryExpanded=project.enabled() && project.stockBonusPercent()>0 && site!=null && site.done();
+            var rooms=new HashMap<String,OrderStore.Room>();
+            for (var row:fundRows) rooms.put(row.item(),engine.room(store,pool,row.item()));
+            for (var row:personalRows.stream().skip(page*27L).limit(27).toList())
+                if (!rooms.containsKey(row.item())) rooms.put(row.item(),engine.room(store,pool,row.item()));
             return new FundView(fundRows,personalRows,store.consumed(pool),
-                engine.needs(store,pool),engine.nextUse(store,pool),limits,granaryExpanded);
+                engine.needs(store,pool),engine.nextUse(store,pool),rooms,engine.expanded(store,pool),engine.canExpand(store,pool));
         }, view->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Запаси й пожертви",36);
             var stock=new ArrayList<Component>();
-            var stockByItem=new HashMap<String,Long>();
-            for (var row:view.stock()) stockByItem.put(row.item(),row.quantity());
             stock.add(label(Component.text("Вільні запаси фонду")));
             if (p.hasPermission("orders.admin")) stock.add(line("ID: "+pool,NamedTextColor.DARK_GRAY));
-            if (view.granaryExpanded()) stock.add(line("Комора розширює склад (+"+project.stockBonusPercent()+"%)",NamedTextColor.GREEN));
+            if (view.expanded()) stock.add(line("«"+project.title()+"» розширює склад (+"+project.stockBonusPercent()+"%)",NamedTextColor.GREEN));
             if (view.stock().isEmpty()) stock.add(line("Вільних запасів немає.",NamedTextColor.GRAY));
             // What the settlement is about to use up comes first, so that a long list does not hide it.
             var needs=view.nextUse()>0?view.needs():Map.<String,Integer>of();
             view.stock().stream().sorted(Comparator.comparing(row->!needs.containsKey(row.item()))).limit(10).forEach(row->{
-                int limit=view.limits().getOrDefault(row.item(),0);
+                var room=view.rooms().get(row.item());
                 var text=line("",NamedTextColor.GRAY).append(itemCount(Templates.material(row.item()),row.quantity()));
-                if (limit>0) text=text.append(line(" / "+limit,NamedTextColor.DARK_GRAY));
-                if (limit>0 && row.quantity()>=limit) text=text.append(line(" · ПОВНИЙ",NamedTextColor.RED));
-                else if (needs.containsKey(row.item())) text=text.append(line(" · піде "+needs.get(row.item()),NamedTextColor.YELLOW));
+                if (room.limit()>0) text=text.append(line(" / "+room.limit(),NamedTextColor.DARK_GRAY));
+                if (room.limit()>0 && room.stock()>=room.limit()) text=text.append(line(" · ПОВНИЙ",NamedTextColor.RED));
+                if (needs.containsKey(row.item())) text=text.append(line(" · піде "+needs.get(row.item()),NamedTextColor.YELLOW));
                 stock.add(text);
             });
             if (view.stock().size()>10) stock.add(line("Ще видів: "+(view.stock().size()-10),NamedTextColor.GRAY));
@@ -1698,20 +1693,18 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             for (int i=0;i<27 && page*27+i<view.personal().size();i++) {
                 var row=view.personal().get(page*27+i);
                 var item=Templates.material(row.item());
-                int limit=view.limits().getOrDefault(row.item(),0);
-                long stockQty=stockByItem.getOrDefault(row.item(),0L);
-                long space=limit>0 ? Math.max(0L,limit-stockQty) : Long.MAX_VALUE;
+                var room=view.rooms().get(row.item());
                 var lore=new ArrayList<Component>();
                 lore.add(label(itemCount(item,row.quantity())));
-                if (limit>0 && space<=0) {
-                    lore.add(line("Склад заповнений ("+stockQty+"/"+limit+")",NamedTextColor.RED));
-                    if (!view.granaryExpanded() && project.enabled() && project.stockBonusPercent()>0)
-                        lore.add(line("Збудуйте Комору, щоб розширити склад",NamedTextColor.GRAY));
-                    menu.button(i,item,lore,()->p.sendMessage(Component.text("Склад поселення для ",NamedTextColor.RED)
-                        .append(itemName(item)).append(Component.text(" вже заповнений ("+stockQty+"/"+limit+").",NamedTextColor.RED))));
+                if (room.limit()>0) lore.add(line("На складі: "+room.stock()+" / "+room.limit(),NamedTextColor.GRAY));
+                if (room.limit()>0 && room.taken()>0) lore.add(line("Під відкриті замовлення: "+room.taken(),NamedTextColor.GRAY));
+                if (room.free()<=0) {
+                    lore.add(line(room.stock()>=room.limit() ? "Склад заповнений" : "Вільного місця немає",NamedTextColor.RED));
+                    if (view.canExpand()) lore.add(line("Збудуйте «"+project.title()+"», щоб розширити склад",NamedTextColor.GRAY));
+                    menu.button(i,item,lore,()->p.sendMessage(Component.text(room.refusal(),NamedTextColor.RED)));
                 } else {
-                    int max=(int)Math.min(Math.min(Integer.MAX_VALUE,row.quantity()),space);
-                    if (limit>0) lore.add(line("Вільне місце на складі: "+space+" (до "+limit+")",NamedTextColor.GRAY));
+                    int max=(int)Math.min(Math.min(Integer.MAX_VALUE,row.quantity()),room.free());
+                    if (room.limit()>0) lore.add(line("Вільне місце: "+room.free(),NamedTextColor.GREEN));
                     lore.add(line("Пожертвувати: нагороди не буде",NamedTextColor.RED));
                     menu.button(i,item,lore,()->
                         quantity(p,"Пожертвувати",item,max,1,"Це подарунок фонду, нагороди не буде",n->run(p,()->{
@@ -1735,7 +1728,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private record FundView(List<OrderStore.Balance> stock,List<OrderStore.Balance> personal,
                             List<OrderStore.Balance> used,Map<String,Integer> needs,long nextUse,
-                            Map<String,Integer> limits,boolean granaryExpanded) {}
+                            Map<String,OrderStore.Room> rooms,boolean expanded,boolean canExpand) {}
 
     private void openSettlementBoard(Player p,String pool, Map<String,Integer> starterStock) {
         String viewer=actor(p);

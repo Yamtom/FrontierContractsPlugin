@@ -158,15 +158,20 @@ final class Templates {
     }
 
     static OrderStore.StorageCap storage(ConfigurationSection config) {
-        var s = configuredSection(config,config.getRoot().getDefaults(),"orders.storage");
-        if (s == null || !s.getBoolean("enabled", true)) return OrderStore.StorageCap.UNLIMITED;
-        int defaultCap = s.isSet("default-cap") ? between(s, "default-cap", 0, 100000) : 0;
+        String path = "orders.storage";
+        var defaults = config.getRoot().getDefaults();
+        // A limit that quietly disappears because of a slip in the file would open the store to every farm.
+        for (String each : List.of(path, path+".items"))
+            if (config.isSet(each) && !config.isConfigurationSection(each))
+                throw new IllegalArgumentException("Перевірте "+each+": тут має бути розділ із ключами.");
+        var s = configuredSection(config,defaults,path);
+        if (s == null || !s.getBoolean("enabled")) return OrderStore.StorageCap.UNLIMITED;
         var items = new TreeMap<String,Integer>();
-        var list = s.getConfigurationSection("items");
+        var list = configuredSection(config,defaults,path+".items");
         if (list != null) for (String key : list.getKeys(false)) {
             items.put(material(key).name(), between(list, key, 1, 100000));
         }
-        return new OrderStore.StorageCap(defaultCap, items);
+        return new OrderStore.StorageCap(between(s, "default-cap", 0, 100000), items);
     }
 
     /** Every material needs a stock goal, because its card names the price. */

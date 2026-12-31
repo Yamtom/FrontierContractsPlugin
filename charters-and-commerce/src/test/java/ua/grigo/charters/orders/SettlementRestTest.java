@@ -143,6 +143,14 @@ class SettlementRestTest {
         assertTrue(db.board(0,FAR).stream().anyMatch(o->o.id()>wheat.id()));
     }
 
+    @Test void whatIsTakenFromTheFundWakesTheSettlement() throws Exception {
+        village(FAR,VillageTrade.DESERT,Map.of("COBBLESTONE",128,"OAK_LOG",128,"WHEAT",64,"CACTUS",32));
+        fallAsleep();
+        db.transaction(()->db.publish(FAR,new Spec("Сходи",Spec.Kind.CRAFT,"OAK_STAIRS","","",8,"OAK_LOG",64,24)));
+        assertEquals(1,passAfter(5));
+        assertEquals("OAK_LOG",db.board(0,FAR).stream().filter(o->o.spec().kind()==Spec.Kind.SUPPLY).findFirst().orElseThrow().spec().itemKey());
+    }
+
     @Test void aFinishedBatchPaysInTheSamePass() throws Exception {
         engine=engine(new OrderEngine.Pace(60,CHECK));
         village(FAR,VillageTrade.TAIGA,Map.of("SPRUCE_LOG",4));

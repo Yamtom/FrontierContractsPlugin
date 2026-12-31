@@ -1273,14 +1273,28 @@ final class OrderStore implements AutoCloseable {
     void fund(String actor,String pool,String item,int n) throws SQLException {
         fund(actor,pool,item,n,0);
     }
+    /**
+     * Room for one material. limit 0 means unlimited. taken is what open cards and a running batch may still bring
+     * into the fund or give back to it, so that no card can lift the stock over the limit later.
+     */
+    record Room(int limit,long stock,long taken) {
+        long free() { return limit<=0 ? Long.MAX_VALUE : Math.max(0,limit-stock-taken); }
+        /** Why nothing or not everything fits. */
+        String refusal() {
+            String now=stock+"/"+limit;
+            if (stock>=limit) return "Склад цього поселення для цього матеріалу вже заповнений ("+now+").";
+            if (free()<=0) return "На складі зараз "+now+", а решту місця зайнято відкритими замовленнями ("+taken+").";
+            return "У склад вміститься ще щонайбільше "+free()+" (зараз "+now+(taken>0 ? ", під замовлення зайнято "+taken : "")+").";
+        }
+    }
+    Room room(String pool,String item,int limit) throws SQLException {
+        long stock=quantity(fund(pool),item);
+        return new Room(limit,stock,projectedStock(pool,item,0)-stock+reservedRewards(pool,item,false));
+    }
     void fund(String actor,String pool,String item,int n,int capacity) throws SQLException {
         positive(n);
-        if (capacity>0) {
-            long current=quantity(fund(pool),item);
-            long free=capacity-current;
-            require(free>0,"Склад цього поселення для цього матеріалу вже заповнений ("+current+"/"+capacity+").");
-            require(n<=free,"У склад вміститься ще щонайбільше "+free+" (зараз "+current+"/"+capacity+").");
-        }
+        var room=room(pool,item,capacity);
+        require(n<=room.free(),room.refusal());
         debit(actor,item,n);
         credit(fund(pool),item,n);
     }

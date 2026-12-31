@@ -204,26 +204,36 @@ final class OrderEngine {
     int storageLimit(OrderStore store,String pool,String item) throws SQLException {
         return storage.limit(item,capacity(store,pool));
     }
-    /** Remaining room before hitting the hard stock capacity; Long.MAX_VALUE if unlimited. */
-    long storageSpace(OrderStore store,String pool,String item) throws SQLException {
-        int lim=storageLimit(store,pool,item);
-        return lim<=0 ? Long.MAX_VALUE : Math.max(0L,lim-store.quantity(OrderStore.fund(pool),item));
+    OrderStore.Room room(OrderStore store,String pool,String item) throws SQLException {
+        return store.room(pool,item,storageLimit(store,pool,item));
+    }
+    boolean expanded(OrderStore store,String pool) throws SQLException { return project.enabled() && capacity(store,pool)>100; }
+    /** A storehouse would raise the limits here: this settlement has one to build and has not finished it. */
+    boolean canExpand(OrderStore store,String pool) throws SQLException {
+        if (!project.enabled() || project.stockBonusPercent()<=0) return false;
+        var site=store.project(pool,Project.STOREHOUSE);
+        return site!=null && !site.done();
     }
 
     /** Income above the demand would put back everything the settlement uses up, and it would never ask again. */
     private OrderRotation.Income incomeUpToDemand(OrderStore store,String pool) throws SQLException {
         var income=plan.income();
-        if (plan.upkeep().periodSeconds()<=0) return income;
+        boolean living=plan.upkeep().periodSeconds()>0;
+        if (!living && !storage.enabled()) return income;
         var moods=moods(store,pool);
         int capacity=capacity(store,pool);
-        var items=new HashMap<>(income.items());
-        items.replaceAll((item,stock)->{
-            int cap=(int)((long)stock.cap()*capacity/100);
-            int hardCap=storage.limit(item,capacity);
-            if (hardCap>0) cap=Math.min(cap,hardCap);
-            int goal=plan.candidates().stream().filter(c->c.spec().itemKey().equals(item)).mapToInt(c->demand(moods,capacity,c)).max().orElse(cap);
-            return new OrderRotation.Stock(stock.amount(),Math.min(cap,goal));
-        });
+        var items=new HashMap<String,OrderRotation.Stock>();
+        for (var entry:income.items().entrySet()) {
+            String item=entry.getKey();
+            int cap=entry.getValue().cap();
+            if (living) {
+                int grown=(int)((long)cap*capacity/100);
+                cap=Math.min(grown,plan.candidates().stream().filter(c->c.spec().itemKey().equals(item)).mapToInt(c->demand(moods,capacity,c)).max().orElse(grown));
+            }
+            var room=store.room(pool,item,storage.limit(item,capacity));
+            if (room.limit()>0) cap=(int)Math.min(cap,room.stock()+room.free());
+            items.put(item,new OrderRotation.Stock(entry.getValue().amount(),cap));
+        }
         return new OrderRotation.Income(income.periodSeconds(),items);
     }
 
@@ -383,8 +393,13 @@ final class OrderEngine {
             long missing=demand-store.projectedStock(pool,item,stale==null?0:stale.id());
             if (stale!=null && item.equals(stale.spec().reward())) missing-=stale.spec().amount();
             long last=store.lastRotationOrder(pool,candidate.id());
-            seen.add(new Assessment(candidate,demand,missing,candidate.regional()?100:tempo(store,pool,candidate.id()),
-                candidate.regional()?VillageLife.Need.USUAL:plan.life().need(moods,item,(double)missing/demand),
+            var need=candidate.regional()?VillageLife.Need.USUAL:plan.life().need(moods,item,(double)missing/demand);
+            int limit=storage.limit(item,capacity);
+            // A raid may want more than the storehouse holds. The need stays as pressing, only the card gets smaller.
+            // The workshop's fixed exchange goes on, or a full store would leave it without work.
+            if (limit>0 && !candidate.regional())
+                missing=Math.min(missing,limit-store.projectedStock(pool,item,stale==null?0:stale.id())-store.reservedRewards(pool,item,false));
+            seen.add(new Assessment(candidate,demand,missing,candidate.regional()?100:tempo(store,pool,candidate.id()),need,
                 last,last!=0 && store.order(last).state().equals("OPEN")));
         }
         seen.sort(ORDER);
@@ -456,8 +471,7 @@ final class OrderEngine {
         if (!store.askedRecently(pool,actor,false,rules.everySeconds())) {
             offer: for (int goal = size; goal >= 8; goal /= 2) for (var c : wanted) {
                 var spec = c.spec();
-                int hardCap = storage.limit(spec.itemKey(), capacity);
-                if (hardCap > 0 && store.projectedStock(pool, spec.itemKey(), 0) + goal > hardCap) continue;
+                if (store.room(pool,spec.itemKey(),storage.limit(spec.itemKey(),capacity)).free() < goal) continue;
                 int bonus = shortage.get(c.id())>=0.75 ? OrderRotation.Personal.at(rules.bonusPercent(),rank) : 0;
                 int amount = (int)((long)goal*spec.amount()*(100+bonus)/(spec.goal()*100L));
                 if (amount < 1 || amount > store.personalBudget(pool,spec.reward(),rules.reservePercent())) continue;
@@ -469,9 +483,17 @@ final class OrderEngine {
         int amount = OrderRotation.Personal.at(rules.specialAmounts(),rank);
         if (amount < 1 || store.askedRecently(pool,actor,true,rules.specialEverySeconds())) return offers;
         if (!rules.specialItems().isEmpty()) {
-            long count = store.specialCount(pool, actor);
-            var item = rules.specialItems().get((int) Math.floorMod(count, rules.specialItems().size()));
+            int kinds = rules.specialItems().size(), first = (int) Math.floorMod(store.specialCount(pool, actor), (long) kinds);
             int scale = Math.max(1, rank - rules.specialRank() + 1);
+            var item = rules.specialItems().get(first);
+            // The next thing on the list if there is no room for this one. With no room at all the request still stands:
+            // other people's gifts must not take a player's weekly request away.
+            for (int i=0;i<kinds;i++) {
+                var other = rules.specialItems().get((first+i)%kinds);
+                if (store.room(pool,other.target(),storage.limit(other.target(),capacity)).free() < (long) other.goal()*scale) continue;
+                item = other;
+                break;
+            }
             offers.add(new Offer(true, new Spec("Прохання старости: " + item.title(), Spec.Kind.SUPPLY,
                 item.target(), "", "", item.goal() * scale, rules.specialReward(), amount, hours,false,item.reason())));
         } else {
