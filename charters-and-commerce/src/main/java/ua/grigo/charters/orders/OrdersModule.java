@@ -108,6 +108,57 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             for(var p:Bukkit.getOnlinePlayers()) if(!preview(p)) lead(p);
         },20,20);
+        // Відкриті села на BlueMap (без спойлерів і без форс-завантаження чанків)
+        plugin.getServer().getScheduler().runTaskLater(plugin,this::syncBlueMapVillages,60L);
+        plugin.getServer().getScheduler().runTaskTimer(plugin,this::syncBlueMapVillages,20L*300,20L*300);
+    }
+
+    private void syncBlueMapVillages() {
+        if (!plugin.getServer().getPluginManager().isPluginEnabled("BlueMap")) return;
+        submitRead(()->{
+            var pools=store.settlements();
+            var pins=new ArrayList<BlueMapVillages.VillagePin>(pools.size());
+            var taken=new java.util.HashSet<String>(villageNames.values());
+            var script=services.scriptorium();
+            for (String pool:pools) {
+                if (BlueMapVillages.decodePool(pool)==null) continue;
+                var trade=store.villageTrade(pool);
+                String name=plugin.getConfig().getString("orders.village-names."+pool);
+                if (name==null || name.isBlank()) name=villageNames.get(pool);
+                if (name==null || name.isBlank()) {
+                    name=VillageNames.generate(pool,new VillageNames.Context(
+                        trade!=null?trade:VillageTrade.PLAINS,
+                        VillageNames.Terrain.OPEN,
+                        VillageNames.Landmark.NONE),taken);
+                }
+                taken.add(name);
+                String biomeLabel=trade!=null?trade.biomeLabel():"Невідомий біом";
+                String schoolTitle=null, schoolSummary=null;
+                int used=0, max=0;
+                if (script!=null) {
+                    max=script.slots();
+                    used=(int)store.booksInUse(pool);
+                    if (trade!=null) {
+                        var sp=script.specialty(trade);
+                        if (sp!=null) { schoolTitle=sp.title(); schoolSummary=sp.summary(); }
+                    }
+                }
+                String granary="Ще не будується";
+                if (project.enabled()) {
+                    var site=store.project(pool,Project.STOREHOUSE);
+                    if (site!=null && site.done()) {
+                        granary="Збудовано (+"+project.stockBonusPercent()+"% складу)";
+                    } else if (site!=null && (site.stage()>0 || !store.contributors(site.id()).isEmpty())) {
+                        granary="Будується: етап "+(site.stage()+1)+" із "+project.stages().size();
+                    }
+                }
+                pins.add(new BlueMapVillages.VillagePin(pool,name,biomeLabel,schoolTitle,schoolSummary,used,max,granary));
+            }
+            return pins;
+        },pins->{
+            int n=BlueMapVillages.syncMarkers(pins,plugin.getLogger());
+            if (n>0) plugin.getLogger().info("[BlueMapVillages] Оновлено відкритих сіл на мапі: "+n);
+        },this::logFailure);
     }
     private Void refreshOrders() throws java.sql.SQLException {
         store.expire();
@@ -1740,7 +1791,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             engine.wake(store,pool);
             store.visit(viewer,pool);
             return pool;
-        },id->{if(p.isOnline())list(p,0,id);});
+        },id->{
+            if (id!=null && id.startsWith("v-")) syncBlueMapVillages();
+            if(p.isOnline())list(p,0,id);
+        });
     }
 
     /** Queued ahead of whatever is about to be shown, so nobody reads the board of a settlement that is behind. null means all of them. */
