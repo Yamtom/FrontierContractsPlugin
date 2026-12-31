@@ -49,8 +49,10 @@ class BlueMapVillagesTest {
             "Школа господарів і ремесла",
             "Інструменти & лагодження",
             3, 8,
-            "Збудовано (+50% складу)"
+            "Збудовано (+50% складу)",
+            true
         );
+        assertEquals("assets/ymc-village-granary.svg", pin.iconAddress());
         String html = BlueMapVillages.formatDetailHtml(pin);
         assertTrue(html.contains("<b>Ясенпілля &lt;Тест&gt;</b>"));
         assertTrue(html.contains("Біом: Рівнина"));
@@ -63,8 +65,10 @@ class BlueMapVillagesTest {
             "Тихдолина",
             "Тайга",
             null, null, 0, 8,
-            "Будується: етап 2 із 3"
+            "Будується: етап 2 із 3",
+            false
         );
+        assertEquals("assets/ymc-village.svg", wipPin.iconAddress());
         String wipHtml = BlueMapVillages.formatDetailHtml(wipPin);
         assertTrue(wipHtml.contains("Скрипторій: 0/8 книг"));
         assertTrue(wipHtml.contains("Комора: Будується: етап 2 із 3"));

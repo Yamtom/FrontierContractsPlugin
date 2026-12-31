@@ -28,7 +28,11 @@ final class BlueMapVillages {
 
     record VillagePin(String pool, String name, String biomeLabel,
                       String schoolTitle, String schoolSummary,
-                      int booksUsed, int booksMax, String granaryStatus) {}
+                      int booksUsed, int booksMax, String granaryStatus, boolean granaryDone) {
+        String iconAddress() {
+            return granaryDone ? "assets/ymc-village-granary.svg" : "assets/ymc-village.svg";
+        }
+    }
 
     private BlueMapVillages() {}
 
@@ -113,6 +117,7 @@ final class BlueMapVillages {
             Constructor<?> vecCtor = vecClass.getConstructor(double.class, double.class, double.class);
             Constructor<?> poiCtor = poiClass.getConstructor(String.class, vecClass);
             Method setDetail = poiClass.getMethod("setDetail", String.class);
+            Method setIcon = poiClass.getMethod("setIcon", String.class, int.class, int.class);
             Class<?> markerInterface = Class.forName("de.bluecolored.bluemap.api.markers.Marker", true, cl);
             Method putMarker = markerSetClass.getMethod("put", String.class, markerInterface);
             Method getWorld = apiClass.getMethod("getWorld", Object.class);
@@ -141,6 +146,7 @@ final class BlueMapVillages {
 
                     Object marker = poiCtor.newInstance(pin.name(), pos);
                     setDetail.invoke(marker, formatDetailHtml(pin));
+                    setIcon.invoke(marker, pin.iconAddress(), 16, 36);
                     putMarker.invoke(markerSet, pin.pool(), marker);
                     totalPlaced++;
                 }

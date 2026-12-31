@@ -144,15 +144,17 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     }
                 }
                 String granary="Ще не будується";
+                boolean granaryDone=false;
                 if (project.enabled()) {
                     var site=store.project(pool,Project.STOREHOUSE);
                     if (site!=null && site.done()) {
                         granary="Збудовано (+"+project.stockBonusPercent()+"% складу)";
+                        granaryDone=true;
                     } else if (site!=null && (site.stage()>0 || !store.contributors(site.id()).isEmpty())) {
                         granary="Будується: етап "+(site.stage()+1)+" із "+project.stages().size();
                     }
                 }
-                pins.add(new BlueMapVillages.VillagePin(pool,name,biomeLabel,schoolTitle,schoolSummary,used,max,granary));
+                pins.add(new BlueMapVillages.VillagePin(pool,name,biomeLabel,schoolTitle,schoolSummary,used,max,granary,granaryDone));
             }
             return pins;
         },pins->{
