@@ -290,6 +290,22 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS project_orders(order_id INTEGER PRIMARY KEY REFERENCES orders,project_id INTEGER NOT NULL REFERENCES projects)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS orders_by_project ON project_orders(project_id)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS project_notices(actor TEXT NOT NULL,project_id INTEGER NOT NULL REFERENCES projects,stage INTEGER NOT NULL,PRIMARY KEY(actor,project_id,stage))");
+            // lacking is what stops the service, '' while it works; told is the last change players were told about.
+            // No foreign key: a server that goes back to 0.3.6 must still be able to move a settlement.
+            s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS service_states(
+                    pool TEXT NOT NULL,
+                    service TEXT NOT NULL,
+                    lacking TEXT NOT NULL,
+                    why TEXT NOT NULL,
+                    since INTEGER NOT NULL,
+                    told INTEGER NOT NULL,
+                    launched INTEGER NOT NULL,
+                    PRIMARY KEY(pool,service))
+                """);
+            // knows is what this player believes. There is news for them whenever it differs from service_states.told.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS service_news(actor TEXT NOT NULL,pool TEXT NOT NULL,service TEXT NOT NULL,knows INTEGER NOT NULL,PRIMARY KEY(actor,pool,service))");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS service_news_by_service ON service_news(pool,service)");
             // Filled only while an administrator measures a playtest round.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
@@ -968,6 +984,8 @@ final class OrderStore implements AutoCloseable {
         update("INSERT OR IGNORE INTO village_raid SELECT ?,until FROM village_raid WHERE pool=?",pool,old);
         update("DELETE FROM village_raid WHERE pool=?",old);
         adoptProjects(old,pool);
+        update("DELETE FROM service_states WHERE pool=?",old);
+        update("DELETE FROM service_news WHERE pool=?",old);
         update("DELETE FROM settlement_funds WHERE pool=?",old);
     }
     boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
@@ -1164,6 +1182,90 @@ final class OrderStore implements AutoCloseable {
             result.add(job);
         }
         return result;
+    }
+
+    /** since: when it began to work or stopped. told: the last change players were told about. launched: it has worked before. */
+    record ServiceState(String lacking,String why,long since,boolean told,boolean launched) {
+        boolean works() { return lacking.isEmpty(); }
+    }
+    Map<String,ServiceState> serviceStates(String pool) throws SQLException {
+        var result=new HashMap<String,ServiceState>();
+        for (var row:query("SELECT * FROM service_states WHERE pool=?",r->Map.entry(r.getString("service"),new ServiceState(
+            r.getString("lacking"),r.getString("why"),r.getLong("since"),r.getBoolean("told"),r.getBoolean("launched"))),pool))
+            result.put(row.getKey(),row.getValue());
+        return result;
+    }
+    /** Settlements where a service has stopped or gone on and nobody has been told yet. */
+    Set<String> unsettledServices() throws SQLException {
+        return new HashSet<>(query("SELECT DISTINCT pool FROM service_states WHERE (lacking='')<>told",r->r.getString(1)));
+    }
+    /** Whether players know this service from earlier. A book is in the catalog only because copies of it were made. */
+    boolean serviceKnown(String pool,String service) throws SQLException {
+        return Book.is(service) || number("SELECT EXISTS(SELECT 1 FROM service_jobs WHERE pool=? AND service=?)",pool,service)!=0;
+    }
+    void saveService(String pool,String service,ServiceState state) throws SQLException {
+        update("INSERT OR REPLACE INTO service_states VALUES(?,?,?,?,?,?,?)",pool,service,state.lacking(),state.why(),state.since(),
+            state.told() ? 1 : 0,state.launched() ? 1 : 0);
+    }
+    void forgetService(String pool,String service) throws SQLException {
+        update("DELETE FROM service_states WHERE pool=? AND service=?",pool,service);
+        update("DELETE FROM service_news WHERE pool=? AND service=?",pool,service);
+    }
+    /**
+     * A pause concerns those who worked for this settlement or used the service lately. That it goes on again concerns
+     * only those who heard of the pause; the very first start concerns everybody again.
+     */
+    void tellService(String pool,String service,boolean works,boolean first,long seconds) throws SQLException {
+        if (works) update("DELETE FROM service_news WHERE pool=? AND service=? AND knows=1",pool,service);
+        if (works && !first) return;
+        long from=now()-seconds;
+        if (Book.is(service)) {
+            var book=Book.parse(service);
+            update("""
+                INSERT OR IGNORE INTO service_news SELECT DISTINCT actor,?,?,? FROM (
+                    SELECT actor FROM transcription_jobs WHERE pool=? AND enchantment_key=? AND level=? AND started_at>?
+                    UNION SELECT actor FROM settlement_samples WHERE pool=? AND enchantment_key=? AND level=? AND utc>?)
+                """,pool,service,works ? 0 : 1,pool,book.enchantment(),book.level(),from,pool,book.enchantment(),book.level(),from);
+        } else update("""
+            INSERT OR IGNORE INTO service_news SELECT DISTINCT actor,?,?,? FROM (
+                SELECT actor FROM ledger WHERE settlement_id=? AND utc>?
+                UNION SELECT actor FROM service_jobs WHERE pool=? AND service=? AND started_at>?)
+            """,pool,service,works ? 0 : 1,pool,from,pool,service,from);
+    }
+    private static final String WANTED="""
+        EXISTS(SELECT 1 FROM orders o WHERE o.pool=%s AND o.target=%s AND o.kind='SUPPLY' AND o.state='OPEN' AND o.ends>?
+            AND NOT EXISTS(SELECT 1 FROM personal p WHERE p.order_id=o.id)
+            AND NOT EXISTS(SELECT 1 FROM project_orders p WHERE p.order_id=o.id))
+        """;
+    /** Whether an order open to everybody would bring this item into the settlement's own stock. */
+    boolean wanted(String pool,String item) throws SQLException {
+        return number("SELECT "+WANTED.formatted("?","?"),pool,item,now())!=0;
+    }
+    /** lacking is "" when the service works. wanted: an order on the board would help. */
+    record ServiceNews(String pool,String service,String lacking,String why,boolean wanted) {
+        boolean works() { return lacking.isEmpty(); }
+    }
+    /** A change that has not settled yet would make the message false, so it waits. */
+    private static final String SERVICE_NEWS="""
+         FROM service_news n JOIN service_states s ON s.pool=n.pool AND s.service=n.service
+        WHERE n.actor=? AND n.knows<>s.told AND (s.lacking='')=s.told
+        """;
+    boolean hasServiceNews(String actor) throws SQLException {
+        return number("SELECT EXISTS(SELECT 1"+SERVICE_NEWS+")",actor)!=0;
+    }
+    List<String> newsPools(String actor) throws SQLException {
+        return query("SELECT DISTINCT n.pool"+SERVICE_NEWS,r->r.getString(1),actor);
+    }
+    /** What has changed since this player last heard, each change once. */
+    List<ServiceNews> takeServiceNews(String actor) throws SQLException {
+        var rows=query("SELECT s.pool,s.service,s.lacking,s.why,"+WANTED.formatted("s.pool","s.lacking")+SERVICE_NEWS
+            +" ORDER BY s.pool,s.told,s.since,s.service",
+            r->new ServiceNews(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getBoolean(5)),now(),actor);
+        for (var row:rows) {
+            if (row.works()) update("DELETE FROM service_news WHERE actor=? AND pool=? AND service=?",actor,row.pool(),row.service());
+            else update("UPDATE service_news SET knows=0 WHERE actor=? AND pool=? AND service=?",actor,row.pool(),row.service());
+        }
+        return rows;
     }
 
     /** Emeralds destroyed since the given time; an empty pool means every settlement. */

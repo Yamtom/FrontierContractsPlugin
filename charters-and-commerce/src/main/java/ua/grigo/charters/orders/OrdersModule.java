@@ -21,6 +21,7 @@ import org.bukkit.inventory.*;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -114,6 +115,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.finishTranscriptions();
         store.finishServices();
         engine.tick(store);
+        services.watch(store,engine,sharedPool());
         if (store.takePoolsChanged()) knownPools=store.poolIds(sharedPool());
         return null;
     }
@@ -149,14 +151,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         submitRead(work,ok,e->report(who,e));
     }
     private record PendingNotices(List<OrderStore.Notice> orders, List<OrderStore.WorkshopNotice> workshop,
-                                  List<OrderStore.Finished> work, List<OrderStore.ProjectNotice> building) {}
+                                  List<OrderStore.Finished> work, List<OrderStore.ProjectNotice> building,
+                                  List<OrderStore.ServiceNews> services) {}
     private void deliverNotices(Player p) {
         String actor=actor(p);
         submitRead(()->store.hasNotices(actor) || store.hasWorkshopNotices(actor) || store.hasFinishedWork(actor)
-                || store.hasProjectNotices(actor),has->{
+                || store.hasProjectNotices(actor) || services.news()!=null && store.hasServiceNews(actor),has->{
             if (!has || !p.isOnline()) return;
             submit(()->new PendingNotices(store.takeNotices(actor),store.takeWorkshopNotices(actor),store.claimFinishedWork(actor),
-                store.takeProjectNotices(actor)),pending->{
+                store.takeProjectNotices(actor),services.takeNews(store,engine,actor)),pending->{
                 if (!p.isOnline()) return;
                 for (var notice:pending.orders()) {
                     var o=notice.order();
@@ -186,8 +189,44 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         .append(Component.text(" Твій внесок: "+news.own()+" із "+project.total(news.last() ? news.stage() : project.stages().size())+".",NamedTextColor.GOLD)));
                 }
                 if (project.enabled() && !pending.building().isEmpty()) p.playSound(p.getLocation(),Sound.BLOCK_ANVIL_USE,0.5f,1.2f);
+                tellServices(p,pending.services());
             },this::logFailure);
         },this::logFailure);
+    }
+    /** One message per settlement: a raid may stop every craftsman at once. */
+    private void tellServices(Player p,List<OrderStore.ServiceNews> news) {
+        var byPool=new LinkedHashMap<String,List<OrderStore.ServiceNews>>();
+        for (var item:news) byPool.computeIfAbsent(item.pool(),unused->new ArrayList<>()).add(item);
+        byPool.forEach((pool,items)->{
+            var lines=new ArrayList<Component>();
+            lines.add(Component.text(poolDisplayName(pool)+" · Новини послуг",NamedTextColor.GOLD));
+            var stopped=items.stream().filter(item->!Book.is(item.service()) && !item.works()).toList();
+            for (var item:stopped) lines.add(goodNews(item));
+            if (!stopped.isEmpty()) lines.add(Component.text(
+                Services.advice(stopped.stream().anyMatch(OrderStore.ServiceNews::wanted)),NamedTextColor.GRAY));
+            for (var item:items) if (!Book.is(item.service()) && item.works()) lines.add(goodNews(item));
+            bookNews(lines,items,false,"Переписувач відклав перо, потрібен новий зразок",NamedTextColor.YELLOW);
+            bookNews(lines,items,true,"Скрипторій знову переписує",NamedTextColor.GREEN);
+            p.sendMessage(Component.join(JoinConfiguration.newlines(),lines));
+        });
+    }
+    /** Books share one line, however many of them there are. */
+    private static void bookNews(List<Component> lines,List<OrderStore.ServiceNews> items,boolean works,String said,NamedTextColor color) {
+        var names=items.stream().filter(item->Book.is(item.service()) && item.works()==works).map(item->Items.name(item.service())).toList();
+        if (!names.isEmpty()) lines.add(Component.text(said+": ",color)
+            .append(Component.join(JoinConfiguration.commas(true),names)).append(Component.text(".")));
+    }
+    /** What happened to a service, in the words of the settlement: a number would give the formula away. */
+    private Component goodNews(OrderStore.ServiceNews news) {
+        var color=news.works() ? NamedTextColor.GREEN : NamedTextColor.YELLOW;
+        var good=services.goods().stream().filter(g->g.id().equals(news.service())).findFirst().orElse(null);
+        String title=good==null ? news.service() : good.title();
+        if (news.works()) return Component.text(good==null || good.voice().working().isEmpty()
+            ? "«"+title+"»: робота йде." : good.voice().working()+".",color);
+        String said=good==null ? "" : good.voice().lacking().getOrDefault(news.lacking(),"");
+        var text=said.isEmpty() ? Component.text("«"+title+"»: робота стоїть, бракує вільного запасу: ",color)
+            .append(Items.name(news.lacking())).append(Component.text(".",color)) : Component.text(said+".",color);
+        return news.why().isEmpty() ? text : text.append(Component.text(" "+news.why()+".",NamedTextColor.GRAY));
     }
     private static Component itemName(Material item) { return Component.translatable(item.translationKey()); }
     private static Component itemCount(Material item,long n) { return itemName(item).append(Component.text(" × "+n)); }
@@ -1506,28 +1545,37 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private record Sampled(boolean first,OrderStore.Rank reached) {}
 
-    private record Counter(Map<String,Long> pending,Set<String> inStock) {}
+    private record Counter(Map<String,Long> pending,Map<String,Services.Condition> conditions) {}
     private void goods(Player p,String pool) {
         String actor=actor(p);
-        runRead(p,()->{
-            var inStock=new HashSet<String>();
-            for (var good:services.goods()) if (services.inStock(store,engine,pool,good)) inStock.add(good.id());
-            return new Counter(store.pendingWork(pool,actor),inStock);
-        },counter->{
+        wake(p,pool);
+        runRead(p,()->new Counter(store.pendingWork(pool,actor),services.conditions(store,engine,pool)),counter->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Послуги села",27);
             for (int i=0;i<services.goods().size();i++) {
                 var good=services.goods().get(i);
                 var ready=counter.pending().get(good.id());
-                boolean available=ready==null && counter.inStock().contains(good.id());
+                var condition=counter.conditions().get(good.id());
+                boolean available=ready==null && condition.state()!=Services.State.PAUSED;
                 var lines=goodLines(good);
-                lines.add(1,ready!=null ? line("Виконується · "+timeLeft(ready-Instant.now().getEpochSecond()),NamedTextColor.YELLOW)
-                    : available ? line("Доступно",NamedTextColor.GREEN) : line("Громаді бракує запасів",NamedTextColor.RED));
+                lines.addAll(1,ready!=null ? List.of(line("Виконується · "+timeLeft(ready-Instant.now().getEpochSecond()),NamedTextColor.YELLOW))
+                    : conditionLines(good,condition));
                 menu.button(i,Templates.material(good.output()),lines,available ? ()->orderGood(p,pool,good) : null);
             }
             menu.button(22,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             menu.open(p);
         });
+    }
+    private static List<Component> conditionLines(Services.Good good,Services.Condition condition) {
+        if (condition.state()==Services.State.WORKING) return List.of(line("Доступно",NamedTextColor.GREEN));
+        if (condition.state()==Services.State.LAST) return List.of(line("Доступно · запас добігає кінця",NamedTextColor.YELLOW));
+        var lines=new ArrayList<Component>();
+        String said=good.voice().lacking().getOrDefault(condition.item(),"");
+        lines.add(said.isEmpty() ? line("Робота стоїть, бракує вільного запасу: ",NamedTextColor.RED)
+            .append(Items.name(condition.item())) : line(said,NamedTextColor.RED));
+        if (!condition.why().isEmpty()) lines.add(line(condition.why(),NamedTextColor.GRAY));
+        lines.add(line(Services.advice(condition.wanted()),NamedTextColor.GRAY));
+        return lines;
     }
     private static Map<String,Integer> fee(Services.Good good) {
         return good.emeralds()>0 ? Map.of(Services.EMERALD,good.emeralds()) : Map.of();
@@ -1746,7 +1794,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     /** Queued ahead of whatever is about to be shown, so nobody reads the board of a settlement that is behind. null means all of them. */
     private void wake(Player p,String pool) {
         if (pool==null ? !engine.resting().isEmpty() : engine.rests(pool)) run(p,()->{
-            if (pool==null) engine.catchUp(store); else engine.wake(store,pool);
+            if (pool==null) services.catchUp(store,engine,sharedPool()); else engine.wake(store,pool);
             return null;
         },unused->{});
     }
