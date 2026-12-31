@@ -4,16 +4,18 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
  * The one place that decides what settlements ask for and what they use up. Each pass it observes a settlement
  * (stock, moods, who has been working, how its earlier requests ended), decides how many cards to show and how big
- * they are, and publishes them. It keeps no memory of its own: everything is read from the database, so a restart
- * changes nothing. All calls run inside the caller's transaction on the database thread.
+ * they are, and publishes them. Its decisions come from the database alone, so a restart changes nothing; it only
+ * remembers when it last looked at each settlement. All calls run inside the caller's transaction on the database thread.
  */
 final class OrderEngine {
     /**
@@ -23,6 +25,13 @@ final class OrderEngine {
     record Tuning(int memory, int tempoStep, int tempoMin, int tempoMax,
                   long crewSeconds, int playersPerSlot, int maxSlots) {
         static final Tuning NONE = new Tuning(0,0,100,100,0,0,0);
+    }
+    /**
+     * A settlement where nothing has moved for awakeSeconds rests: a pass looks at it once per checkSeconds, which is
+     * enough for daily income, upkeep and moods. checkSeconds 0 looks at every settlement every time.
+     */
+    record Pace(long awakeSeconds, long checkSeconds) {
+        static final Pace ALWAYS = new Pace(0,0);
     }
     record Offer(boolean special, Spec spec) {}
     /** One candidate as the engine sees it right now. missing leaves out what open orders and a running batch will bring. */
@@ -42,37 +51,65 @@ final class OrderEngine {
     private final Tuning tuning;
     private final Project project;
     private final OrderStore.StorageCap storage;
+    private final Pace pace;
+    private final Map<String,Long> looked=new HashMap<>();
+    private final Set<String> resting=new HashSet<>();
 
     OrderEngine(OrderRotation plan) { this(plan,Tuning.NONE); }
     OrderEngine(OrderRotation plan,Tuning tuning) { this(plan,tuning,Project.NONE); }
     OrderEngine(OrderRotation plan,Tuning tuning,Project project) { this(plan,tuning,project,OrderStore.StorageCap.UNLIMITED); }
-    OrderEngine(OrderRotation plan,Tuning tuning,Project project,OrderStore.StorageCap storage) {
+    OrderEngine(OrderRotation plan,Tuning tuning,Project project,OrderStore.StorageCap storage) { this(plan,tuning,project,storage,Pace.ALWAYS); }
+    OrderEngine(OrderRotation plan,Tuning tuning,Project project,OrderStore.StorageCap storage,Pace pace) {
         this.plan=plan;
         this.tuning=tuning;
         this.project=project;
         this.storage=storage==null?OrderStore.StorageCap.UNLIMITED:storage;
+        this.pace=pace;
     }
 
     static boolean isVillagePool(String pool) {
         return pool != null && pool.startsWith("v-");
     }
 
-    /** The regular pass over every known settlement. */
-    void tick(OrderStore store) throws SQLException {
+    /** The regular pass over every known settlement that is not resting. Returns how many it looked at. */
+    int tick(OrderStore store) throws SQLException {
+        // A finished batch wakes its village, so its payment is published in this very pass.
         store.finishBatches();
         if (!project.enabled()) store.pauseProjects();
-        if (plan.candidates().isEmpty()) return;
-        if (!plan.income().items().isEmpty()) {
-            var pools = new LinkedHashSet<>(store.settlements());
-            pools.add(plan.pool());
-            for (String each : pools) store.income(each,incomeUpToDemand(store,each));
+        if (plan.candidates().isEmpty()) return 0;
+        var pools = new LinkedHashSet<String>();
+        pools.add(plan.pool());
+        pools.addAll(store.settlements());
+        resting.clear();
+        for (String pool : pools) {
+            if (due(store,pool)) look(store,pool);
+            else resting.add(pool);
         }
-        rotateAndConsume(store,plan.pool());
-        for (String settlement : store.fundedSettlements()) {
-            if (!settlement.equals(plan.pool())) rotateAndConsume(store,settlement);
-        }
+        return pools.size()-resting.size();
+    }
+    /** Somebody is about to read this board: a resting settlement first catches up with what time has changed. */
+    void wake(OrderStore store,String pool) throws SQLException {
+        if (!pool.equals(plan.pool()) && !store.isSettlement(pool)) return;
+        store.stir(pool);
+        if (!resting.remove(pool)) return;
+        look(store,pool);
+        // The second look asks for what the first may have used up.
+        look(store,pool);
+    }
+    /** Those the latest pass left alone, for the administrator's overview. */
+    Set<String> resting() { return Set.copyOf(resting); }
+    private boolean due(OrderStore store,String pool) {
+        if (pace.checkSeconds()<=0 || store.stirredWithin(pool,pace.awakeSeconds())) return true;
+        Long last=looked.get(pool);
+        // A clock set back would otherwise leave the settlement asleep until the old time returns.
+        return last==null || store.time()-last>=pace.checkSeconds() || store.time()<last;
+    }
+    private void look(OrderStore store,String pool) throws SQLException {
+        looked.put(pool,store.time());
+        if (!plan.income().items().isEmpty()) store.income(pool,incomeUpToDemand(store,pool));
+        if (pool.equals(plan.pool()) || store.hasStock(pool)) rotateAndConsume(store,pool);
         // Everyday needs are paid for first; the building gets what the fund can still afford.
-        if (project.enabled()) for (String settlement : store.settlements()) build(store,settlement);
+        if (project.enabled() && store.isSettlement(pool)) build(store,pool);
     }
 
     /** Announces the project, uses up every stage that is complete and keeps one card open for the current one. */

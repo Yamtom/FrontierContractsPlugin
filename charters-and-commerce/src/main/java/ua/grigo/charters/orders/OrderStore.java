@@ -305,6 +305,21 @@ final class OrderStore implements AutoCloseable {
     public void close() throws SQLException { db.close(); }
     private long now() { return clock.instant().getEpochSecond(); }
     long time() { return now(); }
+    /** When the stock or the orders of a pool last changed, or a player last opened its board. Kept in memory only. */
+    private final Map<String,Long> stirred=new HashMap<>();
+    private boolean poolsChanged=true;
+    void stir(String pool) { if (stirred.put(pool,now())==null) poolsChanged=true; }
+    /** False for a pool nothing has happened to since the server started. A time from the future counts as recent. */
+    boolean stirredWithin(String pool,long seconds) {
+        Long last=stirred.get(pool);
+        return last!=null && now()-last<seconds;
+    }
+    /** True once after start and once after each new or renamed pool. */
+    boolean takePoolsChanged() {
+        boolean changed=poolsChanged;
+        poolsChanged=false;
+        return changed;
+    }
 
     <T> T read(Work<T> work) throws SQLException {
         return work.run();
@@ -359,11 +374,14 @@ final class OrderStore implements AutoCloseable {
     private void credit(String owner,String item,long n) throws SQLException {
         if (n == 0) return;
         update("INSERT INTO balance VALUES(?,?,?) ON CONFLICT(owner,item) DO UPDATE SET n=n+excluded.n",owner,item,n);
+        stirFund(owner);
     }
     private void debit(String owner,String item,int n) throws SQLException {
         positive(n);
         require(update("UPDATE balance SET n=n-? WHERE owner=? AND item=? AND n>=?",n,owner,item,n)==1,"На рахунку бракує предметів.");
+        stirFund(owner);
     }
+    private void stirFund(String owner) { if (owner.startsWith("fund/")) stir(owner.substring("fund/".length())); }
     record Balance(String item, long quantity) {}
     List<Balance> wallet(String owner) throws SQLException {
         return query("SELECT item,n FROM balance WHERE owner=? AND n>0 ORDER BY item",
@@ -483,6 +501,7 @@ final class OrderStore implements AutoCloseable {
     }
     void raid(String pool,long seconds) throws SQLException {
         update("INSERT INTO village_raid VALUES(?,?) ON CONFLICT(pool) DO UPDATE SET until=excluded.until",pool,now()+seconds);
+        stir(pool);
     }
     /** An end further away than a raid lasts was written by a clock once set ahead. */
     boolean raided(String pool,long seconds) throws SQLException {
@@ -533,7 +552,7 @@ final class OrderStore implements AutoCloseable {
         }
     }
     void registerSettlement(String pool) throws SQLException {
-        update("INSERT OR IGNORE INTO settlement_funds VALUES(?)",pool);
+        if (update("INSERT OR IGNORE INTO settlement_funds VALUES(?)",pool)==1) poolsChanged=true;
     }
     boolean registerVillageTrade(String pool,VillageTrade profile) throws SQLException {
         registerSettlement(pool);
@@ -919,6 +938,8 @@ final class OrderStore implements AutoCloseable {
     void adoptPool(String old,String pool) throws SQLException {
         if (old.equals(pool) || number("SELECT count(*) FROM settlement_funds WHERE pool=?",old)==0) return;
         registerSettlement(pool);
+        stir(pool);
+        poolsChanged=true;
         for (var row:wallet(fund(old))) credit(fund(pool),row.item(),row.quantity());
         update("DELETE FROM balance WHERE owner=?",fund(old));
         update("UPDATE orders SET pool=? WHERE pool=?",pool,old);
@@ -1232,12 +1253,8 @@ final class OrderStore implements AutoCloseable {
                 WHERE pool IN (SELECT settlement_id FROM pair) AND started_at>=? AND completed_at<=?
                 """,id,from,to,from,to));
     }
-    List<String> fundedSettlements() throws SQLException {
-        return query("""
-            SELECT pool FROM settlement_funds s
-            WHERE EXISTS (SELECT 1 FROM balance b WHERE b.owner='fund/'||s.pool AND b.n>0)
-            ORDER BY pool
-            """,r -> r.getString(1));
+    boolean hasStock(String pool) throws SQLException {
+        return number("SELECT count(*) FROM balance WHERE owner=? AND n>0",fund(pool))>0;
     }
     record StorageCap(int defaultCap, Map<String, Integer> items) {
         static final StorageCap UNLIMITED = new StorageCap(0, Map.of());
@@ -1459,6 +1476,7 @@ final class OrderStore implements AutoCloseable {
                 """,o.pool,o.spec.itemKey(),actor,o.pool);
         }
         update("UPDATE orders SET done=done+? WHERE id=?",n,id);
+        stir(o.pool);
         pay(o,actor,(long)o.spec.amount()*contributed(id,actor)/o.spec.goal());
         rankGifts(actor,reputationBefore,reputation(o.pool,actor));
         if (o.done+n==o.spec.goal()) closeOrder(order(id),"COMPLETED");
@@ -1493,6 +1511,7 @@ final class OrderStore implements AutoCloseable {
     }
     private void closeOrder(Order o,String state) throws SQLException {
         require(update("UPDATE orders SET state=? WHERE id=? AND state='OPEN'",state,o.id)==1,"Вже закрито.");
+        stir(o.pool);
         var shares=shares(o.id);
         var due=apportion(o.spec,o.done,shares);
         long earned=(long)o.spec.amount()*o.done/o.spec.goal();

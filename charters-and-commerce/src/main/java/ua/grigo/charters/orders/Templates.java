@@ -151,6 +151,12 @@ final class Templates {
             between(s,"crew.max-cards",1,27));
     }
 
+    static OrderEngine.Pace pace(ConfigurationSection config) {
+        var s = configuredSection(config,config.getRoot().getDefaults(),"orders.engine");
+        if (s == null || !s.getBoolean("enabled")) return OrderEngine.Pace.ALWAYS;
+        return new OrderEngine.Pace(between(s,"rest.after-minutes",1,1440)*60L, between(s,"rest.check-minutes",0,1440)*60L);
+    }
+
     static OrderStore.StorageCap storage(ConfigurationSection config) {
         var s = configuredSection(config,config.getRoot().getDefaults(),"orders.storage");
         if (s == null || !s.getBoolean("enabled", true)) return OrderStore.StorageCap.UNLIMITED;

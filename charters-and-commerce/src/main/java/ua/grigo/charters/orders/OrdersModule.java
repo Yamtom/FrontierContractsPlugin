@@ -67,7 +67,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         templates=Templates.load(plugin.getConfig());
         rotation=Templates.rotation(plugin.getConfig(),templates);
         project=Templates.project(plugin.getConfig(),rotation);
-        engine=new OrderEngine(rotation,Templates.tuning(plugin.getConfig()),project,Templates.storage(plugin.getConfig()));
+        engine=new OrderEngine(rotation,Templates.tuning(plugin.getConfig()),project,Templates.storage(plugin.getConfig()),
+            Templates.pace(plugin.getConfig()));
         personal=Templates.personal(plugin.getConfig());
         services=Templates.services(plugin.getConfig());
         Class.forName("org.sqlite.JDBC");
@@ -113,7 +114,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.finishTranscriptions();
         store.finishServices();
         engine.tick(store);
-        knownPools=store.poolIds(sharedPool());
+        if (store.takePoolsChanged()) knownPools=store.poolIds(sharedPool());
         return null;
     }
     public void disable() {
@@ -285,7 +286,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private record PoolDetail(boolean settlement, VillageTrade trade, OrderRotation.Workshop workshop,
                               long completedBatches, List<OrderStore.Balance> stock, List<OrderStore.Order> openOrders,
                               OrderStore.JournalSummary journal,
-                              List<OrderStore.Balance> used, Map<String,Integer> needs, long nextUse) {}
+                              List<OrderStore.Balance> used, Map<String,Integer> needs, long nextUse, boolean resting) {}
+    private record Overview(List<OrderStore.PoolSummary> pools, Set<String> resting) {}
     private static Component clickablePool(String id) {
         return Component.text(id, NamedTextColor.AQUA)
             .clickEvent(ClickEvent.copyToClipboard(id))
@@ -308,13 +310,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 store.wallet(OrderStore.fund(targetPool)),
                 store.openOrdersInPool(targetPool),
                 store.journalSummary(targetPool),
-                store.consumed(targetPool), engine.needs(store, targetPool), engine.nextUse(store, targetPool)
+                store.consumed(targetPool), engine.needs(store, targetPool), engine.nextUse(store, targetPool),
+                engine.resting().contains(targetPool)
             ), detail -> {
                 String profileTag = detail.trade() == null ? "" : " · профіль: " + detail.trade().name();
                 String resolvedName = poolDisplayName(targetPool);
                 s.sendMessage(Component.text("Фонд: ", NamedTextColor.GRAY)
                     .append(clickablePool(targetPool))
-                    .append(Component.text(" · «" + resolvedName + "»" + (detail.settlement() ? " [село]" : " [фонд]") + profileTag, NamedTextColor.DARK_GRAY)));
+                    .append(Component.text(" · «" + resolvedName + "»" + (detail.settlement() ? " [село]" : " [фонд]") + profileTag
+                        + (detail.resting() ? " · відпочиває" : ""), NamedTextColor.DARK_GRAY)));
                 s.sendMessage(Component.text("Запаси: " + stockSummary(detail.stock()), NamedTextColor.GRAY));
                 if (!detail.used().isEmpty())
                     s.sendMessage(Component.text("Витрачено за добу: " + stockSummary(detail.used()), NamedTextColor.GRAY));
@@ -391,7 +395,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             }
         }
         String shared = sharedPool();
-        runRead(s, () -> store.poolSummaries(shared), rows -> {
+        runRead(s, () -> new Overview(store.poolSummaries(shared),engine.resting()), overview -> {
+            var rows = overview.pools();
             if (rows.isEmpty()) {
                 s.sendMessage(Component.text("Фондів поки немає.", NamedTextColor.GRAY));
                 return;
@@ -403,7 +408,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     + (r.openPersonal() > 0 ? " (перс: " + r.openPersonal() + ")" : "");
                 s.sendMessage(Component.text(tag, r.settlement() ? NamedTextColor.GREEN : NamedTextColor.DARK_GRAY)
                     .append(clickablePool(r.pool()))
-                    .append(Component.text(" · " + orders + " · " + stockSummary(r.stock()), NamedTextColor.GRAY)));
+                    .append(Component.text(" · " + orders + " · " + stockSummary(r.stock())
+                        + (overview.resting().contains(r.pool()) ? " · відпочиває" : ""), NamedTextColor.GRAY)));
             }
         });
     }
@@ -611,7 +617,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 case "debug" -> debug(s, args.length > 1 ? pool(args[1]) : null);
                 case "journal" -> journal(s, args.length > 1 ? pool(args[1]) : "");
                 case "playtest" -> playtest(s, args);
-                case "list" -> list(player(s),0,args.length>1?pool(args[1]):null);
+                case "list" -> {
+                    var p=player(s);String wanted=args.length>1?pool(args[1]):null;
+                    if (wanted!=null) wake(p,wanted);
+                    list(p,0,wanted);
+                }
                 case "info","track" -> {
                     long id=positive(arg(args,1));
                     if(action.equals("info")) runRead(s,()->store.order(id),o->describe(o).forEach(s::sendMessage));
@@ -1732,10 +1742,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         run(p,()->{
             store.registerSettlement(pool);
             if (store.grantVillageStock(pool,starterStock)) engine.refill(store,pool);
+            engine.wake(store,pool);
             store.visit(viewer,pool);
             return pool;
         },id->{if(p.isOnline())list(p,0,id);});
     }
+
+    /** Queued ahead of whatever is about to be shown. */
+    private void wake(Player p,String pool) { run(p,()->{engine.wake(store,pool);return null;},unused->{}); }
 
     /** A board with no pool of its own offers the shared orders, never other villages'. */
     private String sharedPool() { return rotation.pool().isEmpty() ? "system" : rotation.pool(); }
@@ -1754,6 +1768,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         run(p,()->{
             store.registerSettlement(pool);
             if (store.grantVillageStock(pool,starterStock)) engine.refill(store,pool);
+            engine.wake(store,pool);
             var wanted=visible(pool,viewer).stream()
                 .filter(o->o.spec().itemSubmission() && o.spec().itemKey().equals(type.name())).toList();
             if (wanted.isEmpty()) store.visit(viewer,pool);
@@ -2167,7 +2182,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (e.getHand()!=EquipmentSlot.HAND) return;
         if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING)) {
             e.setCancelled(true);
-            building(p,sign.getPersistentDataContainer().get(plaqueKey,PersistentDataType.STRING));
+            String built=sign.getPersistentDataContainer().get(plaqueKey,PersistentDataType.STRING);
+            wake(p,built);
+            building(p,built);
             return;
         }
         if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {
@@ -2178,6 +2195,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var panel=SignBoard.parsePanel(tags.get(boardPanelKey,PersistentDataType.STRING));
             var hand=p.getInventory().getItemInMainHand();
             boolean quickHandIn=p.isSneaking() && !hand.getType().isAir();
+            wake(p,targetPool);
             if (tags.has(boardPanelKey,PersistentDataType.STRING)) {
                 refreshBoardSign(e.getClickedBlock(),targetPool,panel);
             }
