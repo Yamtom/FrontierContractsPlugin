@@ -88,10 +88,12 @@ final class BlueMapVillages {
 
     static int syncMarkers(List<VillagePin> pins, Logger logger) {
         if (pins == null || pins.isEmpty()) return 0;
-        if (!Bukkit.getPluginManager().isPluginEnabled("BlueMap")) return 0;
+        var bmPlugin = Bukkit.getPluginManager().getPlugin("BlueMap");
+        if (bmPlugin == null || !bmPlugin.isEnabled()) return 0;
 
         try {
-            Class<?> apiClass = Class.forName("de.bluecolored.bluemap.api.BlueMapAPI");
+            ClassLoader cl = bmPlugin.getClass().getClassLoader();
+            Class<?> apiClass = Class.forName("de.bluecolored.bluemap.api.BlueMapAPI", true, cl);
             Optional<?> apiOpt = (Optional<?>) apiClass.getMethod("getInstance").invoke(null);
             if (apiOpt.isEmpty()) return 0;
             Object api = apiOpt.get();
@@ -104,28 +106,30 @@ final class BlueMapVillages {
                     .add(Map.entry(coords, pin));
             }
 
-            Class<?> markerSetClass = Class.forName("de.bluecolored.bluemap.api.markers.MarkerSet");
-            Method msBuilderMethod = markerSetClass.getMethod("builder");
-            Class<?> poiClass = Class.forName("de.bluecolored.bluemap.api.markers.POIMarker");
-            Method poiBuilderMethod = poiClass.getMethod("builder");
-            Class<?> vecClass = Class.forName("com.flowpowered.math.vector.Vector3d");
+            Class<?> markerSetClass = Class.forName("de.bluecolored.bluemap.api.markers.MarkerSet", true, cl);
+            Constructor<?> msCtor = markerSetClass.getConstructor(String.class);
+            Class<?> poiClass = Class.forName("de.bluecolored.bluemap.api.markers.POIMarker", true, cl);
+            Class<?> vecClass = Class.forName("com.flowpowered.math.vector.Vector3d", true, cl);
             Constructor<?> vecCtor = vecClass.getConstructor(double.class, double.class, double.class);
-            Class<?> markerInterface = Class.forName("de.bluecolored.bluemap.api.markers.Marker");
+            Constructor<?> poiCtor = poiClass.getConstructor(String.class, vecClass);
+            Method setDetail = poiClass.getMethod("setDetail", String.class);
+            Class<?> markerInterface = Class.forName("de.bluecolored.bluemap.api.markers.Marker", true, cl);
             Method putMarker = markerSetClass.getMethod("put", String.class, markerInterface);
-            Method getWorld = apiClass.getMethod("getWorld", String.class);
-            Class<?> bmWorldClass = Class.forName("de.bluecolored.bluemap.api.BlueMapWorld");
+            Method getWorld = apiClass.getMethod("getWorld", Object.class);
+            Class<?> bmWorldClass = Class.forName("de.bluecolored.bluemap.api.BlueMapWorld", true, cl);
             Method getMaps = bmWorldClass.getMethod("getMaps");
 
             int totalPlaced = 0;
             for (var entry : byWorld.entrySet()) {
                 World world = Bukkit.getWorld(entry.getKey());
                 if (world == null) continue;
-                Optional<?> bmWorldOpt = (Optional<?>) getWorld.invoke(api, world.getName());
+                Optional<?> bmWorldOpt = (Optional<?>) getWorld.invoke(api, world.getUID());
+                if (bmWorldOpt.isEmpty()) {
+                    bmWorldOpt = (Optional<?>) getWorld.invoke(api, world.getName());
+                }
                 if (bmWorldOpt.isEmpty()) continue;
 
-                Object msBuilder = msBuilderMethod.invoke(null);
-                msBuilder.getClass().getMethod("label", String.class).invoke(msBuilder, MARKER_SET_LABEL);
-                Object markerSet = msBuilder.getClass().getMethod("build").invoke(msBuilder);
+                Object markerSet = msCtor.newInstance(MARKER_SET_LABEL);
 
                 for (var item : entry.getValue()) {
                     Coords c = item.getKey();
@@ -135,11 +139,8 @@ final class BlueMapVillages {
                         : 72;
                     Object pos = vecCtor.newInstance(c.blockX() + 0.5, (double) y, c.blockZ() + 0.5);
 
-                    Object poiBuilder = poiBuilderMethod.invoke(null);
-                    poiBuilder.getClass().getMethod("label", String.class).invoke(poiBuilder, pin.name());
-                    poiBuilder.getClass().getMethod("detail", String.class).invoke(poiBuilder, formatDetailHtml(pin));
-                    poiBuilder.getClass().getMethod("position", vecClass).invoke(poiBuilder, pos);
-                    Object marker = poiBuilder.getClass().getMethod("build").invoke(poiBuilder);
+                    Object marker = poiCtor.newInstance(pin.name(), pos);
+                    setDetail.invoke(marker, formatDetailHtml(pin));
                     putMarker.invoke(markerSet, pin.pool(), marker);
                     totalPlaced++;
                 }
@@ -154,7 +155,7 @@ final class BlueMapVillages {
             return totalPlaced;
         } catch (Throwable t) {
             if (logger != null) {
-                logger.log(Level.FINE, "[BlueMapVillages] Не вдалося оновити маркери сіл: " + t.getMessage());
+                logger.log(Level.WARNING, "[BlueMapVillages] Не вдалося оновити маркери сіл: " + t.getClass().getSimpleName() + ": " + t.getMessage());
             }
             return 0;
         }
