@@ -5,7 +5,7 @@
 Використання:
   python scriptorium_week.py --db orders.db [--config config.yml] [--since 2026-12-30T18:00:00+02:00] [--json]
 
-Тиждень починається з першого зразка або замовлення (чи з --since) і триває 7 діб. Без --config діють типові числа.
+Тиждень починається з першого зразка (або пізнішого --since) і триває 7 діб. Без --config діють типові числа.
 Базу лише читає. Скопіюйте orders.db разом з orders.db-wal, інакше останніх записів може не бути.
 Пороги пояснено в docs/ORDER-BETA-SCRIPTORIUM-PLAYTEST.uk.md. Код виходу 1 — даних замало, чисел не змінюйте.
 """
@@ -28,7 +28,7 @@ DAY = 86_400
 WEEK = 7 * DAY
 DEFAULTS = {"slots": 8, "copies-per-sample": 8, "daily-copies": 2, "emeralds": 4, "emeralds-per-cost": 2}
 
-MIN_DAYS, MIN_PLAYERS, MIN_ORDERS = 6, 2, 10
+MIN_PLAYERS, MIN_ORDERS = 2, 10
 QUOTA_OFTEN, QUOTA_RARE = 0.5, 0.1  # частка днів із замовленнями, коли гравець вибрав квоту села до кінця
 REPEATS_MANY = 0.3                  # частка замовлень, де це вже третя чи пізніша така сама книга гравця
 FEW_ORDERS, ENOUGH_BOOKS = 2, 3     # замовлень на гравця за тиждень; різних книг у каталогах
@@ -55,7 +55,7 @@ def rows(con: sqlite3.Connection, table: str, sql: str, *args: Any) -> list[tupl
 
 
 def measure(db: Path, rules: dict[str, int], since: int | None = None) -> dict[str, Any] | None:
-    """None — у базі ще немає жодного зразка чи замовлення (або це база без Скрипторію)."""
+    """None — у базі ще немає зразка, від якого можна почати відлік."""
     con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         samples = rows(con, "settlement_samples", "SELECT pool,enchantment_key,level,actor,utc,job_id FROM settlement_samples")
@@ -69,9 +69,10 @@ def measure(db: Path, rules: dict[str, int], since: int | None = None) -> dict[s
         names = dict(rows(con, "village_names", "SELECT pool,name FROM village_names"))
     finally:
         con.close()
-    if not samples and not jobs:
+    if not samples:
         return None
-    start = since if since is not None else min([s[4] for s in samples] + [j[6] for j in jobs])
+    first_sample = min(s[4] for s in samples)
+    start = first_sample if since is None else max(first_sample, since)
     end = start + WEEK
     last = max([s[4] for s in samples] + [j[6] for j in jobs] + [row[1] for row in ledger]
                + [row[0] for row in clocks if row[0]])
@@ -79,8 +80,8 @@ def measure(db: Path, rules: dict[str, int], since: int | None = None) -> dict[s
     orders = [j for j in jobs if j[0] not in free and j[6] < end]
     week = [j for j in orders if j[6] >= start]
 
-    players = {a for a, t in ledger if start <= t < end} | {j[2] for j in jobs if start <= j[6] < end} \
-        | {s[3] for s in samples if start <= s[4] < end}
+    participants = {j[2] for j in week} | {s[3] for s in samples if start <= s[4] < end}
+    players = {a for a, t in ledger if start <= t < end} | participants
     buying_days, full_days, busiest = set(), set(), 0
     times: dict[tuple, list[int]] = defaultdict(list)
     owned = Counter((j[2], j[3], j[4]) for j in jobs if j[0] in free and j[6] < start)
@@ -107,7 +108,9 @@ def measure(db: Path, rules: dict[str, int], since: int | None = None) -> dict[s
     return {
         "from": datetime.fromtimestamp(start, tz=timezone.utc).isoformat(),
         "days": round(max(0, min(last, end) - start) / DAY, 1),
+        "window_complete": last >= end,
         "players": len(players),
+        "participants": len(participants),
         "buyers": len({j[2] for j in week}),
         "orders": len(week),
         "orders_per_player": round(len(week) / len(players), 1) if players else 0.0,
@@ -134,7 +137,7 @@ def nothing_yet(db: Path) -> str:
     finally:
         con.close()
     when = lambda t: datetime.fromtimestamp(t).strftime("%d.%m.%Y %H:%M")
-    lines = ["Тиждень ще не почався: у цій копії бази немає жодного зразка чи замовлення.",
+    lines = ["Тиждень ще не почався: у цій копії бази немає жодного зразка Скрипторію.",
              f"Копію завантажено {when(db.stat().st_mtime)}, останній внесок гравця в ній: "
              + (when(last[0][0]) if last and last[0][0] else "немає") + ".",
              "Якщо книгу здали пізніше, завантажте свіжу копію разом з orders.db-wal."]
@@ -144,10 +147,10 @@ def nothing_yet(db: Path) -> str:
 def advice(m: dict[str, Any], rules: dict[str, int]) -> dict[str, Any]:
     """Щонайбільше одна зміна на тиждень: інакше не видно, що саме подіяло."""
     lacks = []
-    if m["days"] < MIN_DAYS:
-        lacks.append(f"останній запис у базі — через {m['days']} діб із 7 від початку")
-    if m["players"] < MIN_PLAYERS:
-        lacks.append(f"гравців: {m['players']}, треба щонайменше {MIN_PLAYERS}")
+    if not m["window_complete"]:
+        lacks.append(f"останній запис у базі — через {m['days']} діб від початку, треба повні 7")
+    if m["participants"] < MIN_PLAYERS:
+        lacks.append(f"учасників Скрипторію: {m['participants']}, треба щонайменше {MIN_PLAYERS}")
     notes = []
     if lacks:
         return {"enough": False, "change": None, "why": "Замало даних: " + "; ".join(lacks) + ". Чисел не змінюйте.",
@@ -190,7 +193,7 @@ def report(m: dict[str, Any], rules: dict[str, int], verdict: dict[str, Any]) ->
     print()
     print("| Показник | Значення | Норма |")
     print("|---|---:|---|")
-    print(f"| Гравців · із них замовляли | {m['players']} · {m['buyers']} | {MIN_PLAYERS}–4 |")
+    print(f"| Гравців на дошках · у Скрипторії · покупців | {m['players']} · {m['participants']} · {m['buyers']} | {MIN_PLAYERS}–4 у Скрипторії |")
     print(f"| Замовлень · на гравця за тиждень | {m['orders']} · {m['orders_per_player']} | від {FEW_ORDERS} на гравця |")
     print(f"| Дні, коли квоту ({rules['daily-copies']}) вибрано повністю | {percent(m['quota_share'])} "
           f"| {percent(QUOTA_RARE)}–{percent(QUOTA_OFTEN)} |")
@@ -231,13 +234,15 @@ def main() -> int:
         print(nothing_yet(args.db))
         return 1
     verdict = advice(m, rules)
+    start = int(datetime.fromisoformat(m["from"]).timestamp())
+    shared = sharing(args.db, (start, start + WEEK))
     if args.json:
-        print(json.dumps({"rules": rules, "week": m, "verdict": verdict, "sharing": sharing(args.db)},
+        print(json.dumps({"rules": rules, "week": m, "verdict": verdict, "sharing": shared},
                          ensure_ascii=False, indent=2))
     else:
         report(m, rules, verdict)
         print()
-        print_sharing(sharing(args.db))
+        print_sharing(shared)
     return 0 if verdict["enough"] else 1
 
 
