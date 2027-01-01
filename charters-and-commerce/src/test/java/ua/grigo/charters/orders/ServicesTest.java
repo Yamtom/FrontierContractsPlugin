@@ -32,6 +32,12 @@ class ServicesTest {
         new OrderRotation.Candidate("stone",new Spec("Бруківка",Spec.Kind.SUPPLY,"COBBLESTONE","","",32,"WHEAT",16,48),128)),
         new OrderRotation.Income(0,Map.of()),0,0,new OrderRotation.Upkeep(DAY,25,50));
 
+    /** Ordering from afar would let one player use up the daily quota of every village without leaving home. */
+    @Test void theScribeWorksOnTheSpotUnlessTheServerSaysOtherwise() throws Exception {
+        assertTrue(SERVICES.scriptorium().onSite());
+        assertTrue(Files.readString(Path.of("src/main/resources/config.yml")).contains("\n      on-site: true "));
+    }
+
     private static Services services(int slots,int copies,int daily) {
         return new Services(50,new Services.Scriptorium(slots,copies,daily,HALF_HOUR,4,2,MATERIALS,16,7*DAY),List.of(BREAD,PICKAXE));
     }

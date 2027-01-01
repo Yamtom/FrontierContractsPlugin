@@ -4,6 +4,7 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Set;
 import org.bukkit.HeightMap;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -14,6 +15,8 @@ final class VillageFunds {
     private static final Set<Structure> VANILLA_VILLAGES = Set.of(
         Structure.VILLAGE_PLAINS, Structure.VILLAGE_DESERT, Structure.VILLAGE_SAVANNA,
         Structure.VILLAGE_SNOWY, Structure.VILLAGE_TAIGA);
+
+    private static final int OUTSKIRTS = 32;
 
     private VillageFunds() {}
 
@@ -61,6 +64,27 @@ final class VillageFunds {
             }
         }
         return fallback;
+    }
+
+    /**
+     * Whether this place is in the village or next to it. Height does not matter, since people build towers and cellars.
+     * The structure counts, not a bell or a board: a board can be put up anywhere.
+     */
+    static boolean inside(Location at, String pool) {
+        var world=at.getWorld();
+        int chunkX=at.getBlockX()>>4, chunkZ=at.getBlockZ()>>4;
+        for (int x=chunkX-8; x<=chunkX+8; x++) for (int z=chunkZ-8; z<=chunkZ+8; z++) {
+            if (!world.isChunkLoaded(x,z)) continue;
+            for (var structure : world.getChunkAt(x,z).getStructures()) {
+                if (!VANILLA_VILLAGES.contains(structure.getStructure()) || structure.getPieces().isEmpty()) continue;
+                var box=structure.getBoundingBox();
+                if (at.getX()<box.getMinX()-OUTSKIRTS || at.getX()>box.getMaxX()+OUTSKIRTS
+                    || at.getZ()<box.getMinZ()-OUTSKIRTS || at.getZ()>box.getMaxZ()+OUTSKIRTS) continue;
+                if (pool.equals(id(world.getUID(),(int)Math.floor(box.getMinX())>>4,(int)Math.floor(box.getMinZ())>>4))
+                    || pool.equals(id(world.getUID(),x,z))) return true;
+            }
+        }
+        return false;
     }
 
     /** Шукає основний дзвін села (найближчий до центру зустрічі) лише у вже завантажених чанках. */

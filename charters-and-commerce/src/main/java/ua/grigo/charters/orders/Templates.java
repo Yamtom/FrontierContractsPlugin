@@ -345,7 +345,7 @@ final class Templates {
             between(s,"emeralds",0,2304), between(s,"emeralds-per-cost",0,2304),
             items(config,defaults,path+".scriptorium.materials"),
             between(s,"discovery-reputation",0,10000), between(s,"idle-days",1,3650)*86400L,
-            specialization(configuredSection(config,defaults,path+".scriptorium.specialization")));
+            specialization(configuredSection(config,defaults,path+".scriptorium.specialization")), s.getBoolean("on-site",true));
         var n = configuredSection(config,defaults,path+".news");
         var g = configuredSection(config,defaults,path+".guard");
         var guard=g==null || !g.getBoolean("enabled") ? null : new Services.Watch(

@@ -63,9 +63,16 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
     /**
      * One sample allows a fixed number of copies. A book that has run out frees its slot and asks for a new sample.
      * reputation is per level and anvil cost, so a rare find counts for more than a common one.
+     * onSite: samples and orders are taken only in the village itself, or the daily quota of every village could be
+     * used up from one spot.
      */
     record Scriptorium(int slots,int copiesPerSample,int dailyCopies,long seconds,int emeralds,int emeraldsPerCost,
-                       Map<String,Integer> materials,int reputation,long idleSeconds,Specialization specialization) {
+                       Map<String,Integer> materials,int reputation,long idleSeconds,Specialization specialization,boolean onSite) {
+        Scriptorium(int slots,int copiesPerSample,int dailyCopies,long seconds,int emeralds,int emeraldsPerCost,
+                    Map<String,Integer> materials,int reputation,long idleSeconds,Specialization specialization) {
+            this(slots,copiesPerSample,dailyCopies,seconds,emeralds,emeraldsPerCost,materials,reputation,idleSeconds,
+                specialization,true);
+        }
         Scriptorium(int slots,int copiesPerSample,int dailyCopies,long seconds,int emeralds,int emeraldsPerCost,
                     Map<String,Integer> materials,int reputation,long idleSeconds) {
             this(slots,copiesPerSample,dailyCopies,seconds,emeralds,emeraldsPerCost,materials,reputation,idleSeconds,

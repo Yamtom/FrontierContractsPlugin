@@ -1696,6 +1696,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         };
     }
     /** The second level of the board: every known book in one of three states (plus ready-to-claim). */
+    /** The catalogue can be read from anywhere, but the scribe takes samples and orders only in the village. */
+    private boolean atScribe(Player p,String pool) {
+        return !services.scriptorium().onSite() || !OrderEngine.isVillagePool(pool) || VillageFunds.inside(p.getLocation(),pool);
+    }
+    private void requireScribe(Player p,String pool) {
+        if (!atScribe(p,pool)) throw new IllegalArgumentException("Переписувач працює на місці. Прийди в «"
+            +poolDisplayName(pool)+"», щоб здати зразок чи замовити копію. Каталог видно звідусіль.");
+    }
     private void scriptorium(Player p,String pool,int page) {
         var rules=services.scriptorium();
         String actor=actor(p);
@@ -1707,6 +1715,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var menu=new OrdersMenu(title,36);
             var entries=shelf.entries();
             var spec=rules.specialty(shelf.trade());
+            boolean here=atScribe(p,pool);
             for (int i=0;i<27 && page*27+i<entries.size();i++) {
                 var entry=entries.get(page*27+i);
                 var book=entry.book();
@@ -1744,6 +1753,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         lines.add(line("Першовідкривач: "+card.discoverer(),NamedTextColor.AQUA));
                         if (card.quotaReached()) {
                             lines.add(line("Сьогоднішній ліміт копій вичерпано",NamedTextColor.RED));
+                        } else if (!here) {
+                            lines.add(line("Замовити можна лише в самому селі",NamedTextColor.YELLOW));
                         } else {
                             lines.add(line("Натисни, щоб замовити копію",NamedTextColor.DARK_GRAY));
                             action=()->orderCopy(p,pool,book);
@@ -1766,7 +1777,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (spec!=null) sampleLines.add(line("Профіль села: "+spec.summary(),NamedTextColor.GOLD));
             sampleLines.add(line("Перший, хто її приніс, отримає копію й репутацію.",NamedTextColor.GRAY));
             sampleLines.addAll(priceLines(rules.materials()));
-            menu.button(29,Material.HOPPER,sampleLines,()->giveSample(p,pool));
+            if (!here) sampleLines.add(line("Зразки приймають лише в самому селі",NamedTextColor.YELLOW));
+            menu.button(29,Material.HOPPER,sampleLines,here ? ()->giveSample(p,pool) : null);
             menu.button(31,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             var ruleLines=new ArrayList<Component>();
             ruleLines.add(line("Правила Скрипторію",NamedTextColor.WHITE));
@@ -1793,6 +1805,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
     private void orderCopy(Player p,String pool,Book book) {
+        requireScribe(p,pool);
         String actor=actor(p);
         int cost=Items.anvilCost(book);
         var rules=services.scriptorium();
@@ -1817,6 +1830,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
     private void giveSample(Player p,String pool) {
+        requireScribe(p,pool);
         var held=p.getInventory().getItemInMainHand();
         var book=Items.sample(held);
         if (book==null) throw new IllegalArgumentException(
