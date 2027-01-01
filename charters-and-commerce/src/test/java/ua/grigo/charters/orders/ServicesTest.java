@@ -735,6 +735,70 @@ class ServicesTest {
         assertEquals(11,db.burned(desert,0));
     }
 
+    @Test void sevenDayMultiplayerAntiInflationSafeguardsHold() throws Exception {
+        String desert="v-desert-anti-infl";
+        db.transaction(()->{db.registerVillageTrade(desert,VillageTrade.DESERT);return null;});
+        var spec=new Services.Specialization(false,75,150,75,125,50,Map.of(
+            VillageTrade.PLAINS,new Services.Specialty("Школа господарів","Інструменти",Set.of("minecraft:mending","minecraft:efficiency")),
+            VillageTrade.DESERT,new Services.Specialty("Школа жару","Мечі",Set.of("minecraft:sharpness"))));
+        var s=new Services(50,new Services.Scriptorium(2,8,2,HALF_HOUR,4,2,MATERIALS,8,7*DAY,spec,true),List.of(BREAD,PICKAXE));
+        Book eff=new Book("minecraft:efficiency",5), unb=new Book("minecraft:unbreaking",3);
+
+        // 1. Рідкість, рівень і біомна спеціалізація
+        assertEquals(9,s.scriptorium().emeralds(MENDING,4,VillageTrade.PLAINS));   // 12 * 0.75
+        assertEquals(15,s.scriptorium().emeralds(MENDING,4,VillageTrade.DESERT));  // 12 * 1.25
+        assertEquals(12,s.scriptorium().copiesFor(VillageTrade.PLAINS,MENDING));   // 8 * 1.5
+        assertEquals(4,s.scriptorium().copiesFor(VillageTrade.DESERT,MENDING));    // 8 * 0.5
+        assertTrue(s.scriptorium().emeralds(eff,5,VillageTrade.PLAINS)>s.scriptorium().emeralds(MENDING,1,VillageTrade.PLAINS));
+
+        // 2. Здаємо 2 книги в Лугоград (слоти заповнені: 2/2) і 1 у пустелі
+        equip("p1",2,0,MENDING,eff);
+        equip("p2",1,0,SHARP);
+        assertTrue(db.transaction(()->s.giveSample(db,POOL,"p1","P1",MENDING,4)));
+        assertTrue(db.transaction(()->s.giveSample(db,POOL,"p1","P1",eff,1)));
+        assertTrue(db.transaction(()->s.giveSample(db,desert,"p2","P2",SHARP,1)));
+
+        // Копія зі Скрипторію не може бути зразком
+        refused("Копія",()->db.transaction(()->s.giveSample(db,POOL,"p1","P1",MENDING.asCopy(),4)));
+
+        // 3. Ліміт слотів каталогу (2/2): 3-я книга одразу відхиляється до спливу idle-days
+        equip("p3",1,0,unb);
+        refused("немає місця",()->db.transaction(()->s.giveSample(db,POOL,"p3","P3",unb,1)));
+
+        // 4. Добова квота 2/село/гравець + списання смарагдів у SINK
+        equip("p2",4,100);
+        equip("p3",4,100);
+        db.transaction(()->s.orderCopy(db,POOL,"p2",MENDING,4));
+        db.transaction(()->s.orderCopy(db,POOL,"p2",eff,1));
+        time.now+=HALF_HOUR;
+        finish();
+        // 2 платні копії в POOL + 1 безкоштовна копія першовідкривача SHARP у desert
+        assertEquals(3,collect("p2").size());
+        refused("більше копій",()->db.transaction(()->s.orderCopy(db,POOL,"p2",MENDING,4)));
+
+        // Через 7 діб невикористана книга може поступитися місцем, але спершу перевіряємо 7-денний потік
+        time.now+=DAY;
+
+        // SHARP у пустелі є профільним (12 копій)
+        long desertCopies=db.catalogEntry(desert,SHARP).copiesLeft();
+        assertEquals(12,desertCopies);
+        equip("p1",2,100);
+        for (int day=0;day<2;day++) {
+            time.now+=DAY;
+            db.transaction(()->s.orderCopy(db,desert,"p1",SHARP,1));
+            time.now+=HALF_HOUR;
+            finish();
+            collect("p1");
+        }
+        // Кожен платний запис зафіксовано як SINK
+        assertTrue(db.burned(POOL,0)>0);
+        assertTrue(db.burned(desert,0)>0);
+
+        // Через 7+ діб без замовлень unb витісняє найстарішу невикористану книгу в POOL
+        time.now+=8*DAY;
+        assertTrue(db.transaction(()->s.giveSample(db,POOL,"p3","P3",unb,1)));
+    }
+
     private static long count(Path file,String sql) throws SQLException {
         try (var link=DriverManager.getConnection("jdbc:sqlite:"+file); var s=link.createStatement(); var row=s.executeQuery(sql)) {
             return row.next()?row.getLong(1):0;

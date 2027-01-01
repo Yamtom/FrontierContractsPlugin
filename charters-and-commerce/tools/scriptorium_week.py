@@ -12,12 +12,14 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import sqlite3
 import statistics
 import sys
 from collections import Counter, defaultdict
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -187,31 +189,57 @@ def advice(m: dict[str, Any], rules: dict[str, int]) -> dict[str, Any]:
     return {"enough": True, "change": change, "why": why, "notes": notes}
 
 
-def report(m: dict[str, Any], rules: dict[str, int], verdict: dict[str, Any]) -> None:
+def format_report(m: dict[str, Any], rules: dict[str, int], verdict: dict[str, Any],
+                  shared: dict[str, Any] | None = None) -> str:
     percent = lambda share: f"{share * 100:.0f} %"
-    print(f"Тиждень Скрипторію від {m['from']} · записи охоплюють діб: {m['days']} із 7")
-    print()
-    print("| Показник | Значення | Норма |")
-    print("|---|---:|---|")
-    print(f"| Гравців на дошках · у Скрипторії · покупців | {m['players']} · {m['participants']} · {m['buyers']} | {MIN_PLAYERS}–4 у Скрипторії |")
-    print(f"| Замовлень · на гравця за тиждень | {m['orders']} · {m['orders_per_player']} | від {FEW_ORDERS} на гравця |")
-    print(f"| Дні, коли квоту ({rules['daily-copies']}) вибрано повністю | {percent(m['quota_share'])} "
-          f"| {percent(QUOTA_RARE)}–{percent(QUOTA_OFTEN)} |")
-    print(f"| Найбільше копій за добу в усіх селах | {m['busiest_24h']} | менше {rules['daily-copies'] * 2} |")
-    print(f"| Третя й наступні копії тієї самої книги | {percent(m['repeat_share'])} | до {percent(REPEATS_MANY)} |")
-    print(f"| Вилучено смарагдів · медіанна ціна | {m['emeralds']} · {m['median_price']} | порівняти з опитуванням |")
-    print(f"| Різних книг · зразків за тиждень | {m['books']} · {m['samples']} | від {ENOUGH_BOOKS} книг |")
-    print(f"| Найповніший каталог · книг без копій | {m['max_slots_used']}/{rules['slots']} · {m['books_out']} | є вільне місце |")
+    lines = [
+        f"Тиждень Скрипторію від {m['from']} · записи охоплюють діб: {m['days']} із 7",
+        "",
+        "| Показник | Значення | Норма |",
+        "|---|---:|---|",
+        f"| Гравців на дошках · у Скрипторії · покупців | {m['players']} · {m['participants']} · {m['buyers']} | {MIN_PLAYERS}–4 у Скрипторії |",
+        f"| Замовлень · на гравця за тиждень | {m['orders']} · {m['orders_per_player']} | від {FEW_ORDERS} на гравця |",
+        f"| Дні, коли квоту ({rules['daily-copies']}) вибрано повністю | {percent(m['quota_share'])} "
+        f"| {percent(QUOTA_RARE)}–{percent(QUOTA_OFTEN)} |",
+        f"| Найбільше копій за добу в усіх селах | {m['busiest_24h']} | менше {rules['daily-copies'] * 2} |",
+        f"| Третя й наступні копії тієї самої книги | {percent(m['repeat_share'])} | до {percent(REPEATS_MANY)} |",
+        f"| Вилучено смарагдів · медіанна ціна | {m['emeralds']} · {m['median_price']} | порівняти з опитуванням |",
+        f"| Різних книг · зразків за тиждень | {m['books']} · {m['samples']} | від {ENOUGH_BOOKS} книг |",
+        f"| Найповніший каталог · книг без копій | {m['max_slots_used']}/{rules['slots']} · {m['books_out']} | є вільне місце |",
+    ]
     if m["villages"]:
-        print("\nЗамовлень за селами: " + ", ".join(f"{name} — {n}" for name, n in m["villages"]))
-    print()
+        lines.append("")
+        lines.append("Замовлень за селами: " + ", ".join(f"{name} — {n}" for name, n in m["villages"]))
+    lines.append("")
     if verdict["change"]:
         c = verdict["change"]
-        print(f"Порада: {c['key']}: {c['from']} → {c['to']}. {verdict['why']}")
+        lines.append(f"Порада: {c['key']}: {c['from']} → {c['to']}. {verdict['why']}")
     else:
-        print("Порада: " + verdict["why"])
+        lines.append("Порада: " + verdict["why"])
     for note in verdict["notes"]:
-        print("Увага: " + note)
+        lines.append("Увага: " + note)
+    if shared is not None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            print_sharing(shared)
+        lines.append("")
+        lines.append(buf.getvalue().rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def format_survey_protocol() -> str:
+    return "\n".join([
+        "## Опитування гравців (заповнити вручну після тижня гри)",
+        "",
+        "| Гравець | Смарагди: початок → кінець | Замовив би ще · завадило | Ціна Лагодження | Лишив собі книгу · чому | Інше село | Торгова зала |",
+        "|---|---|---|---|---|---|---|",
+        "| | | | | | | |",
+        "",
+    ])
+
+
+def report(m: dict[str, Any], rules: dict[str, int], verdict: dict[str, Any]) -> None:
+    print(format_report(m, rules, verdict), end="")
 
 
 def main() -> int:
@@ -219,6 +247,7 @@ def main() -> int:
     parser.add_argument("--db", type=Path, required=True, help="копія orders.db (разом з orders.db-wal)")
     parser.add_argument("--config", type=Path, help="config.yml сервера, щоб узяти справжні ціну й квоту")
     parser.add_argument("--since", type=datetime.fromisoformat, help="початок тижня з часовим поясом; без нього — перша книга")
+    parser.add_argument("--write-report", type=Path, help="зберегти Markdown-звіт і таблицю опитування в цей файл (UTF-8)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
@@ -236,13 +265,16 @@ def main() -> int:
     verdict = advice(m, rules)
     start = int(datetime.fromisoformat(m["from"]).timestamp())
     shared = sharing(args.db, (start, start + WEEK))
+    text = format_report(m, rules, verdict, shared)
+    if args.write_report is not None:
+        args.write_report.parent.mkdir(parents=True, exist_ok=True)
+        md = "# Звіт тижневого плейтесту Скрипторію\n\n" + text + "\n" + format_survey_protocol()
+        args.write_report.write_text(md, encoding="utf-8")
     if args.json:
         print(json.dumps({"rules": rules, "week": m, "verdict": verdict, "sharing": shared},
                          ensure_ascii=False, indent=2))
     else:
-        report(m, rules, verdict)
-        print()
-        print_sharing(shared)
+        print(text, end="")
     return 0 if verdict["enough"] else 1
 
 

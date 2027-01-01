@@ -230,6 +230,50 @@ class ScriptoriumWeekTest(unittest.TestCase):
         self.assertIn("Замало даних", out.getvalue())
         self.assertIn("| Показник |", out.getvalue())
 
+    def test_automated_seven_day_multiplayer_acceptance_and_report(self):
+        self.con.execute("CREATE TABLE village_names(pool TEXT PRIMARY KEY,name TEXT NOT NULL)")
+        self.con.executemany("INSERT INTO village_names VALUES(?,?)", [("a", "Лугоград"), ("b", "Янтарокент")])
+        # 4 зразки у 2 селах від 2 гравців
+        self.sample("u1", 0, "mending", "a")
+        self.sample("u1", 60, "efficiency", "a")
+        self.sample("u2", 120, "sharpness", "b")
+        self.sample("u2", 180, "unbreaking", "b")
+        # 14 платних замовлень протягом 7 діб від 3 гравців без зловживання квотою
+        orders = [
+            ("u2", 0.5 * DAY, "mending", "a", 9),
+            ("u3", 0.8 * DAY, "mending", "a", 9),
+            ("u3", 1.2 * DAY, "efficiency", "a", 11),
+            ("u1", 1.6 * DAY, "sharpness", "b", 11),
+            ("u2", 2.1 * DAY, "unbreaking", "b", 10),
+            ("u3", 2.5 * DAY, "sharpness", "b", 11),
+            ("u1", 3.1 * DAY, "unbreaking", "b", 10),
+            ("u2", 3.7 * DAY, "efficiency", "a", 11),
+            ("u3", 4.2 * DAY, "unbreaking", "b", 10),
+            ("u1", 4.8 * DAY, "mending", "a", 9),
+            ("u2", 5.3 * DAY, "sharpness", "b", 11),
+            ("u3", 5.9 * DAY, "efficiency", "a", 11),
+            ("u1", 6.4 * DAY, "efficiency", "a", 11),
+            ("u2", 7.0 * DAY + 60, "mending", "a", 9),
+        ]
+        # 13 замовлень всередині 7 діб + 1 запис після 7-ї доби закриває вікно
+        for actor, offset, book, pool, fee in orders:
+            self.order(actor, offset, book, pool, fee)
+        self.con.commit()
+
+        report_file = self.db.parent / "nested" / "scriptorium-week.md"
+        out = io.StringIO()
+        with patch("sys.argv", ["x", "--db", str(self.db), "--config", str(CONFIG), "--write-report", str(report_file)]), redirect_stdout(out):
+            self.assertEqual(0, week.main())
+        self.assertTrue(report_file.is_file())
+        md = report_file.read_text("utf-8")
+        self.assertIn("# Звіт тижневого плейтесту Скрипторію", md)
+        self.assertIn("| Показник |", md)
+        self.assertIn("Лугоград", md)
+        self.assertIn("Янтарокент", md)
+        self.assertIn("Чи гравці діляться знахідками:", md)
+        self.assertIn("## Опитування гравців", md)
+        self.assertIn("Показники в межах норми", md)
+
 
 if __name__ == "__main__":
     unittest.main()
