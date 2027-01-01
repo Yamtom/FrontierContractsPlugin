@@ -184,15 +184,7 @@ class PlaytestTest {
         after(20); give("p2",tB1,2);
         after(300); give("p1",tB1,8); give("p2",tB1,8);
 
-        // Pair 2: A (with second material) and B (with second material).
-        time.now += 1200;
-        var a2Players = new LinkedHashMap<String,String>(); a2Players.put("p3","Три"); a2Players.put("p4","Чотири");
-        rotation = new OrderRotation("system",2,cand,new OrderRotation.Income(0,Map.of()),0,0);
-        refresh();
-        db.transaction(()->db.startPlaytest("A",a2Players));
-        after(40); give("p3",tA2,4);
-        after(20); give("p4",tA2,12);
-
+        // Pair 2: B -> A, with a second material in both variants.
         time.now += 1200;
         var b2Players = new LinkedHashMap<String,String>(); b2Players.put("p3","Три"); b2Players.put("p4","Чотири");
         rotation = new OrderRotation("system",2,cand,new OrderRotation.Income(0,Map.of()),0,300);
@@ -204,9 +196,17 @@ class PlaytestTest {
         assertEquals(1,Playtest.summarize(db.playtests()).b().rounds(),"a running round is not a result yet");
         after(600);
 
+        time.now += 1200;
+        rotation = new OrderRotation("system",2,cand,new OrderRotation.Income(0,Map.of()),0,0);
+        refresh();
+        db.transaction(()->db.startPlaytest("A",b2Players));
+        after(40); give("p3",tA2,4);
+        after(20); give("p4",tA2,12);
+        after(900);
+
         db.close();
         open();
-        assertEquals(List.of("A","B","A","B"),db.playtests().stream().map(Playtest::variant).toList());
+        assertEquals(List.of("A","B","B","A"),db.playtests().stream().map(Playtest::variant).toList());
 
         var summary = Playtest.summarize(db.playtests());
         assertEquals(4,summary.rounds().size());

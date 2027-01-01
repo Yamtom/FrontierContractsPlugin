@@ -87,6 +87,21 @@ class PlaytestTest(unittest.TestCase):
         self.played("B", said={"Один": answers(True), "Два": answers(None)})
         self.assertEqual({"A": (1, 2), "B": (1, 1)}, playtest.understanding(self.kit / "results"))
 
+    def test_counterbalanced_rounds_keep_all_scripted_answers_by_variant(self):
+        first = ("One", "Two")
+        second = ("Three", "Four")
+        for variant, pair, scores in (
+            ("A", first, (True, False)),
+            ("B", first, (True, True)),
+            ("B", second, (True, True)),
+            ("A", second, (False, False)),
+        ):
+            self.assertEqual("", self.session(variant, pair).doubt())
+            self.played(variant, pair, {player: answers(score) for player, score in zip(pair, scores, strict=True)})
+        results = self.kit / "results"
+        self.assertEqual(["01-A", "02-B", "03-B", "04-A"], sorted(p.stem for p in results.glob("*.md")))
+        self.assertEqual({"A": (1, 4), "B": (4, 4)}, playtest.understanding(results))
+
     def test_waiting_players_only_watch_and_a_misspelt_name_is_let_in(self):
         session = self.session("A", ("petro", "Olia"))
         session.prepare()
