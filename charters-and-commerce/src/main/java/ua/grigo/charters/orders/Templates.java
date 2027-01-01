@@ -179,6 +179,15 @@ final class Templates {
         String path = "orders.project";
         var s = configuredSection(config,config.getRoot().getDefaults(),path);
         if (s == null || !s.getBoolean("enabled") || rotation.candidates().isEmpty()) return Project.NONE;
+        var granary=projectStages(s,path,rotation,config.isSet(path),between(s,"stock-bonus-percent",0,400));
+        var bakerySection=configuredSection(config,config.getRoot().getDefaults(),path+".bakery");
+        if (!granary.enabled() || bakerySection==null || !bakerySection.getBoolean("enabled")) return granary;
+        var bakery=projectStages(bakerySection,path+".bakery",rotation,config.isSet(path+".bakery"),0);
+        if (!bakery.enabled()) return granary;
+        int vote=Math.min(between(bakerySection,"select-after",1,20736),Math.min(granary.total(1),bakery.total(1)));
+        return new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),bakery,vote);
+    }
+    private static Project projectStages(ConfigurationSection s,String path,OrderRotation rotation,boolean explicit,int bonus) {
         var stages = new ArrayList<Project.Stage>();
         if (!s.isList("stages")) throw new IllegalArgumentException("У "+path+".stages має бути список від 1 до 9 етапів.");
         for (var listed : s.getList("stages")) {
@@ -191,7 +200,7 @@ final class Templates {
                     throw new IllegalArgumentException("Перевірте "+path+".stages: кількість "+name+" від 1 до 2304.");
                 if (rotation.candidates().stream().noneMatch(c -> c.spec().itemKey().equals(name))) {
                     // An older configuration with its own stock goals should still start with this version.
-                    if (!config.isSet(path)) return Project.NONE;
+                    if (!explicit) return Project.NONE;
                     throw new IllegalArgumentException("Матеріал "+name+" з "+path+".stages має бути в orders.rotation.stock-goals.");
                 }
                 needs.put(name, n);
@@ -203,7 +212,7 @@ final class Templates {
         if (stages.isEmpty() || stages.size() > 9) throw new IllegalArgumentException("У "+path+".stages має бути від 1 до 9 етапів.");
         String title = s.getString("title");
         if (title == null || title.isBlank()) throw new IllegalArgumentException("Пропущено "+path+".title");
-        return new Project(title.trim(), between(s,"stock-bonus-percent",0,400), List.copyOf(stages));
+        return new Project(title.trim(),bonus,List.copyOf(stages));
     }
 
     static VillageLife life(ConfigurationSection s) {
@@ -333,9 +342,12 @@ final class Templates {
             var s = list.getConfigurationSection(id);
             if (s == null) throw new IllegalArgumentException("Некоректна послуга в orders.services.goods: "+id);
             var stock = items(config,defaults,path+".goods."+id+".stock");
+            String requires=s.getString("requires-project","");
+            if (!requires.isEmpty() && !requires.equals(Project.STOREHOUSE) && !requires.equals(Project.BAKERY))
+                throw new IllegalArgumentException("Невідомий проєкт для послуги "+id);
             goods.add(new Services.Good(id, required(s,"title"), stock,
                 between(s,"emeralds",0,2304), material(required(s,"output")).name(), between(s,"amount",1,2304), between(s,"minutes",1,10080)*60L,
-                voice(config,defaults,path+".goods."+id,stock)));
+                voice(config,defaults,path+".goods."+id,stock),requires));
         }
         if (goods.size() > 18) throw new IllegalArgumentException("У orders.services.goods може бути до 18 послуг.");
         Services.Scriptorium scriptorium = null;

@@ -168,6 +168,16 @@ orders:
         minutes: 60
         working: "Коваль розпалив горно: є з чого кувати"
         lacking: {IRON_INGOT: "Коваль загасив горно: вільного заліза в коморі немає", OAK_LOG: "Коваль відклав молот: немає деревини на держаки"}
+      village-loaves:
+        title: Велика партія хліба
+        requires-project: bakery
+        stock: {WHEAT: 48}
+        emeralds: 2
+        output: BREAD
+        amount: 16
+        minutes: 45
+        working: "Пекарня приймає замовлення на великі партії"
+        lacking: {WHEAT: "У пекарні бракує зерна на велику партію"}
   delivery:
     minutes: 30            # після цього вантаж повертається на рахунок; 0 вимикає строк
     max-load-percent: 50   # ліміт лише для доставки, відкритої попередньою версією
@@ -224,6 +234,13 @@ orders:
       - {title: Підмурок, needs: {COBBLESTONE: 64}}
       - {title: Стіни, needs: {OAK_LOG: 48}}
       - {title: Дах, needs: {COBBLESTONE: 32, OAK_LOG: 16}}
+    bakery:
+      enabled: true
+      title: Пекарня
+      select-after: 24       # після скількох внесених предметів порівняти резерви двох споруд
+      stages:
+        - {title: Підмурок печі, needs: {COBBLESTONE: 32}}
+        - {title: Піч і робочий стіл, needs: {COBBLESTONE: 16, OAK_LOG: 24}}
   # Рушій замовлень: вирішує, скільки карток показати й якого розміру, з огляду на поведінку гравців.
   # Партії змінюються цілими частками базового курсу. Місцеві закупівлі й обмін майстерні мають сталий розмір.
   engine:

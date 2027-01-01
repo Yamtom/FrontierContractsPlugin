@@ -476,9 +476,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         .append(Component.text(". Забрати: дошка → «Мій рахунок».",NamedTextColor.GRAY)));
                 }
                 if (project.enabled()) for (var news:pending.building()) {
-                    p.sendMessage(Component.text(poolDisplayName(news.pool())+" · «"+project.title()+"» "
-                            +(news.last() ? "збудовано!"+(project.stockBonusPercent()>0 ? " Тепер село триматиме більші запаси." : "") : "· етап «"+stageTitle(news.stage()-1)+"» завершено. Далі: «"+stageTitle(news.stage())+"»."),NamedTextColor.GREEN)
-                        .append(Component.text(" Твій внесок: "+news.own()+" із "+project.total(news.last() ? news.stage() : project.stages().size())+".",NamedTextColor.GOLD)));
+                    var plan=news.kind().equals(Project.BAKERY)?project.bakery():project;
+                    if (plan==null) continue;
+                    String benefit=news.kind().equals(Project.BAKERY)
+                        ?" Пекарня приймає замовлення на великі партії хліба."
+                        :plan.stockBonusPercent()>0?" Тепер село триматиме більші запаси.":"";
+                    p.sendMessage(Component.text(poolDisplayName(news.pool())+" · «"+plan.title()+"» "
+                            +(news.last() ? "збудовано!"+benefit : "· завершено етап "+news.stage()+"."),
+                            NamedTextColor.GREEN)
+                        .append(Component.text(" Твій внесок: "+news.own()+" із "+plan.total(news.last() ? news.stage() : plan.stages().size())+".",NamedTextColor.GOLD)));
                 }
                 if (project.enabled() && !pending.building().isEmpty()) p.playSound(p.getLocation(),Sound.BLOCK_ANVIL_USE,0.5f,1.2f);
                 if (!pending.services().isEmpty()) p.playSound(p.getLocation(),Sound.BLOCK_NOTE_BLOCK_CHIME,0.45f,1.0f);
@@ -1468,6 +1474,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 settlement,
                 filterPool==null?List.<VillageLife.Mood>of():engine.moods(store,filterPool),
                 engine.building(store,filterPool,viewer),
+                engine.building(store,filterPool,viewer,Project.BAKERY),
                 badge);
         }, view -> {
             if (!p.isOnline()) return;
@@ -1483,6 +1490,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             }
             if (!view.moods().isEmpty()) menu.button(37,Material.BELL,newsLines(view.moods()),null);
             if (view.building()!=null) menu.button(43,Material.BRICKS,buildingLines(view.building()),()->building(p,filterPool));
+            if (view.bakery()!=null) menu.button(44,Material.FURNACE,buildingLines(view.bakery(),project.bakery()),
+                ()->building(p,filterPool,Project.BAKERY));
             if (view.scriptorium()!=null) menu.button(39,Material.LECTERN,
                 scriptoriumBadgeLines(view.scriptorium()),()->scriptorium(p,filterPool,0));
             if (goods) menu.button(41,Material.SMITHING_TABLE,"Послуги села",
@@ -1490,7 +1499,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
                 var lines = describe(order);
-                boolean forProject=view.building()!=null && view.building().parts().stream().anyMatch(part->part.order()==order.id());
+                boolean forProject=(view.building()!=null && view.building().parts().stream().anyMatch(part->part.order()==order.id()))
+                    || (view.bakery()!=null && view.bakery().parts().stream().anyMatch(part->part.order()==order.id()));
                 menu.button(i, forProject ? Material.BRICKS : order.urgent() ? Material.WRITABLE_BOOK : Material.PAPER, lines, () -> details(p,order.id(),filterPool));
             }
             if (rows.isEmpty()) {
@@ -1546,9 +1556,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
                              List<OrderEngine.Offer> offers,OrderRotation.Workshop workshop,long nextUse,
                              boolean settlement,List<VillageLife.Mood> moods,OrderEngine.Building building,
+                             OrderEngine.Building bakery,
                              Services.ScriptoriumBadge scriptorium) {}
 
     private List<Component> buildingLines(OrderEngine.Building building) {
+        return buildingLines(building,project);
+    }
+    private List<Component> buildingLines(OrderEngine.Building building,Project project) {
         var site=building.site();
         var lines=new ArrayList<Component>();
         lines.add(line("Будуємо: "+project.title(),NamedTextColor.WHITE));
@@ -1556,7 +1570,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             lines.add(line("Збудовано",NamedTextColor.GREEN));
             if (project.stockBonusPercent()>0) lines.add(line("Село тримає на "+project.stockBonusPercent()+"% більше запасів",NamedTextColor.GRAY));
         } else {
-            lines.add(line("Етап "+(site.stage()+1)+" з "+project.stages().size()+" · "+stageTitle(site.stage()),NamedTextColor.YELLOW));
+            if (this.project.bakery()!=null) {
+                if (building.queued()) lines.add(line("Після іншої споруди · внески збережено",NamedTextColor.YELLOW));
+                else if (building.priority()==null) lines.add(line("Голосів матеріалами · "+building.votes(),NamedTextColor.YELLOW));
+            }
+            if (site.stage()<project.stages().size()) lines.add(line("Етап "+(site.stage()+1)+" з "+project.stages().size()
+                +" · "+project.stages().get(site.stage()).title(),NamedTextColor.YELLOW));
             for (var part:building.parts()) if (part.have()<part.need())
                 lines.add(line("Бракує: ",NamedTextColor.GRAY).append(Items.count(part.item(),(int)(part.need()-part.have()))));
         }
@@ -1565,9 +1584,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     /** What we build, what is missing and what this player has brought. */
     private void building(Player p,String pool) {
+        building(p,pool,Project.STOREHOUSE);
+    }
+    private void building(Player p,String pool,String kind) {
+        var project=kind.equals(Project.BAKERY)?this.project.bakery():this.project;
         String actor=actor(p);
         wake(p,pool);
-        runRead(p,()->engine.building(store,pool,actor),building->{
+        runRead(p,()->engine.building(store,pool,actor,kind),building->{
             if (!p.isOnline()) return;
             if (building==null) {p.sendMessage("Це поселення нічого не будує.");return;}
             var site=building.site();
@@ -1577,9 +1600,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             for (int i=0;i<count;i++) {
                 boolean done=i<site.stage(), current=i==site.stage();
                 var lines=new ArrayList<Component>();
-                lines.add(line("Етап "+(i+1)+" · "+stageTitle(i),NamedTextColor.WHITE));
+                lines.add(line("Етап "+(i+1)+" · "+project.stages().get(i).title(),NamedTextColor.WHITE));
                 lines.add(done ? line("Завершено, матеріали витрачено",NamedTextColor.GREEN)
-                    : current ? line("Збираємо матеріали",NamedTextColor.YELLOW) : line("Попереду",NamedTextColor.GRAY));
+                    : current && !building.queued() ? line("Збираємо матеріали",NamedTextColor.YELLOW) : line("Попереду",NamedTextColor.GRAY));
                 project.stages().get(i).needs().forEach((item,n)->lines.add(line("",NamedTextColor.GRAY).append(Items.count(item,n))));
                 menu.button((9-count)/2+i,done ? Material.LIME_DYE : current ? Material.YELLOW_DYE : Material.GRAY_DYE,lines,null);
             }
@@ -1595,7 +1618,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 if (part.order()>0) {
                     lines.add(line("Натисни, щоб здати за нагороду",NamedTextColor.GREEN));
                     action=()->details(p,part.order(),pool);
-                } else if (part.payable()) lines.add(line("Картка скоро з’явиться на дошці",NamedTextColor.GRAY));
+                } else if (building.queued()) lines.add(line("Чекаємо завершення іншої споруди",NamedTextColor.GRAY));
+                else if (part.payable()) lines.add(line("Картка скоро з’явиться на дошці",NamedTextColor.GRAY));
                 else if (lack>0) {
                     lines.add(line("Фонду нема чим платити: ",NamedTextColor.YELLOW).append(Items.name(part.reward())));
                     lines.add(line("Натисни, щоб пожертвувати",NamedTextColor.GRAY));
@@ -1603,7 +1627,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 }
                 menu.button(slot++,Items.stack(part.item()),lines,action);
             }
-            if (site.done()) menu.button(13,Material.BRICKS,buildingLines(building),null);
+            if (site.done()) menu.button(13,Material.BRICKS,buildingLines(building,project),null);
             var people=new ArrayList<Component>();
             people.add(line("Вкладники",NamedTextColor.WHITE));
             if (building.contributors().isEmpty()) people.add(line("Поки нікого. Стань першим.",NamedTextColor.GRAY));
@@ -1611,7 +1635,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (building.contributors().size()>10) people.add(line("і ще "+(building.contributors().size()-10),NamedTextColor.GRAY));
             menu.button(29,Material.OAK_SIGN,people,null);
             menu.button(31,Material.ARROW,"До дошки",List.of(),()->list(p,0,pool));
-            menu.button(33,Material.BOOK,"Як це працює",List.of("Здай матеріал у картці проєкту:","дістанеш нагороду, репутацію й ім’я на табличці.",
+            if (this.project.bakery()!=null && !site.done()) menu.button(35,Material.PAPER,
+                "Черга будівництва",List.of("Напрям визначають внесені в проєкти матеріали",
+                    "Після перших "+this.project.voteAt()+" предметів першим іде проєкт із більшим внесенням",
+                    "За рівності першою йде Комора"),null);
+            menu.button(33,Material.BOOK,"Як це працює",List.of("Здай матеріал у картці проєкту:","дістанеш нагороду, репутацію й місце серед вкладників.",
                 "Коли етап зібрано, матеріали йдуть на будову.","«Запаси й пожертви» — подарунок складу","без нагороди й без імені."),null);
             menu.open(p);
         });
@@ -1890,6 +1918,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 var good=services.goods().get(i);
                 var ready=counter.pending().get(good.id());
                 var condition=counter.conditions().get(good.id());
+                if (condition==null && ready==null) continue;
                 boolean available=ready==null && condition.state()!=Services.State.PAUSED;
                 var lines=goodLines(good);
                 lines.addAll(1,ready!=null ? List.of(line("Виконується · "+timeLeft(ready-Instant.now().getEpochSecond()),NamedTextColor.YELLOW))

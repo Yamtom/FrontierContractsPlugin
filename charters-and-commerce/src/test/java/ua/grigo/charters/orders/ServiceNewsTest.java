@@ -456,6 +456,6 @@ class ServiceNewsTest {
                 assertFalse(words.group(1).matches(".*[0-9%].*"),words.group(1));
             }
         }
-        assertEquals(4,services);
+        assertEquals(5,services);
     }
 }

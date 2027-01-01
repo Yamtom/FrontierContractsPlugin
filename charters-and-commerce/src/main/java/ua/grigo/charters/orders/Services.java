@@ -168,10 +168,19 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
         }
     }
     /** Goods made from the settlement's own stock. */
-    record Good(String id,String title,Map<String,Integer> stock,int emeralds,String output,int amount,long seconds,Voice voice) {
+    record Good(String id,String title,Map<String,Integer> stock,int emeralds,String output,int amount,long seconds,Voice voice,
+                String requiresProject) {
+        Good(String id,String title,Map<String,Integer> stock,int emeralds,String output,int amount,long seconds,Voice voice) {
+            this(id,title,stock,emeralds,output,amount,seconds,voice,"");
+        }
         Good(String id,String title,Map<String,Integer> stock,int emeralds,String output,int amount,long seconds) {
             this(id,title,stock,emeralds,output,amount,seconds,Voice.NONE);
         }
+    }
+    private static boolean unlocked(OrderStore store,String pool,Good good) throws SQLException {
+        if (good.requiresProject().isEmpty()) return true;
+        var site=store.project(pool,good.requiresProject());
+        return site!=null && site.done();
     }
     /** What people say about a service, in words only: working when it goes on, lacking by the material that is short. */
     record Voice(String working,Map<String,String> lacking) {
@@ -300,6 +309,7 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
         var room=storeroom(store,engine,pool);
         var result=new HashMap<String,Condition>();
         for (var good:goods) {
+            if (!unlocked(store,pool,good)) continue;
             String item=lacking(room,good,1);
             result.put(good.id(),!item.isEmpty() ? new Condition(State.PAUSED,item,why(room,good,item),store.wanted(pool,item))
                 : new Condition(lacking(room,good,2).isEmpty() ? State.WORKING : State.LAST,"","",false));
@@ -335,6 +345,7 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
         if (!goods.isEmpty()) {
             var room=storeroom(store,engine,pool);
             for (var good:goods) {
+                if (!unlocked(store,pool,good)) continue;
                 offered.add(good.id());
                 String item=lacking(room,good,1);
                 String why=item.isEmpty() ? "" : why(room,good,item);
@@ -372,6 +383,7 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
     }
     void checkGood(OrderStore store,OrderEngine engine,String pool,String actor,Good good) throws SQLException {
         settlement(store,pool);
+        require(unlocked(store,pool,good),"Ця послуга відкриється після завершення будівництва.");
         require(!store.pendingWork(pool,actor).containsKey(good.id()),"Це замовлення для тебе вже виконують.");
         String item=lacking(storeroom(store,engine,pool),good,1);
         if (!item.isEmpty()) throw new IllegalArgumentException(

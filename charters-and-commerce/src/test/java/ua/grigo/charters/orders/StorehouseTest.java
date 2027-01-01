@@ -63,7 +63,9 @@ class StorehouseTest {
         return open.getFirst();
     }
     private void bring(String actor,int n) throws Exception {
-        var card=card();
+        bring(card(),actor,n);
+    }
+    private void bring(OrderStore.Order card,String actor,int n) throws Exception {
         change(()->{db.resolve(db.prepare(actor,card.spec().itemKey(),n),true);return null;});
         change(()->db.contribute(card.id(),actor,Spec.Kind.SUPPLY,n));
     }
@@ -111,6 +113,38 @@ class StorehouseTest {
         tick(SMALL);
         assertEquals(2,db.journalEntries(POOL,OrderStore.JournalKind.PROJECT_CONSUME).size());
         assertEquals(List.of(new OrderStore.Contributor("a",20),new OrderStore.Contributor("b",20)),db.contributors(site().id()));
+    }
+
+    @Test void contributionsPrioritizeOneProjectAndPreserveTheOtherReserve() throws Exception {
+        var bakery=project(0,Map.of("COBBLESTONE",8));
+        var plan=new Project("Storehouse",50,bakery.stages(),bakery,6);
+        var engine=engine(plan,QUIET);
+        var loaves=new Services.Good("loaves","Loaves",Map.of("WHEAT",1),0,"BREAD",2,60,Services.Voice.NONE,Project.BAKERY);
+        tick(plan);
+        assertNull(db.projectPriority(POOL));
+        var bake=db.project(POOL,Project.BAKERY);
+        assertThrows(IllegalArgumentException.class,()->Services.NONE.checkGood(db,engine,POOL,"a",loaves));
+        bring(card(),"a",2);
+        bring(db.openProjectOrders(bake.id()).getFirst(),"b",4);
+        tick(plan);
+        assertEquals(Project.BAKERY,db.projectPriority(POOL));
+        assertTrue(db.openProjectOrders(site().id()).isEmpty());
+        assertEquals(2,reserve("COBBLESTONE"));
+
+        at(DAY);
+        tick(plan);
+        bring(db.openProjectOrders(bake.id()).getFirst(),"b",4);
+        tick(plan);
+        assertTrue(db.project(POOL,Project.BAKERY).done());
+        assertEquals(Project.BAKERY,db.projectPriority(POOL));
+        assertDoesNotThrow(()->Services.NONE.checkGood(db,engine,POOL,"a",loaves));
+        tick(plan);
+        assertEquals(6,card().spec().goal()-card().done());
+        assertEquals(2,reserve("COBBLESTONE"));
+        bring("a",6);
+        tick(plan);
+        assertTrue(site().done());
+        assertEquals(16,db.journalAbsTotal(POOL,OrderStore.JournalKind.PROJECT_CONSUME));
     }
 
     @Test void nothingAppearsOrVanishesOutsideTheJournal() throws Exception {

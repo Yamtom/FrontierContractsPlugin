@@ -77,6 +77,7 @@ final class OrderEngine {
         // A finished batch wakes its village, so its payment is published in this very pass.
         store.finishBatches();
         if (!project.enabled()) store.pauseProjects();
+        else if (project.bakery()==null) store.pauseProjectKind(Project.BAKERY);
         if (plan.candidates().isEmpty()) return 0;
         var pools = new LinkedHashSet<String>();
         pools.add(plan.pool());
@@ -129,9 +130,42 @@ final class OrderEngine {
         if (pool.equals(plan.pool())) return;
         var site=store.project(pool,Project.STOREHOUSE);
         if (site==null) site=store.startProject(pool,Project.STOREHOUSE);
+        if (project.bakery()==null) {
+            buildSite(store,site,project,Project.STOREHOUSE,true);
+            return;
+        }
+        var bakery=store.project(pool,Project.BAKERY);
+        if (bakery==null) bakery=store.startProject(pool,Project.BAKERY);
+        String priority=store.projectPriority(pool);
+        if (priority==null) {
+            long a=store.projectMaterials(site), b=store.projectMaterials(bakery);
+            if (site.stage()>0 || bakery.stage()>0 || a+b>=project.voteAt()) {
+                // A migrated village keeps the building already underway. Ties favour the granary.
+                priority=site.stage()>0 || (bakery.stage()==0 && a>=b) ? Project.STOREHOUSE : Project.BAKERY;
+                store.chooseProject(pool,priority);
+            } else {
+                buildSite(store,site,project,Project.STOREHOUSE,false);
+                buildSite(store,bakery,project.bakery(),Project.BAKERY,false);
+                return;
+            }
+        }
+        if (priority.equals(Project.BAKERY) && !bakery.done()) {
+            pauseSite(store,site);
+            buildSite(store,bakery,project.bakery(),Project.BAKERY,true);
+        } else if (!site.done()) {
+            pauseSite(store,bakery);
+            buildSite(store,site,project,Project.STOREHOUSE,true);
+        } else {
+            buildSite(store,bakery,project.bakery(),Project.BAKERY,true);
+        }
+    }
+    private static void pauseSite(OrderStore store,OrderStore.Site site) throws SQLException {
+        for (var order:store.openProjectOrders(site.id())) store.dropProjectOrder(order);
+    }
+    private void buildSite(OrderStore store,OrderStore.Site site,Project plan,String kind,boolean canProgress) throws SQLException {
         while (!site.done()) {
             // An administrator may have shortened the list since the last stage.
-            var needs=site.stage()<project.stages().size() ? project.stages().get(site.stage()).needs() : Map.<String,Integer>of();
+            var needs=site.stage()<plan.stages().size() ? plan.stages().get(site.stage()).needs() : Map.<String,Integer>of();
             var missing=new HashMap<String,Integer>();
             for (var need:needs.entrySet()) {
                 long lack=need.getValue()-store.quantity(OrderStore.reserve(site.id()),need.getKey());
@@ -145,20 +179,21 @@ final class OrderEngine {
                 else room.merge(open.spec().itemKey(),-left,Integer::sum);
             }
             if (!missing.isEmpty()) {
-                if (store.openProjectOrders(site.id()).isEmpty()) publishForProject(store,site,needs,missing);
+                if (store.openProjectOrders(site.id()).isEmpty()) publishForProject(store,site,plan,needs,missing);
                 return;
             }
-            store.finishStage(site,needs,site.stage()>=project.stages().size()-1);
-            site=store.project(pool,Project.STOREHOUSE);
+            if (!canProgress) return;
+            store.finishStage(site,needs,site.stage()>=plan.stages().size()-1);
+            site=store.project(site.pool(),kind);
         }
     }
-    private void publishForProject(OrderStore store,OrderStore.Site site,Map<String,Integer> needs,Map<String,Integer> missing) throws SQLException {
+    private void publishForProject(OrderStore store,OrderStore.Site site,Project plan,Map<String,Integer> needs,Map<String,Integer> missing) throws SQLException {
         var items=new ArrayList<>(missing.keySet());
         items.sort(Comparator.<String>comparingDouble(item->-(double)missing.get(item)/needs.get(item)).thenComparing(Comparator.naturalOrder()));
         for (String item:items) {
             var card=projectCard(store,site.pool(),item,missing.get(item));
             if (card==null) continue;
-            store.publishForProject(site,card.resized(project.title()+" · "+project.stages().get(site.stage()).title(),
+            store.publishForProject(site,card.resized(plan.title()+" · "+plan.stages().get(site.stage()).title(),
                 card.goal(),card.reward(),card.amount(),card.hours()).because("Матеріали підуть на будову, не на склад"));
             return;
         }
@@ -185,25 +220,35 @@ final class OrderEngine {
     /** order is the open card for this material, or 0; reward is what the village pays with; payable: the fund has enough of it for a card. */
     record Part(String item,int need,long have,long own,long order,String reward,boolean payable) {}
     /** own is everything this player has brought to the project so far. */
-    record Building(OrderStore.Site site,List<Part> parts,long own,List<OrderStore.Contributor> contributors) {}
+    record Building(OrderStore.Site site,List<Part> parts,long own,List<OrderStore.Contributor> contributors,
+                    String priority,boolean queued,long votes) {}
     /** What the project screen shows, or null where there is nothing to build. */
     Building building(OrderStore store,String pool,String actor) throws SQLException {
-        var site=pool==null || !project.enabled() ? null : store.project(pool,Project.STOREHOUSE);
+        return building(store,pool,actor,Project.STOREHOUSE);
+    }
+    Building building(OrderStore store,String pool,String actor,String kind) throws SQLException {
+        var plan=kind.equals(Project.BAKERY)?project.bakery():project;
+        var site=pool==null || plan==null || !plan.enabled() ? null : store.project(pool,kind);
         if (site==null) return null;
+        String priority=project.bakery()==null?null:store.projectPriority(pool);
+        String otherKind=kind.equals(Project.BAKERY)?Project.STOREHOUSE:Project.BAKERY;
+        var other=priority!=null && priority.equals(otherKind)?store.project(pool,otherKind):null;
+        boolean queued=!site.done() && other!=null && !other.done();
         var own=store.brought(site.id(),actor);
         var parts=new ArrayList<Part>();
-        if (!site.done() && site.stage()<project.stages().size()) {
+        if (!site.done() && site.stage()<plan.stages().size()) {
             var open=store.openProjectOrders(site.id());
-            for (var need:project.stages().get(site.stage()).needs().entrySet()) {
+            for (var need:plan.stages().get(site.stage()).needs().entrySet()) {
                 String item=need.getKey();
                 long order=open.stream().filter(o->o.spec().itemKey().equals(item)).mapToLong(OrderStore.Order::id).findFirst().orElse(0);
                 var rate=rate(item);
                 long have=Math.min(need.getValue(),store.quantity(OrderStore.reserve(site.id()),item));
                 parts.add(new Part(item,need.getValue(),have,own.getOrDefault(item,0L),order,rate==null?"":rate.reward(),
-                    have<need.getValue() && projectCard(store,pool,item,(int)(need.getValue()-have))!=null));
+                    !queued && have<need.getValue() && projectCard(store,pool,item,(int)(need.getValue()-have))!=null));
             }
         }
-        return new Building(site,parts,own.values().stream().mapToLong(Long::longValue).sum(),store.contributors(site.id()));
+        return new Building(site,parts,own.values().stream().mapToLong(Long::longValue).sum(),store.contributors(site.id()),
+            priority,queued,store.projectMaterials(site));
     }
     /** A finished storehouse holds more, so the settlement aims for more. 100 is the usual size. */
     private int capacity(OrderStore store,String pool) throws SQLException {

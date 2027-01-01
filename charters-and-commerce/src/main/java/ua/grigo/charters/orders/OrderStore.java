@@ -296,6 +296,7 @@ final class OrderStore implements AutoCloseable {
                     shown INTEGER,
                     UNIQUE(pool,kind))
                 """);
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS project_priority(pool TEXT PRIMARY KEY,kind TEXT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS project_orders(order_id INTEGER PRIMARY KEY REFERENCES orders,project_id INTEGER NOT NULL REFERENCES projects)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS orders_by_project ON project_orders(project_id)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS project_notices(actor TEXT NOT NULL,project_id INTEGER NOT NULL REFERENCES projects,stage INTEGER NOT NULL,PRIMARY KEY(actor,project_id,stage))");
@@ -701,6 +702,22 @@ final class OrderStore implements AutoCloseable {
         update("INSERT INTO projects(pool,kind,started_at) VALUES(?,?,?)",pool,kind,now());
         return project(pool,kind);
     }
+    String projectPriority(String pool) throws SQLException {
+        return query("SELECT kind FROM project_priority WHERE pool=?",r->r.getString(1),pool)
+            .stream().findFirst().orElse(null);
+    }
+    void chooseProject(String pool,String kind) throws SQLException {
+        update("INSERT INTO project_priority VALUES(?,?) ON CONFLICT(pool) DO NOTHING",pool,kind);
+    }
+    long projectMaterials(Site site) throws SQLException {
+        return number("SELECT coalesce(sum(n),0) FROM balance WHERE owner=?",reserve(site.id()));
+    }
+    void pauseProjectKind(String kind) throws SQLException {
+        for (var order:query("""
+            SELECT o.* FROM project_orders po JOIN projects p ON p.project_id=po.project_id
+            JOIN orders o ON o.id=po.order_id WHERE p.kind=? AND o.state='OPEN'
+            """,this::row,kind)) dropProjectOrder(order);
+    }
     /** Paid from the fund like any other order, but what players bring goes to the project's reserve. */
     long publishForProject(Site site,Spec spec) throws SQLException {
         long id=publish(site.pool(),spec);
@@ -750,16 +767,18 @@ final class OrderStore implements AutoCloseable {
         return result;
     }
     /** stage is the one that was finished; own is everything this player has brought to the project. */
-    record ProjectNotice(String pool,int stage,boolean last,long own) {}
+    record ProjectNotice(String pool,int stage,boolean last,long own,String kind) {
+        ProjectNotice(String pool,int stage,boolean last,long own) { this(pool,stage,last,own,Project.STOREHOUSE); }
+    }
     boolean hasProjectNotices(String actor) throws SQLException {
         return number("SELECT EXISTS(SELECT 1 FROM project_notices WHERE actor=?)",actor)!=0;
     }
     List<ProjectNotice> takeProjectNotices(String actor) throws SQLException {
         var rows=query("""
             SELECT p.pool,n.stage,p.completed_at IS NOT NULL AND n.stage=p.stage,(SELECT sum(l.n) FROM project_orders o JOIN ledger l ON l.order_id=o.order_id
-                WHERE o.project_id=n.project_id AND l.actor=n.actor)
+                WHERE o.project_id=n.project_id AND l.actor=n.actor),p.kind
             FROM project_notices n JOIN projects p ON p.project_id=n.project_id WHERE n.actor=? ORDER BY n.project_id,n.stage
-            """,r->new ProjectNotice(r.getString(1),r.getInt(2),r.getBoolean(3),r.getLong(4)),actor);
+            """,r->new ProjectNotice(r.getString(1),r.getInt(2),r.getBoolean(3),r.getLong(4),r.getString(5)),actor);
         if (!rows.isEmpty()) update("DELETE FROM project_notices WHERE actor=?",actor);
         return rows;
     }
@@ -1021,6 +1040,8 @@ final class OrderStore implements AutoCloseable {
         update("INSERT OR IGNORE INTO village_raid SELECT ?,until FROM village_raid WHERE pool=?",pool,old);
         update("DELETE FROM village_raid WHERE pool=?",old);
         adoptProjects(old,pool);
+        update("INSERT OR IGNORE INTO project_priority SELECT ?,kind FROM project_priority WHERE pool=?",pool,old);
+        update("DELETE FROM project_priority WHERE pool=?",old);
         update("DELETE FROM service_states WHERE pool=?",old);
         update("DELETE FROM service_news WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_watch SELECT ?,sponsor,paid_until FROM village_watch WHERE pool=?",pool,old);

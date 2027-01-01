@@ -8,10 +8,12 @@ import java.util.Map;
  * The building a settlement works on together. Players bring the materials through paid cards; what a stage needs is
  * kept apart from the fund and used up once the stage is complete.
  */
-record Project(String title,int stockBonusPercent,List<Stage> stages) {
+record Project(String title,int stockBonusPercent,List<Stage> stages,Project bakery,int voteAt) {
+    Project(String title,int stockBonusPercent,List<Stage> stages) { this(title,stockBonusPercent,stages,null,0); }
     record Stage(String title,Map<String,Integer> needs) {}
     record PlaqueText(List<String> front,List<String> back) {}
     static final String STOREHOUSE="storehouse";
+    static final String BAKERY="bakery";
     static final int SIGN_MAX_PX=90;
     static final Project NONE=new Project("",0,List.of());
     boolean enabled() { return !stages.isEmpty(); }
