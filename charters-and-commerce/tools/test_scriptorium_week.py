@@ -48,7 +48,7 @@ class ScriptoriumWeekTest(unittest.TestCase):
                          "job_id,utc) VALUES(?,?,1,?,?,?,0,?,?)", (pool, book, actor, actor, copies, job, int(START + at)))
 
     def result(self, **rules):
-        self.con.execute("INSERT INTO ledger(actor,utc) VALUES('u1',?)", (START + 7 * DAY - 1,))
+        self.con.execute("INSERT INTO ledger(actor,utc) VALUES('u1',?)", (START + 7 * DAY,))
         self.con.commit()
         rules = week.DEFAULTS | rules
         m = week.measure(self.db, rules)
@@ -151,7 +151,7 @@ class ScriptoriumWeekTest(unittest.TestCase):
         m = week.measure(self.db, week.DEFAULTS)
         verdict = week.advice(m, week.DEFAULTS)
         self.assertFalse(verdict["enough"])
-        self.assertIn("гравців: 1", verdict["why"])
+        self.assertIn("учасників Скрипторію: 1", verdict["why"])
         self.assertIn("діб", verdict["why"])
 
     def test_quiet_last_days_still_count_while_the_server_runs(self):
@@ -169,6 +169,42 @@ class ScriptoriumWeekTest(unittest.TestCase):
         full = week.measure(self.db, week.DEFAULTS)
         self.assertEqual(7.0, full["days"])
         self.assertTrue(week.advice(full, week.DEFAULTS)["enough"])
+
+    def test_week_requires_all_seven_days_and_two_scriptorium_participants(self):
+        self.sample("u1", 0)
+        self.con.execute("INSERT INTO ledger(actor,utc) VALUES('board-only',?)", (START + 7 * DAY - 1,))
+        self.con.commit()
+        m = week.measure(self.db, week.DEFAULTS)
+        self.assertEqual(7.0, m["days"])
+        self.assertFalse(m["window_complete"])
+        self.assertEqual((2, 1), (m["players"], m["participants"]))
+        self.assertFalse(week.advice(m, week.DEFAULTS)["enough"])
+        self.con.execute("INSERT INTO ledger(actor,utc) VALUES('board-only',?)", (START + 7 * DAY,))
+        self.con.commit()
+        m = week.measure(self.db, week.DEFAULTS)
+        self.assertTrue(m["window_complete"])
+        self.assertFalse(week.advice(m, week.DEFAULTS)["enough"])
+
+    def test_an_order_without_a_sample_cannot_start_the_clock(self):
+        self.order("u2", 0)
+        self.con.commit()
+        self.assertIsNone(week.measure(self.db, week.DEFAULTS))
+        self.sample("u1", DAY)
+        self.con.commit()
+        m = week.measure(self.db, week.DEFAULTS, START)
+        self.assertEqual(0, m["orders"])
+        self.assertEqual(START + DAY, int(week.datetime.fromisoformat(m["from"]).timestamp()))
+
+    def test_sharing_counts_only_paid_orders_in_the_reviewed_week(self):
+        self.sample("u1", 0)
+        self.order("u2", 1)
+        self.order("u2", DAY)
+        self.order("u3", 8 * DAY)
+        self.con.commit()
+        shared = week.sharing(self.db, (START + DAY, START + 8 * DAY))
+        self.assertEqual(1, shared["finds"])
+        self.assertEqual(1, shared["orders_by_others"])
+        self.assertEqual(1, shared["players_using_others"])
 
     def test_orders_after_the_week_do_not_count_and_full_catalog_is_noted(self):
         for n in range(8):
