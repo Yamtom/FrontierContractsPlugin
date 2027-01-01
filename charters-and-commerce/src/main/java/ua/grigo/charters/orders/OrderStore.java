@@ -297,6 +297,7 @@ final class OrderStore implements AutoCloseable {
                     UNIQUE(pool,kind))
                 """);
             s.executeUpdate("CREATE TABLE IF NOT EXISTS project_priority(pool TEXT PRIMARY KEY,kind TEXT NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS project_sites(project_id INTEGER PRIMARY KEY,world TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,status TEXT NOT NULL,updated_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS project_orders(order_id INTEGER PRIMARY KEY REFERENCES orders,project_id INTEGER NOT NULL REFERENCES projects)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS orders_by_project ON project_orders(project_id)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS project_notices(actor TEXT NOT NULL,project_id INTEGER NOT NULL REFERENCES projects,stage INTEGER NOT NULL,PRIMARY KEY(actor,project_id,stage))");
@@ -689,11 +690,32 @@ final class OrderStore implements AutoCloseable {
     }
 
     /** stage is how many are finished. */
-    record Site(long id,String pool,int stage,boolean done) {}
+    record Site(long id,String pool,String kind,int stage,boolean done) {
+        Site(long id,String pool,int stage,boolean done) { this(id,pool,Project.STOREHOUSE,stage,done); }
+    }
+    record PlacedSite(long projectId,String world,int x,int y,int z,String status) {}
     record Contributor(String actor,long n) {}
     static String reserve(long project) { return "project/"+project; }
     private static Site site(ResultSet r) throws SQLException {
-        return new Site(r.getLong("project_id"),r.getString("pool"),r.getInt("stage"),r.getObject("completed_at")!=null);
+        return new Site(r.getLong("project_id"),r.getString("pool"),r.getString("kind"),r.getInt("stage"),r.getObject("completed_at")!=null);
+    }
+    PlacedSite placedSite(long projectId) throws SQLException {
+        return query("SELECT project_id,world,x,y,z,status FROM project_sites WHERE project_id=?",
+            r->new PlacedSite(r.getLong(1),r.getString(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getString(6)),projectId)
+            .stream().findFirst().orElse(null);
+    }
+    List<Site> completedUnplacedProjects() throws SQLException {
+        return query("""
+            SELECT p.* FROM projects p LEFT JOIN project_sites s ON s.project_id=p.project_id
+            WHERE p.completed_at IS NOT NULL AND s.project_id IS NULL ORDER BY p.project_id
+            """,OrderStore::site);
+    }
+    void recordPlacedSite(long projectId,String world,int x,int y,int z,String status) throws SQLException {
+        update("""
+            INSERT INTO project_sites(project_id,world,x,y,z,status,updated_at) VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(project_id) DO UPDATE SET world=excluded.world,x=excluded.x,y=excluded.y,
+                z=excluded.z,status=excluded.status,updated_at=excluded.updated_at
+            """,projectId,world,x,y,z,status,now());
     }
     Site project(String pool,String kind) throws SQLException {
         return query("SELECT * FROM projects WHERE pool=? AND kind=?",OrderStore::site,pool,kind).stream().findFirst().orElse(null);

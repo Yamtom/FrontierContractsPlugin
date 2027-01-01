@@ -71,7 +71,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private volatile String lastAdminToken=null;
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
-    private NamespacedKey receipt, selected, boardKey, boardPoolKey, boardPanelKey, surveyKey, plaqueKey;
+    private NamespacedKey receipt, selected, boardKey, boardPoolKey, boardPanelKey, surveyKey, plaqueKey, plaqueKindKey;
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
@@ -97,6 +97,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         boardPanelKey=NamespacedKey.fromString("chartersorders:board_panel");
         surveyKey=NamespacedKey.fromString("chartersorders:survey_start");
         plaqueKey=NamespacedKey.fromString("chartersorders:project_plaque");
+        plaqueKindKey=NamespacedKey.fromString("chartersorders:project_plaque_kind");
         var cmd=Objects.requireNonNull(plugin.getCommand("orders"));
         cmd.setExecutor(this);
         cmd.setTabCompleter(this);
@@ -105,6 +106,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             submit(this::refreshOrders,duties->activeWatch=duties,this::logFailure);
             submitRead(store::stalePlaques,plaques->plaques.forEach(this::writePlaque),this::logFailure);
+            if (project.enabled() && project.placeBlocks()) {
+                submitRead(store::completedUnplacedProjects,this::placeCompletedProjects,this::logFailure);
+            }
             submit(store::expireCargo,loads->loads.forEach(load->{
                 var uuid=UUID.fromString(load.actor());
                 carried.remove(uuid);
@@ -259,6 +263,16 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         String stTitle=site.stage()<totalStages?project.stages().get(st).title():"";
                         granaryPin=new BlueMapVillages.GranaryPin(true,project.title(),false,
                             site.stage(),totalStages,stTitle,project.stockBonusPercent(),pct,contribs,granaryText,needPins);
+                    }
+                    if (project.bakery()!=null) {
+                        var bakeSite=store.project(pool,Project.BAKERY);
+                        if (bakeSite!=null && (bakeSite.done() || bakeSite.stage()>0)) {
+                            int bStages=project.bakery().stages().size();
+                            String bakeNote=bakeSite.done()
+                                ? project.bakery().title()+": збудовано"
+                                : project.bakery().title()+": етап "+(bakeSite.stage()+1)+"/"+bStages;
+                            granaryText+=" · "+bakeNote;
+                        }
                     }
                 }
 
@@ -832,7 +846,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private String stageTitle(int stage) {
         return stage>=0 && stage<project.stages().size() ? project.stages().get(stage).title() : String.valueOf(stage+1);
     }
-    /** Makes the sign in front of the administrator name the people who build the village's project. */
+    /** Makes the sign in front of the administrator name the people who build a village's project. */
     private void bindPlaque(CommandSender s,String[] args) {
         admin(s);
         var p=player(s);
@@ -840,17 +854,34 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         var block=p.getTargetBlockExact(5);
         if (block==null || !(block.getState() instanceof Sign sign)) throw new IllegalArgumentException("Подивіться на табличку в межах п’яти блоків.");
         if (sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) throw new IllegalArgumentException("Ця табличка вже є дошкою замовлень.");
-        var village=args.length>1 ? null : VillageFunds.find(block);
-        String pool=args.length>1 ? pool(args[1]) : village==null ? null : village.pool();
-        if (pool==null) throw new IllegalArgumentException("Табличка стоїть поза селом. Вкажіть фонд: /orders plaque ФОНД");
+        String kind=Project.STOREHOUSE;
+        String poolArg=null;
+        if (args.length==2) {
+            String a1=args[1].toLowerCase(Locale.ROOT);
+            if (a1.equals(Project.STOREHOUSE) || a1.equals(Project.BAKERY)) kind=a1;
+            else poolArg=args[1];
+        } else if (args.length>=3) {
+            poolArg=args[1];
+            kind=args[2].toLowerCase(Locale.ROOT);
+        }
+        if (!kind.equals(Project.STOREHOUSE) && !kind.equals(Project.BAKERY))
+            throw new IllegalArgumentException("Невідомий проєкт: "+kind+". Доступно: storehouse, bakery.");
+        if (kind.equals(Project.BAKERY) && project.bakery()==null)
+            throw new IllegalArgumentException("Пекарня вимкнена в orders.project.bakery.");
+        Project plan=kind.equals(Project.BAKERY) ? project.bakery() : project;
+        var village=poolArg!=null ? null : VillageFunds.find(block);
+        String pool=poolArg!=null ? pool(poolArg) : village==null ? null : village.pool();
+        if (pool==null) throw new IllegalArgumentException("Табличка стоїть поза селом. Вкажіть фонд: /orders plaque ФОНД [storehouse|bakery]");
         if (pool.equals(sharedPool())) throw new IllegalArgumentException("Спільний фонд нічого не будує. Вкажіть фонд села.");
         String place=block.getWorld().getUID()+";"+block.getX()+";"+block.getY()+";"+block.getZ();
-        run(s,()->store.bindPlaque(pool,Project.STOREHOUSE,place),known->{
-            if (!known) {s.sendMessage("У цього поселення ще немає проєкту. Спершу відкрийте його дошку.");return;}
+        String chosenKind=kind;
+        run(s,()->store.bindPlaque(pool,chosenKind,place),known->{
+            if (!known) {s.sendMessage("У цього поселення ще немає проєкту «"+plan.title()+"». Спершу відкрийте його дошку.");return;}
             if (!(block.getState() instanceof Sign now)) {s.sendMessage("Табличку прибрали.");return;}
             now.getPersistentDataContainer().set(plaqueKey,PersistentDataType.STRING,pool);
+            now.getPersistentDataContainer().set(plaqueKindKey,PersistentDataType.STRING,chosenKind);
             now.update();
-            s.sendMessage("Табличку проєкту «"+project.title()+"» прив’язано до "+pool+". Напис з’явиться за кілька секунд.");
+            s.sendMessage("Табличку проєкту «"+plan.title()+"» прив’язано до "+pool+". Напис з’явиться за кілька секунд.");
         });
     }
     /** Runs again until the sign shows the current stage, also after a restart. */
@@ -870,11 +901,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         var tags=sign.getPersistentDataContainer();
         if (!tags.has(plaqueKey,PersistentDataType.STRING) || tags.has(boardKey,PersistentDataType.BYTE)) return false;
         var site=plaque.site();
+        Project plan=Project.BAKERY.equals(site.kind()) && project.bakery()!=null ? project.bakery() : project;
         int people=plaque.contributors().size();
         // Reading a name may need the player's file, so only those that fit are looked up.
         var names=plaque.contributors().stream().limit(site.done() ? 7 : 0).map(who->playerName(who.actor())).toList();
-        var text=Project.formatPlaque(project.title(),site.stage(),project.stages().size(),
-            site.done() ? "" : stageTitle(site.stage()),site.done(),names,people);
+        String stTitle=site.done() || site.stage()>=plan.stages().size() ? "" : plan.stages().get(site.stage()).title();
+        var text=Project.formatPlaque(plan.title(),site.stage(),plan.stages().size(),stTitle,site.done(),names,people);
         for (int i=0;i<4;i++) {
             var frontText=text.front().get(i);
             sign.getSide(Side.FRONT).line(i,frontText.isEmpty()?Component.empty()
@@ -884,25 +916,82 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }
         sign.setWaxed(true);
         tags.set(plaqueKey,PersistentDataType.STRING,site.pool());
+        tags.set(plaqueKindKey,PersistentDataType.STRING,site.kind());
         return sign.update();
+    }
+    /** Безпечно ставить компактну пам'ятну споруду 3×3 для завершених проєктів лише у завантажених чанках. */
+    private void placeCompletedProjects(List<OrderStore.Site> sites) {
+        if (!project.enabled() || !project.placeBlocks() || sites.isEmpty()) return;
+        for (var site : sites) {
+            if (Project.BAKERY.equals(site.kind()) && project.bakery()==null) continue;
+            var bp=villageBells.get(site.pool());
+            World world=bp!=null ? Bukkit.getWorld(bp.world()) : null;
+            int ax, az;
+            if (world!=null) {
+                ax=bp.x(); az=bp.z();
+            } else {
+                var c=BlueMapVillages.decodePool(site.pool());
+                if (c==null) continue;
+                world=Bukkit.getWorld(c.worldId());
+                if (world==null) continue;
+                ax=c.blockX(); az=c.blockZ();
+            }
+            if (!world.isChunkLoaded(ax>>4,az>>4)) continue;
+            Location plot=ProjectSitePlacer.findSafePlotNear(world,ax,az,3,18);
+            String wName=world.getName();
+            if (plot!=null) {
+                ProjectSitePlacer.placeLandmark(plot,site.kind());
+                int px=plot.getBlockX(), py=plot.getBlockY(), pz=plot.getBlockZ();
+                submit(()->{store.recordPlacedSite(site.id(),wName,px,py,pz,"PLACED");return null;},u->{},this::logFailure);
+                String title=Project.BAKERY.equals(site.kind()) && project.bakery()!=null
+                    ? project.bakery().title() : project.title();
+                plugin.getLogger().info("[Orders] Розміщено споруду «"+title+"» у селі "
+                    +poolDisplayName(site.pool())+" на ("+px+", "+py+", "+pz+")");
+            } else {
+                submit(()->{store.recordPlacedSite(site.id(),wName,ax,bp!=null?bp.y():72,az,"SKIPPED:no_safe_plot");return null;},
+                    u->{},this::logFailure);
+            }
+        }
     }
     private static String playerName(String actor) {
         var name=Bukkit.getOfflinePlayer(UUID.fromString(actor)).getName();
         return name==null ? "Мандрівник" : name;
     }
+    private record ExplainView(OrderEngine.Reading reading,String priority,
+                               OrderStore.Site granary,OrderStore.PlacedSite granaryPlaced,
+                               OrderStore.Site bakery,OrderStore.PlacedSite bakeryPlaced) {}
     /** The engine's own account of what it sees in one settlement and why it asks what it asks. */
     private void explain(CommandSender s,String pool) {
         admin(s);
-        runRead(s,()->engine.observe(store,pool),reading->{
+        runRead(s,()->{
+            var r=engine.observe(store,pool);
+            var g=store.project(pool,Project.STOREHOUSE);
+            var b=store.project(pool,Project.BAKERY);
+            return new ExplainView(r,store.projectPriority(pool),
+                g,g==null?null:store.placedSite(g.id()),
+                b,b==null?null:store.placedSite(b.id()));
+        },view->{
+            var reading=view.reading();
             var moods=String.join(", ",reading.moods().stream().map(VillageLife.Mood::name).toList());
             s.sendMessage(Component.text("Рушій · "+pool,NamedTextColor.GOLD));
             s.sendMessage("Обставини: "+(moods.isEmpty()?"немає":moods));
             s.sendMessage("Працювали тут: "+reading.workers()+" · місць на дошці: "+reading.slots());
+            if (view.granary()!=null || view.bakery()!=null) {
+                String pr=view.priority()==null?"голосування внесками":view.priority();
+                s.sendMessage("Проєкти · пріоритет: "+pr
+                    +(view.granary()!=null?" · Комора: "+projectStatusLabel(view.granary(),view.granaryPlaced()):"")
+                    +(view.bakery()!=null?" · Пекарня: "+projectStatusLabel(view.bakery(),view.bakeryPlaced()):""));
+            }
             for (var seen:reading.candidates())
                 s.sendMessage((seen.open()?"● ":"○ ")+seen.candidate().id()+": бракує "+Math.max(0,seen.missing())+" із "+seen.demand()
                     +" · партія "+seen.batchPercent()+"% · ціна "+seen.need().pricePercent()+"%"
                     +(seen.need().urgent()?" · нагально":""));
         });
+    }
+    private static String projectStatusLabel(OrderStore.Site site,OrderStore.PlacedSite placed) {
+        String st=site.done()?"готово":"етап "+(site.stage()+1);
+        if (placed!=null) st+=" ["+placed.status()+(placed.status().equals("PLACED")?" "+placed.x()+","+placed.y()+","+placed.z():"")+"]";
+        return st;
     }
     /** The last movements of items into and out of the game, so every batch, copy and fee can be traced. */
     private void journal(CommandSender s,String pool) {
@@ -1629,6 +1718,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (site.done()) {
             lines.add(line("Збудовано",NamedTextColor.GREEN));
             if (project.stockBonusPercent()>0) lines.add(line("Село тримає на "+project.stockBonusPercent()+"% більше запасів",NamedTextColor.GRAY));
+            else if (this.project.bakery()!=null && project==this.project.bakery())
+                lines.add(line("Відкрито послугу: Велика партія хліба",NamedTextColor.GRAY));
         } else {
             if (this.project.bakery()!=null) {
                 if (building.queued()) lines.add(line("Після іншої споруди · внески збережено",NamedTextColor.YELLOW));
@@ -1687,7 +1778,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 }
                 menu.button(slot++,Items.stack(part.item()),lines,action);
             }
-            if (site.done()) menu.button(13,Material.BRICKS,buildingLines(building,project),null);
+            if (site.done()) menu.button(13,Project.BAKERY.equals(kind)?Material.FURNACE:Material.BRICKS,buildingLines(building,project),null);
             var people=new ArrayList<Component>();
             people.add(line("Вкладники",NamedTextColor.WHITE));
             if (building.contributors().isEmpty()) people.add(line("Поки нікого. Стань першим.",NamedTextColor.GRAY));
@@ -2702,8 +2793,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (e.getHand()!=EquipmentSlot.HAND) return;
         if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(plaqueKey,PersistentDataType.STRING)) {
             e.setCancelled(true);
-            String built=sign.getPersistentDataContainer().get(plaqueKey,PersistentDataType.STRING);
-            building(p,built);
+            var tags=sign.getPersistentDataContainer();
+            String built=tags.get(plaqueKey,PersistentDataType.STRING);
+            String kind=tags.getOrDefault(plaqueKindKey,PersistentDataType.STRING,Project.STOREHOUSE);
+            building(p,built,kind);
             return;
         }
         if (e.getClickedBlock().getState() instanceof Sign sign && sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) {

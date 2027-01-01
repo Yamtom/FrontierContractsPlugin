@@ -180,12 +180,19 @@ final class Templates {
         var s = configuredSection(config,config.getRoot().getDefaults(),path);
         if (s == null || !s.getBoolean("enabled") || rotation.candidates().isEmpty()) return Project.NONE;
         var granary=projectStages(s,path,rotation,config.isSet(path),between(s,"stock-bonus-percent",0,400));
+        boolean placeBlocks=s.getBoolean("place-blocks",true);
         var bakerySection=configuredSection(config,config.getRoot().getDefaults(),path+".bakery");
-        if (!granary.enabled() || bakerySection==null || !bakerySection.getBoolean("enabled")) return granary;
+        if (!granary.enabled() || bakerySection==null || !bakerySection.getBoolean("enabled")) {
+            return granary.enabled()
+                ? new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),null,0,placeBlocks)
+                : granary;
+        }
         var bakery=projectStages(bakerySection,path+".bakery",rotation,config.isSet(path+".bakery"),0);
-        if (!bakery.enabled()) return granary;
+        if (!bakery.enabled()) {
+            return new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),null,0,placeBlocks);
+        }
         int vote=Math.min(between(bakerySection,"select-after",1,20736),Math.min(granary.total(1),bakery.total(1)));
-        return new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),bakery,vote);
+        return new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),bakery,vote,placeBlocks);
     }
     private static Project projectStages(ConfigurationSection s,String path,OrderRotation rotation,boolean explicit,int bonus) {
         var stages = new ArrayList<Project.Stage>();

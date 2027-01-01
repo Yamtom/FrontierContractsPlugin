@@ -593,6 +593,68 @@ class StorehouseTest {
         assertTrue(text.contains("WHEAT: 384"));
         assertTrue(text.contains("SPRUCE_LOG: 256"));
         assertTrue(text.contains("SPRUCE_PLANKS: 256"));
+        assertTrue(text.contains("place-blocks: true"));
+    }
+
+    @Test void tieAtSelectAfterFavoursStorehouse() throws Exception {
+        var bakery = project(0, Map.of("COBBLESTONE", 8));
+        var plan = new Project("Storehouse", 50, bakery.stages(), bakery, 6);
+        tick(plan);
+        assertNull(db.projectPriority(POOL));
+        var bake = db.project(POOL, Project.BAKERY);
+        bring(card(), "a", 3);
+        bring(db.openProjectOrders(bake.id()).getFirst(), "b", 3);
+        tick(plan);
+        assertEquals(Project.STOREHOUSE, db.projectPriority(POOL));
+        assertTrue(db.openProjectOrders(bake.id()).isEmpty());
+        assertEquals(3, db.quantity(OrderStore.reserve(bake.id()), "COBBLESTONE"));
+    }
+
+    @Test void migratedVillageWithStorehouseUnderwayKeepsPriorityAndAddsBakeryNext() throws Exception {
+        var gStages = project(50, Map.of("COBBLESTONE", 8), Map.of("OAK_LOG", 4));
+        tick(gStages);
+        bring(card(), "a", 8);
+        tick(gStages);
+        assertEquals(1, site().stage());
+        // Now enable Bakery on an already-started village
+        var bakery = project(0, Map.of("COBBLESTONE", 8));
+        var plan = new Project("Storehouse", 50, gStages.stages(), bakery, 6);
+        tick(plan);
+        assertEquals(Project.STOREHOUSE, db.projectPriority(POOL));
+        var bake = db.project(POOL, Project.BAKERY);
+        assertNotNull(bake);
+        assertTrue(db.openProjectOrders(bake.id()).isEmpty(), "bakery waits until storehouse finishes");
+        bring(card(), "a", 4);
+        tick(plan);
+        assertTrue(site().done());
+        tick(plan);
+        assertFalse(db.openProjectOrders(bake.id()).isEmpty(), "bakery opens right after storehouse finishes");
+    }
+
+    @Test void bakeryPlaqueAndPlacedSitePersistIdempotentlyAcrossReopen() throws Exception {
+        var bakery = project(0, Map.of("COBBLESTONE", 8));
+        var plan = new Project("Storehouse", 50, bakery.stages(), bakery, 6);
+        tick(plan);
+        var bake = db.project(POOL, Project.BAKERY);
+        assertNotNull(bake);
+        assertEquals(Project.BAKERY, bake.kind());
+        assertTrue(change(() -> db.bindPlaque(POOL, Project.BAKERY, "world;10;64;20")));
+        var stale = db.stalePlaques();
+        assertEquals(1, stale.size());
+        assertEquals(Project.BAKERY, stale.getFirst().site().kind());
+        change(() -> { db.plaqueDone(stale.getFirst(), true); return null; });
+        assertTrue(db.stalePlaques().isEmpty());
+
+        bring(db.openProjectOrders(bake.id()).getFirst(), "b", 8);
+        tick(plan);
+        assertTrue(db.project(POOL, Project.BAKERY).done());
+        assertEquals(1, db.completedUnplacedProjects().size());
+        assertEquals(bake.id(), db.completedUnplacedProjects().getFirst().id());
+
+        change(() -> { db.recordPlacedSite(bake.id(), "world", 12, 65, 22, "PLACED"); return null; });
+        at(DAY);
+        assertTrue(db.completedUnplacedProjects().isEmpty());
+        assertEquals(new OrderStore.PlacedSite(bake.id(), "world", 12, 65, 22, "PLACED"), db.placedSite(bake.id()));
     }
 
     private long count(String sql) throws Exception {
