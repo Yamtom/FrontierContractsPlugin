@@ -81,6 +81,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private final Map<Long,Long> leaveUntil=new HashMap<>();
     /** Projects already reported as having no known bell. */
     private final Set<Long> withoutBell=new HashSet<>();
+    private final Map<String,Long> watchGolemRespawnAfter=new ConcurrentHashMap<>();
     private final Map<String,OrderStore.BellPos> villageBells=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String,String> villageBiomes=new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<String> pendingBellScans=ConcurrentHashMap.newKeySet();
@@ -92,7 +93,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private volatile String lastAdminToken=null;
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
-    private NamespacedKey receipt, selected, boardKey, boardPoolKey, boardPanelKey, surveyKey, plaqueKey, plaqueKindKey;
+    private NamespacedKey receipt, selected, boardKey, boardPoolKey, boardPanelKey, surveyKey, plaqueKey, plaqueKindKey, watchGolemKey;
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
         templates=Templates.load(plugin.getConfig());
@@ -135,6 +136,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         surveyKey=NamespacedKey.fromString("chartersorders:survey_start");
         plaqueKey=NamespacedKey.fromString("chartersorders:project_plaque");
         plaqueKindKey=NamespacedKey.fromString("chartersorders:project_plaque_kind");
+        watchGolemKey=NamespacedKey.fromString("chartersorders:watch_golem");
         var cmd=Objects.requireNonNull(plugin.getCommand("orders"));
         cmd.setExecutor(this);
         cmd.setTabCompleter(this);
@@ -143,7 +145,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         plugin.getServer().getPluginManager().registerEvents(projectHistory,plugin);
         for(Player p:Bukkit.getOnlinePlayers()) restore(p);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
-            submit(this::refreshOrders,duties->activeWatch=duties,this::logFailure);
+            submit(this::refreshOrders,duties->{activeWatch=duties;syncWatchGolems();},this::logFailure);
             submitRead(store::stalePlaques,plaques->plaques.forEach(this::writePlaque),this::logFailure);
             if (project.enabled()) {
                 submitRead(store::completedUnplacedProjects,this::placeCompletedProjects,this::logFailure);
@@ -688,6 +690,91 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         var village=VillageFunds.find(villager.getLocation().getBlock());
         if (village!=null && activeWatch.getOrDefault(village.pool(),0L)>Instant.now().getEpochSecond())
             event.setDamage(event.getDamage()*0.75);
+    }
+
+    /** Тримає фізичних вартових големів у завантажених селах відповідно до активної оплаченої варти. */
+    private void syncWatchGolems() {
+        if (watchGolemKey==null) return;
+        long now=Instant.now().getEpochSecond();
+        var present=new HashMap<String,IronGolem>();
+        for (World world:Bukkit.getWorlds()) {
+            for (IronGolem golem:world.getEntitiesByClass(IronGolem.class)) {
+                String pool=golem.getPersistentDataContainer().get(watchGolemKey,PersistentDataType.STRING);
+                if (pool==null || pool.isBlank()) continue;
+                if (present.containsKey(pool) || !golem.isValid() || golem.isDead()) {
+                    golem.remove();
+                    continue;
+                }
+                present.put(pool,golem);
+            }
+        }
+        // 1. Забираємо големів у селах, де варта на паузі / закінчилася
+        for (var entry:present.entrySet()) {
+            String pool=entry.getKey();
+            boolean active=activeWatch.getOrDefault(pool,0L)>now;
+            if (WatchGuard.decide(active,true,0.0,false)==WatchGuard.Action.DEPART) {
+                IronGolem golem=entry.getValue();
+                golem.getWorld().playSound(golem.getLocation(),Sound.ENTITY_IRON_GOLEM_STEP,0.6f,0.8f);
+                golem.remove();
+            }
+        }
+        // 2. Підтримуємо / спавнимо големів в активних завантажених селах (ніколи не форс-вантажимо чанки)
+        for (var entry:activeWatch.entrySet()) {
+            String pool=entry.getKey();
+            if (entry.getValue()<=now) continue;
+            var bell=villageBells.get(pool);
+            if (bell==null) continue;
+            World world=Bukkit.getWorld(bell.world());
+            if (world==null || !world.isChunkLoaded(bell.x()>>4,bell.z()>>4)) continue;
+            Location home=new Location(world,bell.x()+0.5,bell.y()+1.0,bell.z()+0.5);
+            IronGolem existing=present.get(pool);
+            double distSq=(existing!=null && existing.getWorld().equals(world))
+                ? existing.getLocation().distanceSquared(home) : 0.0;
+            boolean onCooldown=watchGolemRespawnAfter.getOrDefault(pool,0L)>now;
+            switch (WatchGuard.decide(true,existing!=null,distSq,onCooldown)) {
+                case SPAWN -> {
+                    Location spot=safeGolemSpawn(home);
+                    world.spawn(spot,IronGolem.class,g->{
+                        g.getPersistentDataContainer().set(watchGolemKey,PersistentDataType.STRING,pool);
+                        g.setPlayerCreated(true);
+                        g.setPersistent(true);
+                        g.setRemoveWhenFarAway(false);
+                        g.customName(Component.text(WatchGuard.golemDisplayName(poolDisplayName(pool)),NamedTextColor.GOLD));
+                        g.setCustomNameVisible(true);
+                    });
+                }
+                case WALK_BACK -> existing.getPathfinder().moveTo(home,1.0);
+                case TELEPORT -> {
+                    existing.getPathfinder().stopPathfinding();
+                    existing.teleport(safeGolemSpawn(home));
+                }
+                default -> {}
+            }
+        }
+    }
+
+    private static Location safeGolemSpawn(Location bellHome) {
+        World world=bellHome.getWorld();
+        int bx=bellHome.getBlockX(), by=bellHome.getBlockY(), bz=bellHome.getBlockZ();
+        for (int r=1;r<=2;r++) {
+            for (int dx=-r;dx<=r;dx++) {
+                for (int dz=-r;dz<=r;dz++) {
+                    if (Math.max(Math.abs(dx),Math.abs(dz))!=r) continue;
+                    int x=bx+dx, z=bz+dz;
+                    if (!world.isChunkLoaded(x>>4,z>>4)) continue;
+                    for (int dy=0;dy>=-2;dy--) {
+                        int y=by+dy;
+                        var feet=world.getBlockAt(x,y,z);
+                        var head=world.getBlockAt(x,y+1,z);
+                        var floor=world.getBlockAt(x,y-1,z);
+                        if (feet.isPassable() && head.isPassable() && floor.getType().isSolid()) {
+                            return new Location(world,x+0.5,y,z+0.5);
+                        }
+                    }
+                }
+            }
+        }
+        return bellHome;
     }
     /** One message per settlement: a raid may stop every craftsman at once. */
     private void tellServices(Player p,List<OrderStore.ServiceNews> news) {
@@ -1761,6 +1848,15 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         },this::logFailure);
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void hunt(EntityDeathEvent e){
+        if (watchGolemKey!=null && e.getEntity() instanceof IronGolem golem) {
+            String pool=golem.getPersistentDataContainer().get(watchGolemKey,PersistentDataType.STRING);
+            if (pool!=null && !pool.isBlank()) {
+                e.getDrops().clear();
+                e.setDroppedExp(0);
+                watchGolemRespawnAfter.put(pool,Instant.now().getEpochSecond()+WatchGuard.RESPAWN_COOLDOWN_SECONDS);
+                return;
+            }
+        }
         var p=e.getEntity().getKiller();if(p!=null)activity(p,Spec.Kind.HUNT,e.getEntityType().name(),1);
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true) public void fish(PlayerFishEvent e){
@@ -2363,11 +2459,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         });
     }
     private static List<String> watchLines(OrderStore.WatchDuty duty) {
-        if (duty==null) return List.of("Захищає селян від нальотчиків", "Село видає хліб на кожну зміну", "Натисни, щоб переглянути умови найму");
+        if (duty==null) return List.of("Вартовий голем захищає селян від нальотчиків", "Село видає хліб на кожну зміну", "Натисни, щоб переглянути умови найму");
         long left=duty.until()-Instant.now().getEpochSecond();
         if (left>0)
-            return List.of("Варта на посту", "Громада видала хліб на зміну", "Наступна зміна · "+timeLeft(left));
-        if (duty.until()==0) return List.of(Services.Watch.Event.PAUSED.message,"Поповни запас хліба, щоб варта повернулася","Натисни, щоб поповнити комору хлібом");
+            return List.of("Вартовий голем на посту", "Громада видала хліб на зміну", "Наступна зміна · "+timeLeft(left));
+        if (duty.until()==0) return List.of(Services.Watch.Event.PAUSED.message,"Поповни запас хліба, щоб голем повернувся","Натисни, щоб поповнити комору хлібом");
         return List.of("Зміна скінчилася", "Громада перевіряє запас хліба");
     }
     private void hireWatch(Player p,String pool) {
@@ -2375,16 +2471,16 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         String actor=actor(p);
         var price=Map.of(Services.EMERALD,guard.emeralds());
         var lines=new ArrayList<Component>();
-        lines.add(line("Найм сільської варти",NamedTextColor.WHITE));
+        lines.add(line("Найм вартового голема",NamedTextColor.WHITE));
         lines.addAll(priceLines(price));
         lines.add(line("На зміну село видає хліб × "+guard.bread(),NamedTextColor.GRAY));
-        lines.add(line("За нестачі хліба варта залишає пост",NamedTextColor.GRAY));
+        lines.add(line("За нестачі хліба голем залишає пост",NamedTextColor.GRAY));
         confirmService(p,new ItemStack(Material.SHIELD),lines,price,()->goods(p,pool),
             ()->{store.checkWatchHire(pool,guard);return null;},
             ()->submit(()->{
                 store.hireWatch(pool,actor,guard,services.news()==null?0:services.news().audienceSeconds());
                 return store.activeWatch();
-            },duties->{activeWatch=duties;deliverNotices(p);},e->refused(p,e,true)));
+            },duties->{activeWatch=duties;syncWatchGolems();deliverNotices(p);},e->refused(p,e,true)));
     }
     private static List<Component> conditionLines(Services.Good good,Services.Condition condition) {
         if (condition.state()==Services.State.WORKING) return List.of(line("Доступно",NamedTextColor.GREEN));

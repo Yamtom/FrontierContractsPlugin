@@ -191,10 +191,10 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
     record Watch(int emeralds,int bread,long seconds) {
         static final String FOOD="BREAD";
         enum Event {
-            STARTED("Варта заступила на службу. Громада видала хліб на зміну."),
-            SUPPLIED("Громада видала хліб на наступну зміну. Варта лишається на посту."),
-            PAUSED("Варта залишила пост. У коморі бракує вільного хліба."),
-            RESUMED("Варта повернулася на пост. У коморі знову є хліб.");
+            STARTED("Вартовий голем заступив на службу. Громада видала хліб на зміну."),
+            SUPPLIED("Громада видала хліб на наступну зміну. Вартовий голем лишається на посту."),
+            PAUSED("Вартовий голем залишив пост. У коморі бракує вільного хліба."),
+            RESUMED("Вартовий голем повернувся на пост. У коморі знову є хліб.");
             final String message;
             Event(String message) { this.message=message; }
         }
