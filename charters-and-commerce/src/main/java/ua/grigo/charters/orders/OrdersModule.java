@@ -2,16 +2,21 @@ package ua.grigo.charters.orders;
 
 import org.bukkit.*;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.Sign;
 import org.bukkit.block.Bell;
 import org.bukkit.block.TileState;
+import org.bukkit.block.data.type.HangingSign;
+import org.bukkit.block.data.type.WallHangingSign;
 import org.bukkit.block.data.type.WallSign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.command.*;
 import org.bukkit.entity.*;
 import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.SignChangeEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
@@ -3011,6 +3016,61 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (!hand.getType().isAir() && !hand.isSimilar(new ItemStack(Templates.material(order.spec().itemKey())))) return;
         e.setCancelled(true);
         load(p,order);
+    }
+
+    private static final BlockFace[] CARDINAL_FACES = {
+        BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST, BlockFace.UP, BlockFace.DOWN
+    };
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onEntityExplode(EntityExplodeEvent e) {
+        protectBoardBlocksFromExplosion(e.blockList());
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBlockExplode(BlockExplodeEvent e) {
+        protectBoardBlocksFromExplosion(e.blockList());
+    }
+
+    private void protectBoardBlocksFromExplosion(List<Block> blocks) {
+        if (blocks == null || blocks.isEmpty()) return;
+        if (!plugin.getConfig().getBoolean("orders.protect-boards-from-explosions", true)) return;
+        blocks.removeIf(this::isProtectedBoardOrSupport);
+    }
+
+    private boolean isProtectedBoardOrSupport(Block block) {
+        if (isProtectedBoardSign(block)) return true;
+        for (BlockFace face : CARDINAL_FACES) {
+            Block adj = block.getRelative(face);
+            if (!Tag.ALL_SIGNS.isTagged(adj.getType())) continue;
+            if (!isProtectedBoardSign(adj)) continue;
+            SignBoard.Mount mount;
+            int fx = 0, fz = 0;
+            var data = adj.getBlockData();
+            if (data instanceof WallSign ws) {
+                mount = SignBoard.Mount.WALL;
+                fx = ws.getFacing().getModX();
+                fz = ws.getFacing().getModZ();
+            } else if (data instanceof WallHangingSign) {
+                continue;
+            } else if (data instanceof HangingSign) {
+                mount = SignBoard.Mount.CEILING;
+            } else {
+                mount = SignBoard.Mount.FLOOR;
+            }
+            if (SignBoard.isProtectedBySupport(
+                new SignBoard.Offset(face.getModX(), face.getModY(), face.getModZ()), mount, fx, fz)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isProtectedBoardSign(Block block) {
+        if (!Tag.ALL_SIGNS.isTagged(block.getType())) return false;
+        if (!(block.getState() instanceof Sign sign)) return false;
+        var tags = sign.getPersistentDataContainer();
+        return tags.has(boardKey, PersistentDataType.BYTE) || tags.has(plaqueKey, PersistentDataType.STRING);
     }
 
     @EventHandler(ignoreCancelled = true) public void onSignChange(SignChangeEvent e) {

@@ -12,6 +12,7 @@ import java.util.Map;
  */
 final class SignBoard {
     enum Panel { MAIN, ORDERS, SCRIPTORIUM, PROJECT, STOCK, ACCOUNT }
+    enum Mount { WALL, FLOOR, CEILING }
     record Offset(int dx, int dy, int dz) {}
     record Snapshot(String pool, String title, boolean settlement, int openOrders,
                     int usedBooks, int maxBooks, String specialtyLabel,
@@ -164,6 +165,21 @@ final class SignBoard {
                 "ПКМ · забрати"
             );
         };
+    }
+
+    static Offset supportOffset(Mount mount, int facingX, int facingZ) {
+        return switch (mount) {
+            case WALL -> new Offset(-facingX, 0, -facingZ);
+            case FLOOR -> new Offset(0, -1, 0);
+            case CEILING -> new Offset(0, 1, 0);
+        };
+    }
+
+    static boolean isProtectedBySupport(Offset blockToSign, Mount signMount, int signFacingX, int signFacingZ) {
+        var support = supportOffset(signMount, signFacingX, signFacingZ);
+        return blockToSign.dx() == -support.dx()
+            && blockToSign.dy() == -support.dy()
+            && blockToSign.dz() == -support.dz();
     }
 
     static String fit(String raw, int max) {

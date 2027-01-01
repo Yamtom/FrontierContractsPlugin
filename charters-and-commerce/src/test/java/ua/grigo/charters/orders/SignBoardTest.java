@@ -99,4 +99,36 @@ class SignBoardTest {
             assertEquals(pool, SignBoard.resolvePoolQuery("-1j_2", "system", settlements, allNames));
         }
     }
+
+    @Test void supportOffsetAndProtectionMatchMountGeometry() {
+        // WALL: facing SOUTH (0, +1) -> support is behind at NORTH (0, 0, -1); block->sign offset is (0, 0, +1)
+        assertEquals(new SignBoard.Offset(0, 0, -1), SignBoard.supportOffset(SignBoard.Mount.WALL, 0, 1));
+        assertTrue(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, 0, 1), SignBoard.Mount.WALL, 0, 1));
+        assertFalse(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, 0, -1), SignBoard.Mount.WALL, 0, 1));
+        assertFalse(SignBoard.isProtectedBySupport(new SignBoard.Offset(1, 0, 0), SignBoard.Mount.WALL, 0, 1));
+        assertFalse(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, 1, 0), SignBoard.Mount.WALL, 0, 1));
+        assertFalse(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, -1, 0), SignBoard.Mount.WALL, 0, 1));
+
+        // Other 3 WALL facings
+        assertEquals(new SignBoard.Offset(0, 0, 1), SignBoard.supportOffset(SignBoard.Mount.WALL, 0, -1));
+        assertTrue(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, 0, -1), SignBoard.Mount.WALL, 0, -1));
+
+        assertEquals(new SignBoard.Offset(-1, 0, 0), SignBoard.supportOffset(SignBoard.Mount.WALL, 1, 0));
+        assertTrue(SignBoard.isProtectedBySupport(new SignBoard.Offset(1, 0, 0), SignBoard.Mount.WALL, 1, 0));
+
+        assertEquals(new SignBoard.Offset(1, 0, 0), SignBoard.supportOffset(SignBoard.Mount.WALL, -1, 0));
+        assertTrue(SignBoard.isProtectedBySupport(new SignBoard.Offset(-1, 0, 0), SignBoard.Mount.WALL, -1, 0));
+
+        // FLOOR (standing sign): support is below (0, -1, 0); block->sign offset is UP (0, +1, 0)
+        assertEquals(new SignBoard.Offset(0, -1, 0), SignBoard.supportOffset(SignBoard.Mount.FLOOR, 0, 0));
+        assertTrue(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, 1, 0), SignBoard.Mount.FLOOR, 0, 0));
+        assertFalse(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, -1, 0), SignBoard.Mount.FLOOR, 0, 0));
+        assertFalse(SignBoard.isProtectedBySupport(new SignBoard.Offset(1, 0, 0), SignBoard.Mount.FLOOR, 0, 0));
+
+        // CEILING (hanging sign): support is above (0, +1, 0); block->sign offset is DOWN (0, -1, 0)
+        assertEquals(new SignBoard.Offset(0, 1, 0), SignBoard.supportOffset(SignBoard.Mount.CEILING, 0, 0));
+        assertTrue(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, -1, 0), SignBoard.Mount.CEILING, 0, 0));
+        assertFalse(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, 1, 0), SignBoard.Mount.CEILING, 0, 0));
+        assertFalse(SignBoard.isProtectedBySupport(new SignBoard.Offset(0, 0, 1), SignBoard.Mount.CEILING, 0, 0));
+    }
 }
