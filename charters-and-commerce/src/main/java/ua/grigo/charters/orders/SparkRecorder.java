@@ -154,10 +154,20 @@ final class SparkRecorder {
         };
     }
     private static int nearbyVillagers() {
-        var found=new HashSet<UUID>();
-        for (var player:Bukkit.getOnlinePlayers())
-            for (var entity:player.getNearbyEntities(REACH,REACH,REACH)) if (entity instanceof Villager) found.add(entity.getUniqueId());
-        return found.size();
+        HashSet<UUID> common=null;
+        for (var player:Bukkit.getOnlinePlayers()) {
+            var nearby=new HashSet<UUID>();
+            var position=player.getLocation();
+            for (var entity:player.getNearbyEntities(REACH,REACH,REACH)) {
+                if (entity instanceof Villager && entity.getLocation().distanceSquared(position)<=REACH*REACH) {
+                    nearby.add(entity.getUniqueId());
+                }
+            }
+            if (common==null) common=nearby;
+            else common.retainAll(nearby);
+            if (common.isEmpty()) return 0;
+        }
+        return common==null?0:common.size();
     }
     private static void say(String text) {
         Bukkit.getOnlinePlayers().forEach(player->player.sendMessage(Component.text(text,NamedTextColor.GRAY)));
