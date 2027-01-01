@@ -724,15 +724,20 @@ def print_readiness(rep: dict[str, Any]) -> None:
         print(f"  {rep['compare_command']}")
 
 
-def sharing(db: Path) -> dict[str, Any] | None:
+def sharing(db: Path, window: tuple[int, int] | None = None) -> dict[str, Any] | None:
     """Хто здавав зразки в Скрипторій і чи замовляли копії інші, а не лише першовідкривач."""
     con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='settlement_samples'").fetchone():
             return None
-        samples = con.execute("SELECT pool,enchantment_key,level,actor,actor_name,job_id "
-                              "FROM settlement_samples ORDER BY sample_id").fetchall()
-        jobs = con.execute("SELECT job_id,pool,enchantment_key,level,actor FROM transcription_jobs").fetchall()
+        sample_sql = "SELECT pool,enchantment_key,level,actor,actor_name,job_id FROM settlement_samples"
+        job_sql = "SELECT job_id,pool,enchantment_key,level,actor FROM transcription_jobs"
+        if window is None:
+            samples = con.execute(sample_sql + " ORDER BY sample_id").fetchall()
+            jobs = con.execute(job_sql).fetchall()
+        else:
+            samples = con.execute(sample_sql + " WHERE utc<? ORDER BY sample_id", (window[1],)).fetchall()
+            jobs = con.execute(job_sql + " WHERE started_at>=? AND started_at<?", window).fetchall()
     finally:
         con.close()
     finder: dict[tuple, str] = {}
