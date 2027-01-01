@@ -733,11 +733,20 @@ final class OrderStore implements AutoCloseable {
             r->new PlacedSite(r.getLong(1),r.getString(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getString(6)),projectId)
             .stream().findFirst().orElse(null);
     }
-    List<Site> completedUnplacedProjects() throws SQLException {
-        return query("""
+    /** placed is what an earlier attempt left behind, or null. */
+    record Unplaced(Site site,PlacedSite placed) {}
+    /** Finished projects whose building is not known to stand. PLACING may stand already: a look at the place tells. */
+    List<Unplaced> completedUnplacedProjects() throws SQLException {
+        var result=new ArrayList<Unplaced>();
+        for (var site:query("""
             SELECT p.* FROM projects p LEFT JOIN project_sites s ON s.project_id=p.project_id
-            WHERE p.completed_at IS NOT NULL AND s.project_id IS NULL ORDER BY p.project_id
-            """,OrderStore::site);
+            WHERE p.completed_at IS NOT NULL AND coalesce(s.status,'') NOT IN ('PLACED','NO_ROOM') ORDER BY p.project_id
+            """,OrderStore::site)) result.add(new Unplaced(site,placedSite(site.id())));
+        return result;
+    }
+    /** The building is there for good. */
+    void confirmPlacedSite(long projectId) throws SQLException {
+        update("UPDATE project_sites SET status='PLACED',updated_at=? WHERE project_id=? AND status='PLACING'",now(),projectId);
     }
     void recordPlacedSite(long projectId,String world,int x,int y,int z,String status) throws SQLException {
         update("""
@@ -854,6 +863,9 @@ final class OrderStore implements AutoCloseable {
         if (written) update("UPDATE projects SET shown=? WHERE project_id=? AND plaque=?",plaque.site().stage(),plaque.site().id(),plaque.place());
         else update("UPDATE projects SET plaque=NULL WHERE project_id=? AND plaque=?",plaque.site().id(),plaque.place());
     }
+    private static int certainty(PlacedSite placed) {
+        return switch (placed.status()) {case "PLACED" -> 2; case "PLACING" -> 1; default -> 0;};
+    }
     /** Two bells of one village may each have started the same project before they were joined. */
     private void adoptProjects(String old,String pool) throws SQLException {
         for (var kind:query("SELECT kind FROM projects WHERE pool=?",r->r.getString(1),old)) {
@@ -868,6 +880,11 @@ final class OrderStore implements AutoCloseable {
                 UPDATE projects SET stage=max(stage,?),completed_at=coalesce(completed_at,(SELECT completed_at FROM projects WHERE project_id=?)),
                     plaque=coalesce(plaque,(SELECT plaque FROM projects WHERE project_id=?)),shown=NULL WHERE project_id=?
                 """,from.stage(),from.id(),from.id(),to.id());
+            // The village keeps the building it has, whichever of the two projects put it up.
+            var placed=placedSite(from.id()); var known=placedSite(to.id());
+            if (placed!=null && (known==null || certainty(placed)>certainty(known)))
+                recordPlacedSite(to.id(),placed.world(),placed.x(),placed.y(),placed.z(),placed.status());
+            update("DELETE FROM project_sites WHERE project_id=?",from.id());
             update("DELETE FROM projects WHERE project_id=?",from.id());
             to=project(pool,kind);
             if (to.done()) clearSite(to);

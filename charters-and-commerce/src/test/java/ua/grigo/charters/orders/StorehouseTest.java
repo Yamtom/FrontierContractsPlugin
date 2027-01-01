@@ -449,6 +449,37 @@ class StorehouseTest {
         assertEquals(0,count("SELECT count(*) FROM pragma_foreign_key_check"));
     }
 
+    @Test void joinedFundsKeepTheBuildingThatStands() throws Exception {
+        change(()->{db.registerSettlement("v-old");return null;});
+        tick(project(0,Map.of("OAK_LOG",3)));
+        var mine=site(); var old=db.project("v-old",Project.STOREHOUSE);
+        change(()->{
+            db.recordPlacedSite(mine.id(),"world",1,2,3,"NO_ROOM");
+            db.recordPlacedSite(old.id(),"world",4,5,6,"PLACED");
+            db.adoptPool("v-old",POOL);
+            return null;
+        });
+        assertEquals(new OrderStore.PlacedSite(mine.id(),"world",4,5,6,"PLACED"),db.placedSite(mine.id()));
+        assertNull(db.placedSite(old.id()));
+        change(()->{db.registerSettlement("v-old");return null;});
+        tick(project(0,Map.of("OAK_LOG",3)));
+        var third=db.project("v-old",Project.STOREHOUSE);
+        change(()->{db.recordPlacedSite(third.id(),"world",7,8,9,"NO_ROOM");db.adoptPool("v-old",POOL);return null;});
+        assertEquals("PLACED",db.placedSite(mine.id()).status());
+
+        // A building that went up minutes ago outweighs a refusal too.
+        change(()->{db.recordPlacedSite(mine.id(),"world",4,5,6,"PLACING");db.registerSettlement("v-old");return null;});
+        tick(project(0,Map.of("OAK_LOG",3)));
+        var fourth=db.project("v-old",Project.STOREHOUSE);
+        change(()->{db.recordPlacedSite(fourth.id(),"world",7,8,9,"SKIPPED:no_safe_plot");db.adoptPool("v-old",POOL);return null;});
+        assertEquals(new OrderStore.PlacedSite(mine.id(),"world",4,5,6,"PLACING"),db.placedSite(mine.id()));
+        change(()->{db.confirmPlacedSite(mine.id());return null;});
+        assertEquals(new OrderStore.PlacedSite(mine.id(),"world",4,5,6,"PLACED"),db.placedSite(mine.id()));
+        change(()->{db.recordPlacedSite(mine.id(),"world",1,2,3,"NO_ROOM");db.confirmPlacedSite(mine.id());return null;});
+        assertEquals("NO_ROOM",db.placedSite(mine.id()).status(),"only a building that was being put up is confirmed");
+        assertEquals(0,count("SELECT count(*) FROM pragma_foreign_key_check"));
+    }
+
     @Test void thePlaqueIsRewrittenForEveryStage() throws Exception {
         assertFalse(change(()->db.bindPlaque(POOL,Project.STOREHOUSE,"w;1;2;3")),"nothing is being built yet");
         tick(SMALL);
@@ -649,12 +680,20 @@ class StorehouseTest {
         tick(plan);
         assertTrue(db.project(POOL, Project.BAKERY).done());
         assertEquals(1, db.completedUnplacedProjects().size());
-        assertEquals(bake.id(), db.completedUnplacedProjects().getFirst().id());
+        assertEquals(new OrderStore.Unplaced(db.project(POOL, Project.BAKERY), null), db.completedUnplacedProjects().getFirst());
 
         change(() -> { db.recordPlacedSite(bake.id(), "world", 12, 65, 22, "PLACED"); return null; });
         at(DAY);
         assertTrue(db.completedUnplacedProjects().isEmpty());
         assertEquals(new OrderStore.PlacedSite(bake.id(), "world", 12, 65, 22, "PLACED"), db.placedSite(bake.id()));
+
+        // NO_ROOM is final; an attempt that was cut short and the refusals of 0.3.8 are looked at again.
+        for (String status : List.of("PLACING", "SKIPPED:no_safe_plot", "NO_ROOM", "PLACED")) {
+            change(() -> { db.recordPlacedSite(bake.id(), "world", 40, 65, 22, status); return null; });
+            boolean again = List.of("PLACING", "SKIPPED:no_safe_plot").contains(status);
+            assertEquals(again ? List.of(new OrderStore.PlacedSite(bake.id(), "world", 40, 65, 22, status)) : List.of(),
+                db.completedUnplacedProjects().stream().map(OrderStore.Unplaced::placed).toList(), status);
+        }
     }
 
     private long count(String sql) throws Exception {

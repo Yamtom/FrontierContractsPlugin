@@ -1,7 +1,7 @@
 package ua.grigo.charters.orders;
 
 import java.util.ArrayList;
-import java.util.List;
+import java.util.Set;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -9,72 +9,152 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.TileState;
 import org.bukkit.block.data.Directional;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Boat;
+import org.bukkit.entity.Display;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.ExperienceOrb;
+import org.bukkit.entity.Hanging;
+import org.bukkit.entity.Interaction;
+import org.bukkit.entity.Item;
+import org.bukkit.entity.Minecart;
+import org.bukkit.entity.Projectile;
+import org.bukkit.util.BoundingBox;
 
 /**
- * Безпечний Bukkit-адаптер для {@link ProjectSiteGuard}: шукає вільну природну ділянку {@code 3×3}
- * лише у вже завантажених чанках і ставить компактну пам'ятну споруду завершеного проєкту.
+ * Оглядає світ за правилами {@link ProjectSiteGuard}: шукає вільну природну ділянку {@code 3×3} і ставить на ній
+ * споруду завершеного проєкту. Єдиний клас плагіна, що міняє блоки світу.
  */
 final class ProjectSitePlacer {
 
-    private ProjectSitePlacer() {}
+    /** Як далеко від дзвона шукати ділянку. */
+    static final int SEARCH = 18;
+    /** Центр споруди, один блок до її краю й ще один до чужого. */
+    static final int REACH = 2;
+    /** Як далеко від центра видно загорожу навколо ділянки. */
+    static final int SIGHT = 7;
 
-    static Location findSafePlotNear(World world, int anchorX, int anchorZ, int minRadius, int maxRadius) {
-        if (world == null) return null;
-        int minR = Math.max(2, minRadius);
-        int maxR = Math.max(minR, maxRadius);
-        for (int r = minR; r <= maxR; r += 2) {
-            for (int dx = -r; dx <= r; dx += 2) {
-                for (int dz = -r; dz <= r; dz += 2) {
-                    if (Math.max(Math.abs(dx), Math.abs(dz)) < r - 1) continue;
-                    int cx = anchorX + dx;
-                    int cz = anchorZ + dz;
-                    if (!allChunksLoaded(world, cx - 1, cz - 1, cx + 1, cz + 1)) continue;
-                    var cells = samplePlot(world, cx, cz);
-                    if (ProjectSiteGuard.evaluatePlot(cells).safe()) {
-                        int maxY = cells.stream().mapToInt(ProjectSiteGuard.Cell::groundY).max()
-                            .orElse(world.getHighestBlockYAt(cx, cz));
-                        return new Location(world, cx, maxY + 1, cz);
-                    }
-                }
-            }
-        }
-        return null;
+    /** Бережемо село від споруди на скелі над ним. */
+    private static final int CLIMB = 8;
+
+    /** Або місце для споруди, або причина, чому тут будувати не можна. later — місце, з якого хтось скоро піде. */
+    record Plot(Location at, String problem, Location later) {
+        Plot(Location at, String problem) { this(at, problem, null); }
     }
 
-    private static boolean allChunksLoaded(World world, int minX, int minZ, int maxX, int maxZ) {
-        for (int chX = minX >> 4; chX <= maxX >> 4; chX++) {
-            for (int chZ = minZ >> 4; chZ <= maxZ >> 4; chZ++) {
+    private ProjectSitePlacer() {}
+
+    /** Незавантажене село не оглядаємо: решта його могла б бути придатною. */
+    static boolean loaded(World world, int x, int z, int radius) {
+        for (int chX = (x - radius) >> 4; chX <= (x + radius) >> 4; chX++) {
+            for (int chZ = (z - radius) >> 4; chZ <= (z + radius) >> 4; chZ++) {
                 if (!world.isChunkLoaded(chX, chZ)) return false;
             }
         }
         return true;
     }
 
-    private static List<ProjectSiteGuard.Cell> samplePlot(World world, int centerX, int centerZ) {
+    /** Найближче до дзвона місце. Без місця — зайнята кимось ділянка, яку варто перевірити згодом, або null. */
+    static Plot findSafePlotNear(Location bell, Set<BlockHistory.Spot> edited) {
+        Plot later = null;
+        for (int r = 3; r <= SEARCH; r += 2) {
+            for (int dx = -r; dx <= r; dx += 2) {
+                for (int dz = -r; dz <= r; dz += 2) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) < r - 1) continue;
+                    var plot = inspect(bell.getWorld(), bell.getBlockX() + dx, bell.getBlockZ() + dz, edited);
+                    var place = plot.at() != null ? plot.at() : plot.later();
+                    if (place == null || Math.abs(place.getBlockY() - bell.getBlockY()) > CLIMB) continue;
+                    if (plot.at() != null) return plot;
+                    if (later == null) later = plot;
+                }
+            }
+        }
+        return later;
+    }
+
+    /** Чи стоїть тут споруда, яку плагін колись узявся ставити. */
+    static boolean stands(World world, int x, int y, int z, String kind) {
+        return world.getBlockAt(x, y, z).getType() == (Project.BAKERY.equals(kind) ? Material.SMOKER : Material.BARREL);
+    }
+
+    static Plot inspect(World world, int centerX, int centerZ, Set<BlockHistory.Spot> edited) {
         var cells = new ArrayList<ProjectSiteGuard.Cell>(9);
-        int minWorldY = world.getMinHeight();
-        int maxWorldY = world.getMaxHeight() - 1;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 int x = centerX + dx;
                 int z = centerZ + dz;
-                int topY = Math.min(maxWorldY, Math.max(minWorldY, world.getHighestBlockYAt(x, z)));
-                Block top = world.getBlockAt(x, topY, z);
-                Block ground = ProjectSiteGuard.isClearAirOrFlora(top.getType().name()) && topY > minWorldY
-                    ? world.getBlockAt(x, topY - 1, z)
-                    : top;
-                int gy = ground.getY();
-                boolean hasTile = ground.getState() instanceof TileState;
-                var above = new ArrayList<String>(3);
-                for (int dy = 1; dy <= 3 && gy + dy <= maxWorldY; dy++) {
-                    Block ab = world.getBlockAt(x, gy + dy, z);
-                    if (ab.getState() instanceof TileState) hasTile = true;
-                    above.add(ab.getType().name());
+                Block ground = world.getHighestBlockAt(x, z);
+                // Висока трава займає два блоки.
+                while (ground.getY() > world.getMinHeight() && ProjectSiteGuard.isClearAirOrFlora(ground.getType().name())) {
+                    ground = ground.getRelative(BlockFace.DOWN);
                 }
-                cells.add(new ProjectSiteGuard.Cell(gy, ground.getType().name(), above, hasTile));
+                cells.add(sample(ground, ground.getY(), ground.getY() - 3, ground.getY() - 1, edited));
             }
         }
-        return cells;
+        var check = ProjectSiteGuard.evaluatePlot(cells);
+        if (!check.safe()) return new Plot(null, check.reasonUk());
+        int floor = cells.stream().mapToInt(ProjectSiteGuard.Cell::groundY).max().orElseThrow();
+        var around = new ArrayList<ProjectSiteGuard.Cell>(16);
+        for (int dx = -REACH; dx <= REACH; dx++) {
+            for (int dz = -REACH; dz <= REACH; dz++) {
+                if (Math.max(Math.abs(dx), Math.abs(dz)) < REACH) continue;
+                // Дах чи крона нагорі не мають сховати те, що стоїть поруч унизу.
+                around.add(sample(world.getHighestBlockAt(centerX + dx, centerZ + dz), floor, floor - 1, floor, edited));
+            }
+        }
+        check = ProjectSiteGuard.evaluateSurroundings(around);
+        if (!check.safe()) return new Plot(null, check.reasonUk());
+        if (fenced(world, centerX, floor, centerZ)) return new Plot(null, "це загорода");
+        var volume = new BoundingBox(centerX - 1, floor, centerZ - 1, centerX + 2, floor + 4, centerZ + 2);
+        var place = new Location(world, centerX, floor + 1, centerZ);
+        var entities = world.getNearbyEntities(volume,
+            entity -> !(entity instanceof Item || entity instanceof ExperienceOrb || entity instanceof Projectile));
+        if (entities.isEmpty()) return new Plot(place, null);
+        return new Plot(null, "тут хтось або щось стоїть", entities.stream().anyMatch(ProjectSitePlacer::stays) ? null : place);
+    }
+
+    /** Чи поставив це хтось надовго: стійка, рамка, напис або порожній човен чи вагонетка. */
+    private static boolean stays(Entity entity) {
+        return entity instanceof ArmorStand || entity instanceof Hanging || entity instanceof Display || entity instanceof Interaction
+            || (entity instanceof Boat || entity instanceof Minecart) && entity.isEmpty();
+    }
+
+    /** Загін для худоби: паркан видно з ділянки на всі чотири боки. */
+    private static boolean fenced(World world, int x, int floor, int z) {
+        for (var side : new BlockFace[] {BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST}) {
+            boolean fence = false;
+            for (int far = REACH; far <= SIGHT && !fence; far++) {
+                for (int y = floor; y <= floor + 2 && !fence; y++) {
+                    fence = ProjectSiteGuard.isFence(world.getType(x + side.getModX() * far, y, z + side.getModZ() * far).name());
+                }
+            }
+            if (!fence) return false;
+        }
+        return true;
+    }
+
+    /** Поверхня стовпця, чотири блоки над from, яких торкнеться споруда, і блоки від low до high під ними. */
+    private static ProjectSiteGuard.Cell sample(Block surface, int from, int low, int high, Set<BlockHistory.Spot> edited) {
+        var world = surface.getWorld();
+        int x = surface.getX();
+        int z = surface.getZ();
+        boolean tile = surface.getState() instanceof TileState;
+        boolean changed = edited.contains(new BlockHistory.Spot(x, from, z));
+        var above = new ArrayList<String>(4);
+        for (int y = from + 1; y <= from + 4 && y < world.getMaxHeight(); y++) {
+            Block block = world.getBlockAt(x, y, z);
+            tile |= block.getState() instanceof TileState;
+            changed |= edited.contains(new BlockHistory.Spot(x, y, z));
+            above.add(block.getType().name());
+        }
+        var below = new ArrayList<String>(3);
+        for (int y = Math.max(low, world.getMinHeight()); y <= high; y++) {
+            Block block = world.getBlockAt(x, y, z);
+            tile |= block.getState() instanceof TileState;
+            changed |= edited.contains(new BlockHistory.Spot(x, y, z));
+            below.add(block.getType().name());
+        }
+        return new ProjectSiteGuard.Cell(surface.getY(), surface.getType().name(), above, below, tile, changed);
     }
 
     static void placeLandmark(Location center, String kind) {

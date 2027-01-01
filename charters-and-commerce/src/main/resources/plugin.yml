@@ -2,7 +2,7 @@ name: ChartersAndCommerce
 main: ua.grigo.charters.ChartersAndCommercePlugin
 version: '${pluginVersion}'
 api-version: '26.3'
-softdepend: [BlueMap]
+softdepend: [BlueMap, CoreProtect]
 description: Charters & Commerce — замовлення з предметними фондами та спільними внесками
 commands:
   orders:
