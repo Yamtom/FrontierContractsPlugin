@@ -1,7 +1,7 @@
 plugins { id 'java' }
 
 group = 'ua.grigo.charters'
-version = '0.3.8'
+version = '0.3.9'
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 repositories {
     mavenCentral()

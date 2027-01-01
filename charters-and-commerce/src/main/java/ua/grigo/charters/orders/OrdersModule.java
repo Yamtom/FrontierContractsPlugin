@@ -54,9 +54,6 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private OrderEngine engine;
     private Project project;
     private ProjectSiteHistory projectHistory;
-    private ProjectSitePlacer projectPlacer;
-    private final Set<Long> placementInProgress=new HashSet<>();
-    private final Set<Long> placedThisRun=new HashSet<>();
     private OrderRotation.Personal personal;
     private Services services;
     private volatile Map<String,Long> activeWatch=Map.of();
@@ -72,6 +69,18 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private final Map<UUID,MerchantBoard> merchantBoards=new HashMap<>();
     private volatile List<String> knownPools=List.of("system");
     private final Map<String,String> villageNames=new java.util.concurrent.ConcurrentHashMap<>();
+    /** Longer than Paper takes to save a changed chunk; also the pause after a failure. */
+    private static final long BUILDING_PAUSE=600_000;
+    /** Projects whose building is being put up right now. */
+    private final Set<Long> building=new HashSet<>();
+    /** Projects whose building went up since the start. */
+    private final Set<Long> built=new HashSet<>();
+    /** Projects whose building was lost in a crash and no longer fits where it was meant to be. */
+    private final Set<Long> lostPlots=new HashSet<>();
+    /** When the plugin may look at a project's building again on its own. */
+    private final Map<Long,Long> leaveUntil=new HashMap<>();
+    /** Projects already reported as having no known bell. */
+    private final Set<Long> withoutBell=new HashSet<>();
     private final Map<String,OrderStore.BellPos> villageBells=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String,String> villageBiomes=new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<String> pendingBellScans=ConcurrentHashMap.newKeySet();
@@ -131,13 +140,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         cmd.setTabCompleter(this);
         plugin.getServer().getPluginManager().registerEvents(this,plugin);
         projectHistory=new ProjectSiteHistory(plugin);
-        projectPlacer=new ProjectSitePlacer(projectHistory);
         plugin.getServer().getPluginManager().registerEvents(projectHistory,plugin);
         for(Player p:Bukkit.getOnlinePlayers()) restore(p);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             submit(this::refreshOrders,duties->activeWatch=duties,this::logFailure);
             submitRead(store::stalePlaques,plaques->plaques.forEach(this::writePlaque),this::logFailure);
-            if (project.enabled() && project.placeBlocks()) {
+            if (project.enabled()) {
                 submitRead(store::completedUnplacedProjects,this::placeCompletedProjects,this::logFailure);
             }
             submit(store::expireCargo,loads->loads.forEach(load->{
@@ -574,7 +582,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         return services.guard()==null?Map.of():store.activeWatch();
     }
     public void disable() {
-        if(store!=null) writer.execute(()->{try {store.close();} catch(Exception e){logFailure(e);} });
+        if(store!=null) {
+            // The server saves the world right after this, so the new buildings stand for good.
+            var standing=List.copyOf(built);
+            if (!standing.isEmpty()) writer.execute(()->{
+                try {store.transaction(()->{for (long id:standing) store.confirmPlacedSite(id);return null;});} catch(Exception e){logFailure(e);}
+            });
+            writer.execute(()->{try {store.close();} catch(Exception e){logFailure(e);} });
+        }
         writer.shutdown();
         try {writer.awaitTermination(30,TimeUnit.SECONDS);} catch(InterruptedException e){Thread.currentThread().interrupt();}
     }
@@ -936,14 +951,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private String stageTitle(int stage) {
         return stage>=0 && stage<project.stages().size() ? project.stages().get(stage).title() : String.valueOf(stage+1);
     }
-    /** Makes the sign in front of the administrator name the people who build a village's project. */
-    private void bindPlaque(CommandSender s,String[] args) {
-        admin(s);
-        var p=player(s);
-        if (!project.enabled()) throw new IllegalArgumentException("Проєкт вимкнено: перевірте orders.project у config.yml.");
-        var block=p.getTargetBlockExact(5);
-        if (block==null || !(block.getState() instanceof Sign sign)) throw new IllegalArgumentException("Подивіться на табличку в межах п’яти блоків.");
-        if (sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) throw new IllegalArgumentException("Ця табличка вже є дошкою замовлень.");
+    private record ProjectTarget(String pool,String kind,Project plan) {}
+    /** Reads "[ФОНД] [storehouse|bakery]" after the command; without a fund it is the village around the block. */
+    private ProjectTarget projectTarget(String[] args,Block block) {
         String kind=Project.STOREHOUSE;
         String poolArg=null;
         if (args.length==2) {
@@ -961,10 +971,22 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         Project plan=kind.equals(Project.BAKERY) ? project.bakery() : project;
         var village=poolArg!=null ? null : VillageFunds.find(block);
         String pool=poolArg!=null ? pool(poolArg) : village==null ? null : village.pool();
-        if (pool==null) throw new IllegalArgumentException("Табличка стоїть поза селом. Вкажіть фонд: /orders plaque ФОНД [storehouse|bakery]");
+        if (pool==null) throw new IllegalArgumentException("Це місце поза селом. Вкажіть фонд: /orders "+args[0]+" ФОНД [storehouse|bakery]");
         if (pool.equals(sharedPool())) throw new IllegalArgumentException("Спільний фонд нічого не будує. Вкажіть фонд села.");
+        return new ProjectTarget(pool,kind,plan);
+    }
+    /** Makes the sign in front of the administrator name the people who build a village's project. */
+    private void bindPlaque(CommandSender s,String[] args) {
+        admin(s);
+        var p=player(s);
+        if (!project.enabled()) throw new IllegalArgumentException("Проєкт вимкнено: перевірте orders.project у config.yml.");
+        var block=p.getTargetBlockExact(5);
+        if (block==null || !(block.getState() instanceof Sign sign)) throw new IllegalArgumentException("Подивіться на табличку в межах п’яти блоків.");
+        if (sign.getPersistentDataContainer().has(boardKey,PersistentDataType.BYTE)) throw new IllegalArgumentException("Ця табличка вже є дошкою замовлень.");
+        var target=projectTarget(args,block);
+        String pool=target.pool(), chosenKind=target.kind();
+        var plan=target.plan();
         String place=block.getWorld().getUID()+";"+block.getX()+";"+block.getY()+";"+block.getZ();
-        String chosenKind=kind;
         run(s,()->store.bindPlaque(pool,chosenKind,place),known->{
             if (!known) {s.sendMessage("У цього поселення ще немає проєкту «"+plan.title()+"». Спершу відкрийте його дошку.");return;}
             if (!(block.getState() instanceof Sign now)) {s.sendMessage("Табличку прибрали.");return;}
@@ -1009,111 +1031,184 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         tags.set(plaqueKindKey,PersistentDataType.STRING,site.kind());
         return sign.update();
     }
-
-    private Location projectAnchor(String pool) {
-        var bell=villageBells.get(pool);
-        var world=bell==null?null:Bukkit.getWorld(bell.world());
-        if (world!=null) return new Location(world,bell.x(),bell.y(),bell.z());
-        var coords=BlueMapVillages.decodePool(pool);
-        if (coords==null) return null;
-        world=Bukkit.getWorld(coords.worldId());
-        return world==null?null:new Location(world,coords.blockX(),72,coords.blockZ());
-    }
-
-    private void placeCompletedProjects(List<OrderStore.Site> sites) {
-        if (!project.enabled() || !project.placeBlocks()) return;
-        var core=projectHistory.coreProtect();
-        for (var site:sites) {
-            if (placementInProgress.contains(site.id()) || placedThisRun.contains(site.id())
-                    || Project.BAKERY.equals(site.kind()) && project.bakery()==null) continue;
-            var anchor=projectAnchor(site.pool());
-            if (anchor==null || !anchor.getWorld().isChunkLoaded(anchor.getBlockX()>>4,anchor.getBlockZ()>>4)) continue;
-            var plots=projectPlacer.findSafePlotsNear(anchor.getWorld(),anchor.getBlockX(),anchor.getBlockZ(),core==null?1:8);
-            placeProject(site,plots,core,anchor,null);
+    /** Ставить споруди завершених проєктів, щойно їхнє село завантажене. */
+    private void placeCompletedProjects(List<OrderStore.Unplaced> unplaced) {
+        for (var entry : unplaced) {
+            var site=entry.site();
+            if (Project.BAKERY.equals(site.kind()) && project.bakery()==null) continue;
+            if (building.contains(site.id()) || System.currentTimeMillis()<leaveUntil.getOrDefault(site.id(),0L)) continue;
+            var placed=entry.placed();
+            if (placed!=null && placed.status().equals("PLACING")) {
+                var there=Bukkit.getWorld(placed.world());
+                boolean mine=built.contains(site.id());
+                if (!mine && there!=null && !ProjectSitePlacer.loaded(there,placed.x(),placed.z(),0)) continue;
+                if (mine || there!=null && ProjectSitePlacer.stands(there,placed.x(),placed.y(),placed.z(),site.kind())) {
+                    building.add(site.id());
+                    submit(()->{store.confirmPlacedSite(site.id());return null;},
+                        done->building.remove(site.id()),e->retryBuilding(site,e));
+                    continue;
+                }
+                if (there!=null && project.placeBlocks() && !lostPlots.contains(site.id())) {
+                    // Cut short by a crash. The place was good then and may have been the administrator's choice.
+                    if (!ProjectSitePlacer.loaded(there,placed.x(),placed.z(),ProjectSitePlacer.SIGHT)) continue;
+                    building.add(site.id());
+                    withHistory(new Location(there,placed.x(),placed.y(),placed.z()),ProjectSitePlacer.REACH,edited->{
+                        if (!ProjectSitePlacer.loaded(there,placed.x(),placed.z(),ProjectSitePlacer.SIGHT)) {building.remove(site.id());return;}
+                        var plot=look(there,placed.x(),placed.z(),edited,projectHistory);
+                        if (plot.at()!=null && Math.abs(plot.at().getBlockY()-placed.y())<=2) {
+                            build(site,false,plot.at(),edited,problem->{},e->retryBuilding(site,e));
+                            return;
+                        }
+                        if (plot.later()!=null) leaveUntil.put(site.id(),System.currentTimeMillis()+60_000);
+                        else lostPlots.add(site.id());
+                        building.remove(site.id());
+                    },e->retryBuilding(site,e));
+                    continue;
+                }
+            }
+            if (!project.placeBlocks()) continue;
+            var bell=villageBells.get(site.pool());
+            if (bell==null) {
+                // The fund's key only names a corner of the village, so its middle has to be looked up first.
+                var c=BlueMapVillages.decodePool(site.pool());
+                var home=c==null ? null : Bukkit.getWorld(c.worldId());
+                if (home!=null && !resolvedOrCheckedBells.contains(site.pool())) resolveBellAsync(home,site.pool(),c.minChunkX(),c.minChunkZ());
+                else if (withoutBell.add(site.id())) plugin.getLogger().warning("[Orders] Невідомо, де дзвін фонду "+site.pool()
+                    +", тому споруду «"+projectTitle(site.kind())+"» не поставлено. "+siteHint(site));
+                continue;
+            }
+            var world=Bukkit.getWorld(bell.world());
+            int area=ProjectSitePlacer.SEARCH+ProjectSitePlacer.SIGHT;
+            if (world==null || !ProjectSitePlacer.loaded(world,bell.x(),bell.z(),area)) continue;
+            building.add(site.id());
+            var middle=new Location(world,bell.x(),bell.y(),bell.z());
+            withHistory(middle,ProjectSitePlacer.SEARCH+ProjectSitePlacer.REACH,edited->{
+                // The players may have left while CoreProtect was being read.
+                if (!ProjectSitePlacer.loaded(world,bell.x(),bell.z(),area)) {building.remove(site.id());return;}
+                var plot=ProjectSitePlacer.findSafePlotNear(middle,edited,projectHistory);
+                if (plot!=null && plot.at()!=null) {build(site,false,plot.at(),edited,problem->{},e->retryBuilding(site,e));return;}
+                if (plot!=null) {
+                    // Someone stands on the only plot there is.
+                    leaveUntil.put(site.id(),System.currentTimeMillis()+60_000);
+                    building.remove(site.id());
+                    return;
+                }
+                submit(()->{store.recordPlacedSite(site.id(),world.getName(),bell.x(),bell.y(),bell.z(),"NO_ROOM");return null;},done->{
+                    building.remove(site.id());
+                    plugin.getLogger().warning("[Orders] У селі "+poolDisplayName(site.pool())+" біля дзвона ("+bell.x()+", "+bell.y()+", "+bell.z()
+                        +") немає вільної рівної ділянки під споруду «"+projectTitle(site.kind())+"». "+siteHint(site));
+                },e->retryBuilding(site,e));
+            },e->retryBuilding(site,e));
         }
     }
-
-    private void placeProjectManually(CommandSender sender,String[] args) {
-        admin(sender);
-        var player=player(sender);
-        if (!project.enabled() || !project.placeBlocks())
-            throw new IllegalArgumentException("Розміщення споруд вимкнено в orders.project.place-blocks.");
-        if (args.length!=3) throw new IllegalArgumentException("/orders project-site ФОНД storehouse|bakery");
-        String pool=arg(args,1), kind=arg(args,2);
-        if (!kind.equals(Project.STOREHOUSE) && (!kind.equals(Project.BAKERY) || project.bakery()==null))
-            throw new IllegalArgumentException("Обери споруду storehouse або bakery.");
-        var anchor=projectAnchor(pool);
-        var at=player.getLocation();
-        if (anchor==null || !anchor.getWorld().equals(at.getWorld()))
-            throw new IllegalArgumentException("Обери ділянку в потрібному селі.");
-        int distance=Math.max(Math.abs(anchor.getBlockX()-at.getBlockX()),Math.abs(anchor.getBlockZ()-at.getBlockZ()));
-        if (distance<3 || distance>18) throw new IllegalArgumentException("Стань на ділянці за 3–18 блоків від центру села.");
-        runRead(sender,()->{
-            var site=store.project(pool,kind);
-            if (site==null || !site.done()) throw new IllegalArgumentException("Спочатку завершіть проєкт.");
-            var placed=store.placedSite(site.id());
-            if (placed!=null && placed.status().equals("PLACED")) throw new IllegalArgumentException("Споруду вже розміщено.");
-            return site;
-        },site->{
-            try {
-                var plot=projectPlacer.safePlot(at.getWorld(),at.getBlockX(),at.getBlockZ());
-                placeProject(site,List.of(plot),projectHistory.coreProtect(),anchor,sender);
-            } catch (IllegalArgumentException error) { report(sender,error); }
+    private static String siteHint(OrderStore.Site site) {
+        return "Місце можна вказати самому: /orders site "+site.pool()+" "+site.kind();
+    }
+    private void retryBuilding(OrderStore.Site site,Exception e) {
+        logFailure(e);
+        leaveUntil.put(site.id(),System.currentTimeMillis()+BUILDING_PAUSE);
+        building.remove(site.id());
+    }
+    private String projectTitle(String kind) {
+        return Project.BAKERY.equals(kind) && project.bakery()!=null ? project.bakery().title() : project.title();
+    }
+    /** ok and error run on the main thread. Without CoreProtect there is no history to go by. */
+    private void withHistory(Location center,int radius,Consumer<Set<BlockHistory.Spot>> ok,Consumer<Exception> error) {
+        Object api;
+        try {api=BlockHistory.connect();}
+        catch (IllegalStateException e) {error.accept(e);return;}
+        if (api==null) {ok.accept(Set.of());return;}
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin,()->{
+            try {var edited=BlockHistory.edited(api,center,radius);main(()->ok.accept(edited));}
+            catch (RuntimeException e) {main(()->error.accept(e));}
         });
     }
-
-    private record PlotChoice(Location plot,String rejection) {}
-
-    private static PlotChoice checkPlotHistory(List<Location> plots,ProjectSiteHistory.CoreProtect core) {
-        if (plots.isEmpty()) return new PlotChoice(null,"no_safe_plot");
-        if (core==null) return new PlotChoice(plots.getFirst(),null);
-        for (var plot:plots) {
-            var result=core.check(plot);
-            if (result==ProjectSiteGuard.History.CLEAR) return new PlotChoice(plot,null);
-            if (result==ProjectSiteGuard.History.UNAVAILABLE) return new PlotChoice(null,"history_unavailable");
-        }
-        return new PlotChoice(null,"player_history");
-    }
-
-    private void placeProject(OrderStore.Site site,List<Location> plots,ProjectSiteHistory.CoreProtect core,
-                              Location anchor,CommandSender requester) {
-        if (placedThisRun.contains(site.id()) || !placementInProgress.add(site.id())) {
-            if (requester!=null) requester.sendMessage("Цю споруду вже розміщено або її ділянку перевіряють.");
+    /**
+     * The record comes before the blocks: if the database fails, nothing is built, rather than one more building every
+     * few seconds. By then a player may have put something here, so the plot is checked once more. The record stays
+     * PLACING until the world has surely been saved; after a crash a look at the place tells whether to build again.
+     * @param second the village has this building and gets one more, so a failure must not make the plugin build again
+     * @param ok gets null, or why the plot no longer fits
+     */
+    private void build(OrderStore.Site site,boolean second,Location plot,Set<BlockHistory.Spot> edited,
+                       Consumer<String> ok,Consumer<Exception> error) {
+        var world=plot.getWorld();
+        int x=plot.getBlockX(), y=plot.getBlockY(), z=plot.getBlockZ();
+        if (second) {
+            putUp(site,plot);
+            ok.accept(null);
+            submit(()->{store.recordPlacedSite(site.id(),world.getName(),x,y,z,"PLACING");return null;},done->building.remove(site.id()),error);
             return;
         }
-        Consumer<PlotChoice> finish=choice->{
-            var plot=choice.plot();
-            if (plot==null && requester!=null) {
-                placementInProgress.remove(site.id());
-                requester.sendMessage(choice.rejection().equals("history_unavailable")
-                    ? "CoreProtect не підтвердив безпечність ділянки."
-                    : "CoreProtect знайшов правки гравців біля ділянки.");
+        submit(()->{store.recordPlacedSite(site.id(),world.getName(),x,y,z,"PLACING");return null;},recorded->{
+            building.remove(site.id());
+            var now=look(world,x,z,edited,projectHistory);
+            String problem=plot.equals(now.at()) ? null : now.at()==null ? now.problem() : "рельєф щойно змінився";
+            if (problem==null) putUp(site,plot);
+            ok.accept(problem);
+        },error);
+    }
+    private static ProjectSitePlacer.Plot look(World world,int x,int z,Set<BlockHistory.Spot> edited,ProjectSiteHistory localHistory) {
+        return ProjectSitePlacer.loaded(world,x,z,ProjectSitePlacer.SIGHT)
+            ? ProjectSitePlacer.inspect(world,x,z,edited,localHistory) : new ProjectSitePlacer.Plot(null,"ділянку вивантажено");
+    }
+    private void putUp(OrderStore.Site site,Location plot) {
+        ProjectSitePlacer.placeLandmark(plot,site.kind());
+        built.add(site.id());
+        leaveUntil.put(site.id(),System.currentTimeMillis()+BUILDING_PAUSE);
+        plugin.getLogger().info("[Orders] Розміщено споруду «"+projectTitle(site.kind())+"» у селі "
+            +poolDisplayName(site.pool())+" на ("+plot.getBlockX()+", "+plot.getBlockY()+", "+plot.getBlockZ()+")");
+    }
+    /** PLACING in a place nobody is near counts as standing: better to ask for "force" than to build twice unasked. */
+    private boolean stands(OrderStore.Site site,OrderStore.PlacedSite placed) {
+        if (placed==null || !List.of("PLACED","PLACING").contains(placed.status())) return false;
+        if (placed.status().equals("PLACED") || built.contains(site.id())) return true;
+        var world=Bukkit.getWorld(placed.world());
+        return world!=null && (!ProjectSitePlacer.loaded(world,placed.x(),placed.z(),0)
+            || ProjectSitePlacer.stands(world,placed.x(),placed.y(),placed.z(),site.kind()));
+    }
+    /** Puts up the building of a finished project where the administrator looks. "force" allows one more, but skips no check. */
+    private void placeSite(CommandSender s,String[] args) {
+        admin(s);
+        var p=player(s);
+        if (!project.enabled()) throw new IllegalArgumentException("Проєкт вимкнено: перевірте orders.project у config.yml.");
+        boolean again=args.length>1 && args[args.length-1].equalsIgnoreCase("force");
+        var block=p.getTargetBlockExact(16);
+        if (block==null) throw new IllegalArgumentException("Подивіться на землю в межах шістнадцяти блоків: там буде середина споруди 3×3.");
+        var target=projectTarget(again ? Arrays.copyOf(args,args.length-1) : args,block);
+        var world=block.getWorld();
+        int x=block.getX(), z=block.getZ();
+        record Known(OrderStore.Site site,OrderStore.PlacedSite placed) {}
+        runRead(s,()->{
+            var site=store.project(target.pool(),target.kind());
+            return new Known(site,site==null?null:store.placedSite(site.id()));
+        },known->{
+            var site=known.site();
+            if (site==null || !site.done()) {s.sendMessage("Проєкт «"+target.plan().title()+"» цього села ще не завершено.");return;}
+            var placed=known.placed();
+            boolean second=stands(site,placed);
+            if (second && !again) {
+                s.sendMessage("Споруду вже поставлено на "+placed.x()+", "+placed.y()+", "+placed.z()
+                    +". Щоб поставити ще одну, додайте force. Стару він не прибирає й перевірку ділянки не пропускає.");
                 return;
             }
-            if (plot!=null && !projectPlacer.placeLandmark(plot,site.kind())) {
-                placementInProgress.remove(site.id());
-                if (requester!=null) requester.sendMessage("Ділянка змінилася під час перевірки. Обери її ще раз.");
-                return;
-            }
-            if (plot!=null) placedThisRun.add(site.id());
-            var place=plot==null?anchor:plot;
-            String status=plot==null?"SKIPPED:"+choice.rejection():"PLACED";
-            String world=place.getWorld().getName();
-            submit(()->{
-                store.recordPlacedSite(site.id(),world,place.getBlockX(),place.getBlockY(),place.getBlockZ(),status);
-                return null;
-            },unused->{
-                placementInProgress.remove(site.id());
-                if (requester!=null) requester.sendMessage("Споруду розміщено.");
-            },error->{
-                placementInProgress.remove(site.id());
-                logFailure(error);
+            if (!ProjectSitePlacer.loaded(world,x,z,ProjectSitePlacer.SIGHT)) {s.sendMessage("Підійдіть ближче до ділянки.");return;}
+            // Put up a moment ago, after the record was read.
+            boolean just=!second && built.contains(site.id());
+            if (just || !building.add(site.id())) {s.sendMessage("Цю споруду саме ставлять. Спробуйте за хвилину.");return;}
+            withHistory(block.getLocation(),ProjectSitePlacer.REACH,edited->{
+                var plot=look(world,x,z,edited,projectHistory);
+                String no=plot.at()==null ? plot.problem()
+                    : Math.abs(plot.at().getBlockY()-1-block.getY())>2 ? "над цим місцем є інша поверхня, а споруда стає просто неба" : null;
+                if (no!=null) {building.remove(site.id());s.sendMessage("Тут будувати не можна: "+no+".");return;}
+                build(site,second,plot.at(),edited,problem->s.sendMessage(problem==null
+                    ? "Споруду «"+target.plan().title()+"» села "+poolDisplayName(site.pool())+" поставлено на "+x+", "+plot.at().getBlockY()+", "+z+"."
+                    : "Тут будувати не можна: "+problem+"."),e->{building.remove(site.id());report(s,e);});
+            },e->{
+                building.remove(site.id());
+                logFailure(e);
+                s.sendMessage("CoreProtect не відповів, тож невідомо, чи чіпали гравці це місце. Нічого не збудовано.");
             });
-        };
-        if (plots.isEmpty() || core==null) finish.accept(checkPlotHistory(plots,core));
-        else plugin.getServer().getScheduler().runTaskAsynchronously(plugin,()->{
-            var choice=checkPlotHistory(plots,core);
-            main(()->finish.accept(choice));
         });
     }
     private static String playerName(String actor) {
@@ -1153,7 +1248,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private static String projectStatusLabel(OrderStore.Site site,OrderStore.PlacedSite placed) {
         String st=site.done()?"готово":"етап "+(site.stage()+1);
-        if (placed!=null) st+=" ["+placed.status()+(placed.status().equals("PLACED")?" "+placed.x()+","+placed.y()+","+placed.z():"")+"]";
+        if (placed!=null) st+=switch (placed.status()) {
+            case "PLACED","PLACING" -> " ["+placed.status()+" "+placed.x()+","+placed.y()+","+placed.z()+"]";
+            default -> " [немає місця]";
+        };
         return st;
     }
     /** The last movements of items into and out of the game, so every batch, copy and fee can be traced. */
@@ -1278,7 +1376,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage("/orders [list] [фонд] · info <id> · track <id> · submit <кількість> · pickup <кількість>");
                     s.sendMessage("/orders deposit <кількість у руці> · wallet · claim <предмет> <кількість> · recover");
                     s.sendMessage("/orders fund <фонд> <предмет> <кількість> · balance <фонд>");
-                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>… | summary | <номер>] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд] · plaque [фонд]");
+                    if(s.hasPermission("orders.admin")) s.sendMessage("/orders templates · engine [фонд] · debug [фонд] · journal [фонд] · playtest [start <нік>… | summary | <номер>] · seed <фонд> <предмет> <кількість> · publish <шаблон> <фонд> · cancel <id> · board [фонд] · plaque [фонд] · site [фонд] [storehouse|bakery] [force]");
                 }
                 case "templates" -> s.sendMessage(String.join(", ",templates.keySet()));
                 case "engine" -> explain(s, args.length > 1 ? pool(args[1]) : sharedPool());
@@ -1295,7 +1393,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     else track(player(s),id);
                 }
                 case "plaque" -> bindPlaque(s,args);
-                case "project-site" -> placeProjectManually(s,args);
+                case "site", "project-site" -> placeSite(s,args);
                 case "board" -> {
                     admin(s);var p=player(s);
                     String targetPool=args.length>1?pool(args[1]):null;
@@ -1386,7 +1484,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
                 "deposit", "wallet", "claim", "recover", "fund", "balance"));
             if (s.hasPermission("orders.admin")) {
-                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "seed", "publish", "cancel", "board", "plaque", "project-site"));
+                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "seed", "publish", "cancel", "board", "plaque", "site"));
             }
             String prefix = args[0].toLowerCase(Locale.ROOT);
             return list.stream().filter(x -> x.startsWith(prefix)).toList();
@@ -1403,7 +1501,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
-            if (List.of("list", "balance", "fund", "engine", "debug", "journal", "seed", "board", "plaque").contains(sub)) {
+            if (List.of("list", "balance", "fund", "engine", "debug", "journal", "seed", "board", "plaque", "site").contains(sub)) {
                 return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
             }
             if ("project-site".equals(sub) && s.hasPermission("orders.admin")) {
@@ -1416,8 +1514,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }
         if (args.length == 3) {
             String prefix = args[2].toLowerCase(Locale.ROOT);
-            if ("project-site".equals(sub) && s.hasPermission("orders.admin")) {
-                return List.of(Project.STOREHOUSE,Project.BAKERY).stream().filter(x->x.startsWith(prefix)).toList();
+            if (List.of("plaque","site","project-site").contains(sub) && s.hasPermission("orders.admin")) {
+                return List.of(Project.STOREHOUSE,Project.BAKERY).stream().filter(x -> x.startsWith(prefix)).toList();
             }
             if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
                 return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
