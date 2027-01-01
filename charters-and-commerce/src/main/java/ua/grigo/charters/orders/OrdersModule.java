@@ -84,6 +84,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     /** Projects already reported as having no known bell. */
     private final Set<Long> withoutBell=new HashSet<>();
     private final Map<String,Long> watchGolemRespawnAfter=new ConcurrentHashMap<>();
+    private SparkRecorder spark;
     /** Villages whose bell has no room for the golem. */
     private final Set<String> crowdedBells=new HashSet<>();
     private final Map<String,OrderStore.BellPos> villageBells=new java.util.concurrent.ConcurrentHashMap<>();
@@ -169,6 +170,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             for(var p:Bukkit.getOnlinePlayers()) if(!preview(p)) lead(p);
         },20,20);
+        var control=Templates.sparkControl(plugin.getConfig());
+        if (control!=null) {
+            spark=new SparkRecorder(plugin,this,store,control);
+            plugin.getServer().getScheduler().runTaskTimer(plugin,spark::tick,20*30,SparkRecorder.PERIOD_TICKS);
+        }
         // Знімок вартості чарів на ковадлі на main thread (thread-safe для orders-sqlite)
         var anvilCosts=new HashMap<String,Integer>();
         try {
@@ -604,11 +610,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         writer.shutdown();
         try {writer.awaitTermination(30,TimeUnit.SECONDS);} catch(InterruptedException e){Thread.currentThread().interrupt();}
     }
-    private void logFailure(Exception e) { plugin.getLogger().log(Level.SEVERE,"Помилка операції Orders",e); }
+    void logFailure(Exception e) { plugin.getLogger().log(Level.SEVERE,"Помилка операції Orders",e); }
     private void main(Runnable callback) {
         if(plugin.isEnabled()) plugin.getServer().getScheduler().runTask(plugin,callback);
     }
-    private <T> void submit(OrderStore.Work<T> work,Consumer<T> ok, Consumer<Exception> error) {
+    <T> void submit(OrderStore.Work<T> work,Consumer<T> ok, Consumer<Exception> error) {
         writer.execute(()->{
             try { T result=store.transaction(work); main(()->ok.accept(result)); }
             catch(Exception e) {main(()->error.accept(e));}
@@ -1480,6 +1486,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 case "debug" -> debug(s, args.length > 1 ? pool(args[1]) : null);
                 case "journal" -> journal(s, args.length > 1 ? pool(args[1]) : "");
                 case "playtest" -> playtest(s, args);
+                case "spark" -> {
+                    admin(s);
+                    if (spark==null) throw new IllegalArgumentException("Контроль spark вимкнено в config.yml.");
+                    if (args.length>1 && args[1].equalsIgnoreCase("again")) {
+                        spark.again();
+                        s.sendMessage("Попередні спроби забуто, плагін зніме новий запис, щойно збіжаться умови.");
+                    } else s.sendMessage(spark.describe());
+                }
                 case "list" -> {
                     var p=player(s);String wanted=args.length>1?pool(args[1]):null;
                     list(p,0,wanted);
@@ -1581,7 +1595,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
                 "deposit", "wallet", "claim", "recover", "fund", "balance"));
             if (s.hasPermission("orders.admin")) {
-                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "seed", "publish", "cancel", "board", "plaque", "site"));
+                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "spark", "seed", "publish", "cancel", "board", "plaque", "site"));
             }
             String prefix = args[0].toLowerCase(Locale.ROOT);
             return list.stream().filter(x -> x.startsWith(prefix)).toList();

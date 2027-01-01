@@ -337,6 +337,13 @@ final class Templates {
         return new OrderRotation.Upkeep(hours*3600L, percent, keep);
     }
 
+    /** null when it is switched off. */
+    static SparkControl sparkControl(ConfigurationSection config) {
+        var s = configuredSection(config,config.getRoot().getDefaults(),"orders.spark-control");
+        return s == null || !s.getBoolean("enabled") ? null : new SparkControl(
+            between(s,"after-days",0,365), between(s,"players",1,100), between(s,"villagers",1,1000), between(s,"minutes",1,60));
+    }
+
     static Services services(ConfigurationSection config) {
         var defaults = config.getRoot().getDefaults();
         String path = "orders.services";

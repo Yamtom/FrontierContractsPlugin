@@ -329,6 +329,7 @@ final class OrderStore implements AutoCloseable {
             // hired_at stays empty until a villager takes the job; kept is set once the world with that villager is saved.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS job_contracts(contract_id INTEGER PRIMARY KEY AUTOINCREMENT,pool TEXT NOT NULL,actor TEXT NOT NULL,profession TEXT NOT NULL,signed_at INTEGER NOT NULL,hired_at INTEGER,kept INTEGER NOT NULL DEFAULT 0)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS job_contracts_open ON job_contracts(actor,pool) WHERE hired_at IS NULL");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS spark_attempts(attempt_id INTEGER PRIMARY KEY,started_at INTEGER NOT NULL,finished_at INTEGER NOT NULL,good INTEGER NOT NULL,checks INTEGER NOT NULL,file TEXT NOT NULL)");
             // Filled only while an administrator measures a playtest round.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
@@ -1520,6 +1521,17 @@ final class OrderStore implements AutoCloseable {
         return number("SELECT -coalesce(sum(delta),0) FROM economy_journal WHERE kind='SINK' AND item=? AND utc>? AND (?='' OR pool=?)",
             Services.EMERALD,since,pool,pool);
     }
+    /** When the Scriptorium took its first book anywhere, or 0. */
+    long firstBook() throws SQLException { return number("SELECT coalesce(min(started_at),0) FROM transcription_jobs"); }
+    List<SparkControl.Attempt> sparkAttempts() throws SQLException {
+        return List.copyOf(query("SELECT * FROM spark_attempts ORDER BY attempt_id",r->new SparkControl.Attempt(
+            r.getLong("started_at"),r.getLong("finished_at"),r.getInt("good"),r.getInt("checks"),r.getString("file"))));
+    }
+    void saveSparkAttempt(SparkControl.Attempt attempt) throws SQLException {
+        update("INSERT INTO spark_attempts(started_at,finished_at,good,checks,file) VALUES(?,?,?,?,?)",
+            attempt.startedAt(),attempt.finishedAt(),attempt.good(),attempt.checks(),attempt.file());
+    }
+    void forgetSparkAttempts() throws SQLException { update("DELETE FROM spark_attempts"); }
     /** Returns true if this database already holds hand-ins or batches, which would skew the comparison. */
     boolean startPlaytest(String variant,Map<String,String> players) throws SQLException {
         boolean used=number("SELECT EXISTS(SELECT 1 FROM ledger) OR EXISTS(SELECT 1 FROM workshop_batches)")!=0;

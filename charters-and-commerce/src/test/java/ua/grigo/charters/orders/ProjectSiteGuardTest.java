@@ -121,6 +121,8 @@ class ProjectSiteGuardTest {
                 String text = Files.readString(file);
                 // The map page finds its administrator's token in that plugin's folder; nothing else may name it.
                 if (!file.endsWith("BlueMapVillages.java")) assertFalse(text.contains("YMCAdventure"), file + " must not use YMCAdventure");
+                // Starting spark's own recording is the only command the plugin ever runs; SparkControlTest checks its text.
+                if (file.endsWith("SparkRecorder.java")) text = text.replace("Bukkit.dispatchCommand(listener,rules.command());", "");
                 assertFalse(text.contains("me.yamtom") || Pattern.compile("\\.(dispatchCommand|performCommand)\\(").matcher(text).find(),
                     file + " must not hand building over to another plugin");
                 if (!file.endsWith("ProjectSitePlacer.java"))
