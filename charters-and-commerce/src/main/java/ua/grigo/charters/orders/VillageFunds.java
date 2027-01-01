@@ -88,6 +88,11 @@ final class VillageFunds {
         return false;
     }
 
+    /** Whether the fund is this village's, under its current key or the one older versions used. */
+    static boolean owns(String pool, Village village) {
+        return village!=null && (village.pool().equals(pool) || village.legacyPool().equals(pool));
+    }
+
     /** Результат перевірки одного чанка на належність до села та наявність дзвона. */
     record BellCandidate(int bellX, int bellY, int bellZ, double distSq,
                          boolean hasBell, int centerX, int centerY, int centerZ) {}
@@ -100,8 +105,7 @@ final class VillageFunds {
         for (int cx = minChunkX; cx <= minChunkX + 10; cx++) {
             for (int cz = minChunkZ; cz <= minChunkZ + 10; cz++) {
                 if (!world.isChunkLoaded(cx, cz)) continue;
-                for (var tile : world.getChunkAt(cx, cz).getTileEntities()) {
-                    if (tile.getType() != Material.BELL) continue;
+                for (var tile : world.getChunkAt(cx, cz).getTileEntities(block -> block.getType() == Material.BELL, false)) {
                     Block candidate = tile.getBlock();
                     Village v = find(candidate);
                     if (v == null || !pool.equals(v.pool())) continue;

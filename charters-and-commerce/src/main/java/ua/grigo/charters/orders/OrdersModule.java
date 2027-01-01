@@ -736,7 +736,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         for (var entry:activeWatch.entrySet()) {
             String pool=entry.getKey();
             if (entry.getValue()<=now) continue;
-            var bell=villageBells.get(pool);
+            var bell=knownBell(pool);
             if (bell==null) continue;
             World world=Bukkit.getWorld(bell.world());
             if (world==null || !world.isChunkLoaded(bell.x()>>4,bell.z()>>4)) continue;
@@ -769,6 +769,36 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 default -> {}
             }
         }
+    }
+
+    /**
+     * A board on a sign opens the village without anybody touching its bell, so the bell may still have to be found.
+     * Only loaded chunks are searched, and only a real bell counts: a guess would be kept for good.
+     */
+    private OrderStore.BellPos knownBell(String pool) {
+        var saved=villageBells.get(pool);
+        var corner=saved!=null ? null : BlueMapVillages.decodePool(pool);
+        var world=corner==null ? null : Bukkit.getWorld(corner.worldId());
+        var bell=world==null ? null : VillageFunds.findPrimaryBell(world,pool,corner.minChunkX(),corner.minChunkZ());
+        if (bell==null) return saved;
+        var found=new OrderStore.BellPos(world.getName(),bell.getX(),bell.getY(),bell.getZ());
+        villageBells.put(pool,found);
+        submit(()->{store.saveVillageBell(pool,found.world(),found.x(),found.y(),found.z(),false);return null;},unused->{},this::logFailure);
+        return found;
+    }
+    /** What keeps a paid golem away from its post, or null. */
+    private String watchTrouble(String pool) {
+        var bell=knownBell(pool);
+        return WatchGuard.trouble(bell!=null && Bukkit.getWorld(bell.world())!=null,crowdedBells.contains(pool),
+            watchGolemRespawnAfter.getOrDefault(pool,0L)-Instant.now().getEpochSecond());
+    }
+    /** Nobody pays for a golem that has nowhere to stand. A bell in chunks that are not loaded gets the benefit of the doubt. */
+    private String watchRefusal(String pool) {
+        var bell=knownBell(pool);
+        var world=bell==null ? null : Bukkit.getWorld(bell.world());
+        boolean crowded=world!=null && world.isChunkLoaded(bell.x()>>4,bell.z()>>4)
+            && safeGolemSpawn(new Location(world,bell.x()+0.5,bell.y()+1.0,bell.z()+0.5))==null;
+        return WatchGuard.trouble(world!=null,crowded,0);
     }
 
     /** Solid ground near the bell with room for a golem, which is almost three blocks tall, or null. */
@@ -1520,7 +1550,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     else tile.getPersistentDataContainer().set(boardPoolKey,PersistentDataType.STRING,targetPool);
                     if (!tile.update()) throw new IllegalArgumentException("Блок дошки змінився.");
                     if (state instanceof Bell) bellPools.remove(block.getLocation());
-                    boolean isBellVillage=state instanceof Bell && targetPool!=null && BlueMapVillages.decodePool(targetPool)!=null;
+                    // A bell elsewhere may open this village too, but the golem and the buildings belong at the village's own bell.
+                    boolean isBellVillage=state instanceof Bell && targetPool!=null && VillageFunds.owns(targetPool,VillageFunds.find(block));
                     var bellPos=isBellVillage
                         ? new OrderStore.BellPos(block.getWorld().getName(),block.getX(),block.getY(),block.getZ()) : null;
                     String boundBiome=isBellVillage
@@ -1537,8 +1568,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                             villageBiomes.put(targetPool,boundBiome);
                         }
                         refreshOrders();
-                        return targetPool;
-                    },id->s.sendMessage("Дошку поселення "+id+" прив’язано."));
+                        return BlueMapVillages.decodePool(targetPool)!=null && store.villageTrade(targetPool)==null;
+                    },closed->s.sendMessage("Дошку поселення "+targetPool+" прив’язано."
+                        +(closed ? " Село ще не відкрите: присядь і натисни на його дзвін." : "")));
                 }
                 case "seed" -> {
                     admin(s);String targetPool=pool(arg(args,1)),item=Templates.material(arg(args,2)).name();
@@ -2494,21 +2526,26 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 var duty=counter.duty();
                 Runnable watchAction=duty==null?()->hireWatch(p,pool)
                     :duty.until()==0?()->settlementFund(p,pool,0):null;
-                menu.button(20,Material.SHIELD,"Сільська варта",watchLines(duty,crowdedBells.contains(pool)),watchAction);
+                menu.button(20,Material.SHIELD,"Сільська варта",watchLines(duty,duty==null ? null : watchTrouble(pool)),watchAction);
             }
             menu.button(22,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             menu.open(p);
         });
     }
-    private static List<String> watchLines(OrderStore.WatchDuty duty,boolean crowded) {
+    private static List<String> watchLines(OrderStore.WatchDuty duty,String trouble) {
         if (duty==null) return List.of("Вартовий голем захищає селян від нальотчиків", "Село видає хліб на кожну зміну", "Натисни, щоб переглянути умови найму");
         long left=duty.until()-Instant.now().getEpochSecond();
         if (left>0)
-            return List.of(crowded ? "Голему нема де стати: звільніть місце біля дзвона" : "Вартовий голем на посту", "Громада видала хліб на зміну", "Наступна зміна · "+timeLeft(left));
+            return List.of(trouble==null ? "Вартовий голем на посту" : trouble, "Громада видала хліб на зміну", "Наступна зміна · "+timeLeft(left));
         if (duty.until()==0) return List.of(Services.Watch.Event.PAUSED.message,"Поповни запас хліба, щоб голем повернувся","Натисни, щоб поповнити комору хлібом");
         return List.of("Зміна скінчилася", "Громада перевіряє запас хліба");
     }
     private void hireWatch(Player p,String pool) {
+        String refusal=watchRefusal(pool);
+        if (refusal!=null) {
+            p.sendMessage(refusal+".");
+            return;
+        }
         var guard=services.guard();
         String actor=actor(p);
         var price=Map.of(Services.EMERALD,guard.emeralds());
@@ -3243,18 +3280,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 e.setCancelled(true);
                 if (e.getHand()==EquipmentSlot.HAND && e.getClickedBlock().getState() instanceof Bell bell) {
                     String local=bell.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
-                    var village=local==null?VillageFunds.find(e.getClickedBlock()):null;
-                    if (village==null) {
-                        if (local!=null && BlueMapVillages.decodePool(local)!=null) {
-                            var bp=new OrderStore.BellPos(bell.getWorld().getName(),bell.getX(),bell.getY(),bell.getZ());
-                            if (!villageBells.containsKey(local)) {
-                                villageBells.putIfAbsent(local,bp);
-                                run(p,()->{
-                                    store.saveVillageBell(local,bp.world(),bp.x(),bp.y(),bp.z(),false);
-                                    return null;
-                                },unused->{});
-                            }
-                        }
+                    var village=VillageFunds.find(e.getClickedBlock());
+                    if (village==null || local!=null && !VillageFunds.owns(local,village)) {
                         useBoard(p,e.getClickedBlock(),local,Map.of());
                     } else {
                         var starter=plugin.getConfig().getBoolean("orders.village-starter-stock",true)
@@ -3262,11 +3289,16 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         var nameCtx=villageNames.containsKey(village.pool())
                             ? null : VillageFunds.inspectContext(bell.getWorld(),village);
                         var bp=new OrderStore.BellPos(bell.getWorld().getName(),bell.getX(),bell.getY(),bell.getZ());
+                        // The saved place may be a guess, or its bell may have been moved since.
+                        var old=villageBells.get(village.pool());
+                        var oldWorld=old==null ? null : Bukkit.getWorld(old.world());
+                        boolean gone=oldWorld!=null && oldWorld.isChunkLoaded(old.x()>>4,old.z()>>4)
+                            && oldWorld.getBlockAt(old.x(),old.y(),old.z()).getType()!=Material.BELL;
                         String clickedBiome=BiomeNames.normalizeKey(bell.getWorld().getBiome(bell.getX(),bell.getY(),bell.getZ()).getKey().toString());
                         // Queued ahead of the board's own work on the same database thread.
                         run(p,()->{
                             store.adoptPool(village.legacyPool(),village.pool());
-                            store.saveVillageBell(village.pool(),bp.world(),bp.x(),bp.y(),bp.z(),false);
+                            store.saveVillageBell(village.pool(),bp.world(),bp.x(),bp.y(),bp.z(),gone);
                             store.saveVillageBiome(village.pool(),clickedBiome,true);
                             villageBiomes.put(village.pool(),clickedBiome);
                             var stored=store.villageBell(village.pool());
@@ -3310,6 +3342,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var hand=p.getInventory().getItemInMainHand();
             boolean quickHandIn=p.isSneaking() && !hand.getType().isAir();
             wake(p,targetPool);
+            // «До дошки» on any panel's screen leads to the same board, traders included.
+            if (targetPool.startsWith("v-")) merchantBoards.put(p.getUniqueId(),new MerchantBoard(targetPool,e.getClickedBlock().getLocation()));
             if (tags.has(boardPanelKey,PersistentDataType.STRING)) {
                 refreshBoardSign(e.getClickedBlock(),targetPool,panel);
             }
@@ -3462,10 +3496,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 : SignBoard.resolvePoolQuery(query,sharedPool(),knownSettlements,allNames);
             if (localVillage!=null && localVillage.pool().equals(targetPool)) {
                 store.adoptPool(localVillage.legacyPool(),localVillage.pool());
-                if (store.registerVillageTrade(localVillage.pool(),VillageFunds.trade(localVillage))) {
-                    store.grantVillageStock(localVillage.pool(),starter);
-                    engine.introduceVillageTrade(store,localVillage.pool());
-                }
+                // The map may have registered the trade already, but it never gives the one-time stock.
+                boolean fresh=store.registerVillageTrade(localVillage.pool(),VillageFunds.trade(localVillage));
+                boolean stocked=store.grantVillageStock(localVillage.pool(),starter);
+                if (fresh) engine.introduceVillageTrade(store,localVillage.pool());
+                else if (stocked) engine.refill(store,localVillage.pool());
                 if (nameCtx!=null) {
                     String assigned=store.ensureVillageName(localVillage.pool(),nameCtx);
                     villageNames.put(localVillage.pool(),assigned);
@@ -3506,10 +3541,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         int stage=0, stages=0;
         boolean done=false;
         if (settlement && project.enabled()) {
+            // A new village starts building within seconds, and the sign is not written again by itself.
+            stages=project.stages().size();
             var b=engine.building(store,pool,"");
             if (b!=null) {
                 stage=b.site().stage();
-                stages=project.stages().size();
                 done=b.site().done();
             }
         }

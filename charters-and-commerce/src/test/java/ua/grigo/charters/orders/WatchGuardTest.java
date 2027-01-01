@@ -24,6 +24,15 @@ class WatchGuardTest {
         assertEquals(WatchGuard.Action.TELEPORT, WatchGuard.decide(true, true, 40.1 * 40.1, false));
     }
 
+    @Test void paidWatchNeverClaimsAGolemThatIsNotThere() {
+        assertNull(WatchGuard.trouble(true, false, 0));
+        assertNull(WatchGuard.trouble(true, false, -30));
+        // Без дзвона голема нема де поставити, хоч би що казали інші ознаки.
+        assertTrue(WatchGuard.trouble(false, true, 90).startsWith("Не видно дзвона"));
+        assertTrue(WatchGuard.trouble(true, true, 90).startsWith("Голему нема де стати"));
+        assertTrue(WatchGuard.trouble(true, false, 90).contains("новий вийде через"));
+    }
+
     @Test void displayNameHandlesBlankNormalAndLongVillageTitles() {
         assertEquals("Вартовий села", WatchGuard.golemDisplayName(null));
         assertEquals("Вартовий села", WatchGuard.golemDisplayName("   "));

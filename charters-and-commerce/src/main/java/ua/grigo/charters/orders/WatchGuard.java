@@ -35,6 +35,13 @@ final class WatchGuard {
         return Action.NONE;
     }
 
+    /** Чому оплаченого голема немає на посту, або {@code null}, якщо йому ніщо не заважає. */
+    static String trouble(boolean bellKnown, boolean crowded, long respawnIn) {
+        if (!bellKnown) return "Не видно дзвона села: підійди ближче або відкрий дошку через дзвін";
+        if (crowded) return "Голему нема де стати: звільни місце біля дзвона";
+        return respawnIn > 0 ? "Голем загинув · новий вийде через " + OrderRotation.formatDuration(respawnIn) : null;
+    }
+
     static String golemDisplayName(String villageTitle) {
         if (villageTitle == null || villageTitle.isBlank()) {
             return "Вартовий села";
