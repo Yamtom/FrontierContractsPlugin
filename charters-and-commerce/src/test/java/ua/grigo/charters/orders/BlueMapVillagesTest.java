@@ -2,10 +2,18 @@ package ua.grigo.charters.orders;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class BlueMapVillagesTest {
+
+    @TempDir Path tempDir;
 
     @Test void decodesRealVillagePoolIdsAndRejectsInvalidOnes() {
         UUID worldId = UUID.fromString("ee50ffb0-8457-42d5-bffc-e18ef7650f98");
@@ -72,5 +80,109 @@ class BlueMapVillagesTest {
         String wipHtml = BlueMapVillages.formatDetailHtml(wipPin);
         assertTrue(wipHtml.contains("Скрипторій: 0/8 книг"));
         assertTrue(wipHtml.contains("Комора: Будується: етап 2 із 3"));
+    }
+
+    @Test void translatesUkrainianEnchantmentsAndMaterials() {
+        assertEquals("Лагодження I", BlueMapVillages.enchantmentLabelUk("minecraft:mending", 1));
+        assertEquals("Ефективність V", BlueMapVillages.enchantmentLabelUk("minecraft:efficiency", 5));
+        assertEquals("Custom Enchant II", BlueMapVillages.enchantmentLabelUk("dnt:custom_enchant", 2));
+        assertEquals("Дубова колода", BlueMapVillages.materialLabelUk("OAK_LOG"));
+        assertEquals("Бруківка", BlueMapVillages.materialLabelUk("ITEM:COBBLESTONE"));
+        assertEquals("Книга: Лагодження I (копія)", BlueMapVillages.materialLabelUk("ENCHANTED_BOOK|minecraft:mending|1|copy"));
+        assertEquals("смарагд", BlueMapVillages.emeraldWord(1));
+        assertEquals("смарагди", BlueMapVillages.emeraldWord(3));
+        assertEquals("смарагдів", BlueMapVillages.emeraldWord(12));
+    }
+
+    @Test void formatsRichDetailHtmlWithMoodsOrdersBooksAndGranary() {
+        var moods = List.of(
+            new BlueMapVillages.MoodPin("Після нальоту", "Тини в тріски", true),
+            new BlueMapVillages.MoodPin("Зима", "Піч горить", false)
+        );
+        var orders = List.of(
+            new BlueMapVillages.OrderPin(12, "Дубові колоди", "SUPPLY", "OAK_LOG", "Дубова колода",
+                8, 16, "COBBLESTONE", "Бруківка", 44, true, 1_800_000_000L, "Будують хату")
+        );
+        var books = List.of(
+            new BlueMapVillages.BookPin("minecraft:mending", "Лагодження I", 1, "Yamtom_",
+                8, 6, Map.of("PAPER", 3, "LEATHER", 1), 22, "SPECIALTY")
+        );
+        var granary = new BlueMapVillages.GranaryPin(true, "Комора", false, 1, 3, "Стіни", 50, 48, 2,
+            "Будується: етап 2 із 3",
+            List.of(new BlueMapVillages.StageNeedPin("OAK_LOG", "Дубова колода", 16, 48)));
+        var pin = new BlueMapVillages.VillagePin(
+            "v-ee50ffb0845742d5bffce18ef7650f98_-6_-6",
+            "Дубопілля", "Рівнина",
+            "Школа господарів і ремесла", "Інструменти",
+            1, 8, "Будується: етап 2 із 3", false,
+            "adventure", -64, 72, -64, "PLAINS",
+            moods, orders, books, granary, null
+        );
+
+        String html = BlueMapVillages.formatDetailHtml(pin);
+        assertTrue(html.contains("Настрій: ⚔ Після нальоту · Зима"));
+        assertTrue(html.contains("Комора: Будується: етап 2 із 3 (48%)"));
+        assertTrue(html.contains("🔥 Дубові колоди (8/16 → 44 Бруківка)"));
+        assertTrue(html.contains("Лагодження I — 6 смарагдів (8 коп.)"));
+    }
+
+    @Test void formatsPublicVillagesJsonWithoutLeakingAdminFields() {
+        var books = List.of(
+            new BlueMapVillages.BookPin("minecraft:mending", "Лагодження I", 1, "Yamtom_",
+                12, 6, Map.of("PAPER", 3), 22, "SPECIALTY")
+        );
+        var orders = List.of(
+            new BlueMapVillages.OrderPin(7, "Бруківка \"свіжа\"", "SUPPLY", "COBBLESTONE", "Бруківка",
+                0, 32, "WHEAT", "Пшениця", 16, false, 1_800_000_000L, "Муляр ремонтує")
+        );
+        var pin = new BlueMapVillages.VillagePin(
+            "v-ee50ffb0845742d5bffce18ef7650f98_-6_-6",
+            "Дубопілля", "Рівнина",
+            "Школа господарів і ремесла", "Інструменти",
+            1, 8, "Ще не будується", false,
+            "adventure", -64, 72, -64, "PLAINS",
+            List.of(), orders, books, null,
+            new BlueMapVillages.WorkshopPin(true, 2, 4, 8, 16, null)
+        );
+        String json = BlueMapVillages.formatPublicJson(List.of(pin), "Зима", 1_798_709_000_000L);
+        assertTrue(json.contains("\"season\":\"Зима\""));
+        assertTrue(json.contains("\"title\":\"Бруківка \\\"свіжа\\\"\""));
+        assertTrue(json.contains("\"titleUk\":\"Лагодження I\""));
+        assertTrue(json.contains("\"Папір\":3"));
+        assertTrue(json.contains("\"workshop\":{\"active\":true"));
+        assertFalse(json.contains("\"admin\":true"));
+        assertFalse(json.contains("openPersonal"));
+        assertFalse(json.contains("sinkItems"));
+    }
+
+    @Test void formatsAdminCncJsonAndReadsSharedToken() throws Exception {
+        Path pluginsDir = tempDir.resolve("plugins");
+        Path cncData = pluginsDir.resolve("ChartersAndCommerce");
+        Path ymcData = pluginsDir.resolve("YMCAdventure");
+        Files.createDirectories(cncData);
+        Files.createDirectories(ymcData);
+        assertNull(BlueMapVillages.readSharedAdminToken(cncData));
+
+        String validTok = "0123456789abcdef0123456789abcdef";
+        Files.writeString(ymcData.resolve("bluemap_admin_token.txt"), validTok + "\n", StandardCharsets.UTF_8);
+        assertEquals(validTok, BlueMapVillages.readSharedAdminToken(cncData));
+
+        var pool = new BlueMapVillages.AdminPoolPin(
+            "v-ee50ffb0845742d5bffce18ef7650f98_-6_-6", "Дубопілля", true,
+            "adventure", -64, 72, -64, "Рівнина", false,
+            2, 1, 3,
+            List.of(new BlueMapVillages.StockPin("COBBLESTONE", "Бруківка", 120, 512)),
+            List.of(new BlueMapVillages.StockPin("WHEAT", "Пшениця", 16, 0)),
+            12, 48, 64, 1, 0, 5, 3
+        );
+        var snap = new BlueMapVillages.AdminSnapshot(5, 2, 7, 1, 14, 62, 0, List.of(pool));
+        String json = BlueMapVillages.formatAdminJson(snap, 1_798_709_000_000L);
+        assertTrue(json.contains("\"admin\":true"));
+        assertTrue(json.contains("\"totalVillages\":5"));
+        assertTrue(json.contains("\"restingCount\":2"));
+        assertTrue(json.contains("\"burnedEmeralds24h\":14"));
+        assertTrue(json.contains("\"closedOrderDiscrepancies\":0"));
+        assertTrue(json.contains("\"cap\":512"));
+        assertTrue(json.contains("\"completedBatches\":3"));
     }
 }

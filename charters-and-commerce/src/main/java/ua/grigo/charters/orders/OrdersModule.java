@@ -59,6 +59,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private final Map<UUID,MerchantBoard> merchantBoards=new HashMap<>();
     private volatile List<String> knownPools=List.of("system");
     private final Map<String,String> villageNames=new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile Map<String,Integer> enchantmentAnvilCosts=Map.of();
+    private volatile String lastAdminToken=null;
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
     private final Map<UUID,Integer> carried=new HashMap<>();
     private NamespacedKey receipt, selected, boardKey, boardPoolKey, boardPanelKey, surveyKey, plaqueKey;
@@ -108,21 +110,47 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             for(var p:Bukkit.getOnlinePlayers()) if(!preview(p)) lead(p);
         },20,20);
+        // Знімок вартості чарів на ковадлі на main thread (thread-safe для orders-sqlite)
+        var anvilCosts=new HashMap<String,Integer>();
+        try {
+            var reg=io.papermc.paper.registry.RegistryAccess.registryAccess()
+                .getRegistry(io.papermc.paper.registry.RegistryKey.ENCHANTMENT);
+            for (var ench:reg) {
+                anvilCosts.put(ench.getKey().toString(),Math.max(1,ench.getAnvilCost()));
+            }
+        } catch (Throwable t) {
+            plugin.getLogger().log(Level.WARNING,"Не вдалося прочитати реєстр чарів для BlueMap",t);
+        }
+        this.enchantmentAnvilCosts=Map.copyOf(anvilCosts);
         // Відкриті села на BlueMap (без спойлерів і без форс-завантаження чанків)
-        plugin.getServer().getScheduler().runTaskLater(plugin,this::syncBlueMapVillages,60L);
-        plugin.getServer().getScheduler().runTaskTimer(plugin,this::syncBlueMapVillages,20L*300,20L*300);
+        plugin.getServer().getScheduler().runTaskLater(plugin,this::syncBlueMapVillages,80L);
+        plugin.getServer().getScheduler().runTaskTimer(plugin,this::syncBlueMapVillages,20L*60,20L*60);
     }
+
+    private record BlueMapExportBundle(List<BlueMapVillages.VillagePin> pins,
+                                       BlueMapVillages.AdminSnapshot admin,
+                                       String seasonName) {}
 
     private void syncBlueMapVillages() {
         if (!plugin.getServer().getPluginManager().isPluginEnabled("BlueMap")) return;
+        var costs=this.enchantmentAnvilCosts;
+        long nowSec=Instant.now().getEpochSecond();
         submitRead(()->{
             var pools=store.settlements();
             var pins=new ArrayList<BlueMapVillages.VillagePin>(pools.size());
             var taken=new java.util.HashSet<String>(villageNames.values());
             var script=services.scriptorium();
+            var life=rotation.life();
+            var seasonObj=life.enabled()?life.season(nowSec):null;
+            String seasonName=seasonObj!=null?seasonObj.name():"";
+            var restingPools=engine.resting();
+            var villageNamesMap=new HashMap<String,String>();
+            var villageTradesMap=new HashMap<String,VillageTrade>();
+
             for (String pool:pools) {
                 if (BlueMapVillages.decodePool(pool)==null) continue;
                 var trade=store.villageTrade(pool);
+                villageTradesMap.put(pool,trade);
                 String name=plugin.getConfig().getString("orders.village-names."+pool);
                 if (name==null || name.isBlank()) name=villageNames.get(pool);
                 if (name==null || name.isBlank()) {
@@ -132,9 +160,36 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         VillageNames.Landmark.NONE),taken);
                 }
                 taken.add(name);
+                villageNamesMap.put(pool,name);
                 String biomeLabel=trade!=null?trade.biomeLabel():"Невідомий біом";
+                String biomeKey=trade!=null?trade.name():"";
+
+                // Настрій села (наліт, подія, пора року)
+                var moodPins=new ArrayList<BlueMapVillages.MoodPin>();
+                boolean isRaided=life.enabled() && store.raided(pool,life.raidSeconds());
+                var moods=engine.moods(store,pool);
+                for (int i=0;i<moods.size();i++) {
+                    var m=moods.get(i);
+                    boolean raidFlag=isRaided && life.raid()!=null && i==0 && m.name().equals(life.raid().name());
+                    moodPins.add(new BlueMapVillages.MoodPin(m.name(),m.line(),raidFlag));
+                }
+
+                // Відкриті публічні замовлення
+                var orderPins=new ArrayList<BlueMapVillages.OrderPin>();
+                for (var o:store.board(0,pool)) {
+                    var sp=o.spec();
+                    orderPins.add(new BlueMapVillages.OrderPin(
+                        o.id(),sp.title(),sp.kind().name(),
+                        sp.itemKey(),BlueMapVillages.materialLabelUk(sp.itemKey()),
+                        o.done(),sp.goal(),
+                        sp.reward(),BlueMapVillages.materialLabelUk(sp.reward()),
+                        sp.amount(),o.urgent(),o.end(),sp.reason()));
+                }
+
+                // Скрипторій і доступні книги з цінами
                 String schoolTitle=null, schoolSummary=null;
                 int used=0, max=0;
+                var bookPins=new ArrayList<BlueMapVillages.BookPin>();
                 if (script!=null) {
                     max=script.slots();
                     used=(int)store.booksInUse(pool);
@@ -142,24 +197,173 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         var sp=script.specialty(trade);
                         if (sp!=null) { schoolTitle=sp.title(); schoolSummary=sp.summary(); }
                     }
-                }
-                String granary="Ще не будується";
-                boolean granaryDone=false;
-                if (project.enabled()) {
-                    var site=store.project(pool,Project.STOREHOUSE);
-                    if (site!=null && site.done()) {
-                        granary="Збудовано (+"+project.stockBonusPercent()+"% складу)";
-                        granaryDone=true;
-                    } else if (site!=null && (site.stage()>0 || !store.contributors(site.id()).isEmpty())) {
-                        granary="Будується: етап "+(site.stage()+1)+" із "+project.stages().size();
+                    for (var entry:store.catalog(pool)) {
+                        if (entry.copiesLeft()<=0) continue;
+                        var book=entry.book();
+                        int anvil=costs.getOrDefault(book.enchantment(),2);
+                        int emeralds=script.emeralds(book,anvil,trade);
+                        int workMin=(int)Math.max(1L,Math.round(script.secondsFor(trade,book)/60.0));
+                        String fit=script.fit(trade,book).name();
+                        bookPins.add(new BlueMapVillages.BookPin(
+                            book.enchantment(),
+                            BlueMapVillages.enchantmentLabelUk(book.enchantment(),book.level()),
+                            book.level(),
+                            entry.discoverer(),
+                            entry.copiesLeft(),
+                            emeralds,
+                            script.materials(),
+                            workMin,
+                            fit));
                     }
                 }
-                pins.add(new BlueMapVillages.VillagePin(pool,name,biomeLabel,schoolTitle,schoolSummary,used,max,granary,granaryDone));
+
+                // Прогрес Комори
+                String granaryText="Ще не будується";
+                boolean granaryDone=false;
+                BlueMapVillages.GranaryPin granaryPin=null;
+                if (project.enabled()) {
+                    var site=store.project(pool,Project.STOREHOUSE);
+                    int totalStages=project.stages().size();
+                    int totalAll=project.total(totalStages);
+                    int contribs=site==null?0:store.contributors(site.id()).size();
+                    if (site!=null && site.done()) {
+                        granaryText="Збудовано (+"+project.stockBonusPercent()+"% складу)";
+                        granaryDone=true;
+                        granaryPin=new BlueMapVillages.GranaryPin(true,project.title(),true,
+                            totalStages,totalStages,"",project.stockBonusPercent(),100,contribs,granaryText,List.of());
+                    } else if (site!=null) {
+                        int st=Math.min(site.stage(),Math.max(0,totalStages-1));
+                        int doneAmt=project.total(site.stage());
+                        var needPins=new ArrayList<BlueMapVillages.StageNeedPin>();
+                        if (site.stage()<totalStages) {
+                            for (var need:project.stages().get(site.stage()).needs().entrySet()) {
+                                long have=Math.min(need.getValue(),store.quantity(OrderStore.reserve(site.id()),need.getKey()));
+                                doneAmt+=(int)have;
+                                needPins.add(new BlueMapVillages.StageNeedPin(
+                                    need.getKey(),BlueMapVillages.materialLabelUk(need.getKey()),have,need.getValue()));
+                            }
+                        }
+                        int pct=totalAll>0?(int)Math.min(100L,Math.round(doneAmt*100.0/totalAll)):0;
+                        if (site.stage()>0 || contribs>0 || doneAmt>0) {
+                            granaryText="Будується: етап "+(site.stage()+1)+" із "+totalStages;
+                        }
+                        String stTitle=site.stage()<totalStages?project.stages().get(st).title():"";
+                        granaryPin=new BlueMapVillages.GranaryPin(true,project.title(),false,
+                            site.stage(),totalStages,stTitle,project.stockBonusPercent(),pct,contribs,granaryText,needPins);
+                    }
+                }
+
+                // Теслярська майстерня (тайга)
+                BlueMapVillages.WorkshopPin workshopPin=null;
+                var ws=engine.workshop(store,pool);
+                if (ws!=null) {
+                    workshopPin=new BlueMapVillages.WorkshopPin(
+                        ws.batch()!=null,ws.logs(),rotation.carpentry().consumed(),
+                        ws.planks(),ws.reserved(),ws.batch()!=null?ws.batch().readyAt():null);
+                }
+
+                pins.add(new BlueMapVillages.VillagePin(pool,name,biomeLabel,schoolTitle,schoolSummary,
+                    used,max,granaryText,granaryDone,null,null,null,null,biomeKey,
+                    moodPins,orderPins,bookPins,granaryPin,workshopPin));
             }
-            return pins;
-        },pins->{
-            int n=BlueMapVillages.syncMarkers(pins,plugin.getLogger());
-            if (n>0) plugin.getLogger().info("[BlueMapVillages] Оновлено відкритих сіл на мапі: "+n);
+
+            // Приватний адмін-знімок КнК
+            var summaries=store.poolSummaries(sharedPool());
+            var adminPools=new ArrayList<BlueMapVillages.AdminPoolPin>(summaries.size());
+            int totalVillages=0, restingCount=0;
+            long totalOpen=0, totalPersonal=0;
+            for (var sum:summaries) {
+                String pId=sum.pool();
+                boolean isRest=restingPools.contains(pId);
+                if (sum.settlement()) totalVillages++;
+                if (isRest) restingCount++;
+                totalOpen+=sum.openOrders();
+                totalPersonal+=sum.openPersonal();
+                var stockPins=new ArrayList<BlueMapVillages.StockPin>(sum.stock().size());
+                for (var b:sum.stock()) {
+                    int cap=engine.storageLimit(store,pId,b.item());
+                    stockPins.add(new BlueMapVillages.StockPin(b.item(),BlueMapVillages.materialLabelUk(b.item()),b.quantity(),cap));
+                }
+                var consumedPins=new ArrayList<BlueMapVillages.StockPin>();
+                for (var b:store.consumed(pId)) {
+                    consumedPins.add(new BlueMapVillages.StockPin(b.item(),BlueMapVillages.materialLabelUk(b.item()),b.quantity(),0));
+                }
+                var j=store.journalSummary(pId);
+                var tr=villageTradesMap.get(pId);
+                String pName=villageNamesMap.getOrDefault(pId,pId.equals(sharedPool())?"Спільний фонд":OrderStore.villageLabel(pId));
+                String pBiome=tr!=null?tr.biomeLabel():(sum.settlement()?"Село":"Фонд");
+                adminPools.add(new BlueMapVillages.AdminPoolPin(
+                    pId,pName,sum.settlement(),null,null,null,null,pBiome,isRest,
+                    sum.openOrders(),sum.openPersonal(),store.workers(pId,3*86400L),
+                    stockPins,consumedPins,
+                    j.sinkItems(),j.consumedItems(),j.projectConsumed(),
+                    j.activeTranscriptions(),j.readyTranscriptions(),j.claimedTranscriptions(),
+                    store.completedBatchCount(pId)));
+            }
+            var adminSnap=new BlueMapVillages.AdminSnapshot(
+                totalVillages,restingCount,totalOpen,totalPersonal,
+                store.burned("",nowSec-86400L),store.burned("",0L),
+                store.reconcileClosedOrders(),adminPools);
+            return new BlueMapExportBundle(pins,adminSnap,seasonName);
+        },bundle->{
+            // На головному потоці доповнюємо світом та висотою Y (без форс-завантаження чанків)
+            var locMap=new HashMap<String,int[]>();
+            var worldMap=new HashMap<String,String>();
+            var locatedPins=new ArrayList<BlueMapVillages.VillagePin>(bundle.pins().size());
+            for (var pin:bundle.pins()) {
+                var c=BlueMapVillages.decodePool(pin.pool());
+                if (c!=null) {
+                    var w=Bukkit.getWorld(c.worldId());
+                    if (w!=null) {
+                        int y=w.isChunkLoaded(c.blockX()>>4,c.blockZ()>>4)
+                            ? w.getHighestBlockYAt(c.blockX(),c.blockZ(),HeightMap.MOTION_BLOCKING_NO_LEAVES)+2
+                            : 72;
+                        locMap.put(pin.pool(),new int[]{c.blockX(),y,c.blockZ()});
+                        worldMap.put(pin.pool(),w.getName());
+                        locatedPins.add(pin.withLocation(w.getName(),c.blockX(),y,c.blockZ()));
+                        continue;
+                    }
+                }
+                locatedPins.add(pin);
+            }
+            var locatedAdminPools=new ArrayList<BlueMapVillages.AdminPoolPin>(bundle.admin().pools().size());
+            for (var ap:bundle.admin().pools()) {
+                var xyz=locMap.get(ap.pool());
+                if (xyz!=null) {
+                    locatedAdminPools.add(ap.withLocation(worldMap.get(ap.pool()),xyz[0],xyz[1],xyz[2]));
+                } else {
+                    locatedAdminPools.add(ap);
+                }
+            }
+            var finalAdmin=new BlueMapVillages.AdminSnapshot(
+                bundle.admin().totalVillages(),bundle.admin().restingCount(),
+                bundle.admin().totalOpenOrders(),bundle.admin().totalOpenPersonal(),
+                bundle.admin().burnedEmeralds24h(),bundle.admin().burnedEmeraldsAll(),
+                bundle.admin().closedOrderDiscrepancies(),locatedAdminPools);
+
+            BlueMapVillages.syncMarkers(locatedPins,plugin.getLogger());
+
+            long updatedMs=System.currentTimeMillis();
+            String pubJson=BlueMapVillages.formatPublicJson(locatedPins,bundle.seasonName(),updatedMs);
+            String admJson=BlueMapVillages.formatAdminJson(finalAdmin,updatedMs);
+            var dataPath=plugin.getDataFolder().toPath();
+            var webroot=BlueMapVillages.resolveWebroot(dataPath);
+            plugin.getServer().getScheduler().runTaskAsynchronously(plugin,()->{
+                BlueMapVillages.writeAtomically(webroot.resolve(BlueMapVillages.PUBLIC_JSON_FILE),pubJson,plugin.getLogger());
+                String tok=BlueMapVillages.readSharedAdminToken(dataPath);
+                String prev=this.lastAdminToken;
+                if (prev!=null && !prev.equals(tok)) {
+                    try {
+                        java.nio.file.Files.deleteIfExists(webroot.resolve(BlueMapVillages.ADMIN_JSON_PREFIX+prev+".json"));
+                    } catch (java.io.IOException ignored) {}
+                }
+                if (tok!=null) {
+                    this.lastAdminToken=tok;
+                    BlueMapVillages.writeAtomically(webroot.resolve(BlueMapVillages.ADMIN_JSON_PREFIX+tok+".json"),admJson,plugin.getLogger());
+                } else {
+                    this.lastAdminToken=null;
+                }
+            });
         },this::logFailure);
     }
     private Void refreshOrders() throws java.sql.SQLException {
