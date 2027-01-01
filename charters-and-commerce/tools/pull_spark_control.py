@@ -139,17 +139,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Pull latest spark profile + orders.db and evaluate 7-day readiness.")
     parser.add_argument("--server", type=Path, default=SERVER_ROOT, help="локальна тека сервера з tools/sync.py")
     parser.add_argument("--base", type=Path, help=f"базовий профіль; типово {BASE_NAME}")
+    parser.add_argument("--output-dir", type=Path, help="окрема локальна тека для копій профілю й бази")
     parser.add_argument("--profile", help="назва профілю на сервері, якщо потрібен не найновіший")
     parser.add_argument("--compare", action="store_true", help="після перевірки готовності порівняти з базою")
     parser.add_argument("--write-report", type=Path, help="зберегти останній звіт у цей файл (UTF-8)")
     args = parser.parse_args()
     report = ["--write-report", str(args.write_report.resolve())] if args.write_report else []
     args.server = args.server.resolve()  # далі робоча тека змінюється
-    folder = args.server / "backups" / "spark-baselines"
-    base = args.base.resolve() if args.base else folder / BASE_NAME
+    backups = args.server / "backups" / "spark-baselines"
+    folder = args.output_dir.resolve() if args.output_dir else backups
+    base = args.base.resolve() if args.base else backups / BASE_NAME
     if not base.is_file():
         print(f"Немає базового профілю {base}.", file=sys.stderr)
         return 3
+    folder.mkdir(parents=True, exist_ok=True)
 
     sys.path.insert(0, str(args.server / "tools"))
     os.chdir(args.server)
