@@ -187,6 +187,15 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_upkeep(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_names(pool TEXT PRIMARY KEY,name TEXT NOT NULL,generated_at INTEGER NOT NULL)");
             s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS village_bells(
+                    pool TEXT PRIMARY KEY,
+                    world TEXT NOT NULL,
+                    x INTEGER NOT NULL,
+                    y INTEGER NOT NULL,
+                    z INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL)
+                """);
+            s.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS transcription_jobs(
                     job_id INTEGER PRIMARY KEY,
                     idempotency_key TEXT UNIQUE,
@@ -572,6 +581,29 @@ final class OrderStore implements AutoCloseable {
         var result=new HashMap<String,String>();
         query("SELECT pool,name FROM village_names",r->{result.put(r.getString(1),r.getString(2));return null;});
         return result;
+    }
+    record BellPos(String world, int x, int y, int z) {}
+    BellPos villageBell(String pool) throws SQLException {
+        return query("SELECT world,x,y,z FROM village_bells WHERE pool=?",
+            r -> new BellPos(r.getString(1), r.getInt(2), r.getInt(3), r.getInt(4)), pool)
+            .stream().findFirst().orElse(null);
+    }
+    Map<String,BellPos> allVillageBells() throws SQLException {
+        var result=new HashMap<String,BellPos>();
+        query("SELECT pool,world,x,y,z FROM village_bells",
+            r->{result.put(r.getString(1), new BellPos(r.getString(2), r.getInt(3), r.getInt(4), r.getInt(5)));return null;});
+        return result;
+    }
+    void saveVillageBell(String pool, String world, int x, int y, int z, boolean overwrite) throws SQLException {
+        if (overwrite) {
+            update("""
+                INSERT INTO village_bells(pool,world,x,y,z,updated_at) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(pool) DO UPDATE SET world=excluded.world,x=excluded.x,y=excluded.y,z=excluded.z,updated_at=excluded.updated_at
+                """, pool, world, x, y, z, now());
+        } else {
+            update("INSERT OR IGNORE INTO village_bells(pool,world,x,y,z,updated_at) VALUES(?,?,?,?,?,?)",
+                pool, world, x, y, z, now());
+        }
     }
     String ensureVillageName(String pool,VillageNames.Context ctx) throws SQLException {
         registerSettlement(pool);
@@ -959,6 +991,8 @@ final class OrderStore implements AutoCloseable {
         update("DELETE FROM village_starter_grants WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_names(pool,name,generated_at) SELECT ?,name,generated_at FROM village_names WHERE pool=?",pool,old);
         update("DELETE FROM village_names WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_bells(pool,world,x,y,z,updated_at) SELECT ?,world,x,y,z,updated_at FROM village_bells WHERE pool=?",pool,old);
+        update("DELETE FROM village_bells WHERE pool=?",old);
         update("DELETE FROM village_income WHERE pool=?",old);
         update("UPDATE consumption SET pool=? WHERE pool=?",pool,old);
         update("DELETE FROM village_upkeep WHERE pool=?",old);

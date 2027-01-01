@@ -59,6 +59,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private final Map<UUID,MerchantBoard> merchantBoards=new HashMap<>();
     private volatile List<String> knownPools=List.of("system");
     private final Map<String,String> villageNames=new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String,OrderStore.BellPos> villageBells=new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile int lastLoggedBlueMapVillages=-1;
     private volatile Map<String,Integer> enchantmentAnvilCosts=Map.of();
     private volatile String lastAdminToken=null;
     /** Cargo of the tracked delivery, refreshed with the guidance line. */
@@ -80,6 +82,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
         store.transaction(()->{store.rewritePlaques();return refreshOrders();});
         villageNames.putAll(store.allVillageNames());
+        villageBells.putAll(store.allVillageBells());
         // These keys also occur in playerdata and signs created by the first preview.
         receipt=NamespacedKey.fromString("chartersorders:inventory_receipt");
         selected=NamespacedKey.fromString("chartersorders:selected");
@@ -306,15 +309,39 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 store.reconcileClosedOrders(),adminPools);
             return new BlueMapExportBundle(pins,adminSnap,seasonName);
         },bundle->{
-            // На головному потоці доповнюємо світом та висотою Y (без форс-завантаження чанків)
+            // На головному потоці доповнюємо світом та точними координатами основного дзвона (без форс-завантаження чанків)
             var locMap=new HashMap<String,int[]>();
             var worldMap=new HashMap<String,String>();
             var locatedPins=new ArrayList<BlueMapVillages.VillagePin>(bundle.pins().size());
             for (var pin:bundle.pins()) {
+                var savedBell=villageBells.get(pin.pool());
+                if (savedBell!=null && Bukkit.getWorld(savedBell.world())!=null) {
+                    int y=savedBell.y()+2;
+                    locMap.put(pin.pool(),new int[]{savedBell.x(),y,savedBell.z()});
+                    worldMap.put(pin.pool(),savedBell.world());
+                    locatedPins.add(pin.withLocation(savedBell.world(),savedBell.x(),y,savedBell.z()));
+                    continue;
+                }
                 var c=BlueMapVillages.decodePool(pin.pool());
                 if (c!=null) {
                     var w=Bukkit.getWorld(c.worldId());
                     if (w!=null) {
+                        int minCx=(c.blockX()-32)>>4, minCz=(c.blockZ()-32)>>4;
+                        var foundBell=VillageFunds.findPrimaryBell(w,pin.pool(),minCx,minCz);
+                        if (foundBell!=null) {
+                            var bp=new OrderStore.BellPos(w.getName(),foundBell.getX(),foundBell.getY(),foundBell.getZ());
+                            villageBells.put(pin.pool(),bp);
+                            String poolKey=pin.pool();
+                            submit(()->{
+                                store.saveVillageBell(poolKey,bp.world(),bp.x(),bp.y(),bp.z(),false);
+                                return null;
+                            },u->{},this::logFailure);
+                            int y=bp.y()+2;
+                            locMap.put(poolKey,new int[]{bp.x(),y,bp.z()});
+                            worldMap.put(poolKey,bp.world());
+                            locatedPins.add(pin.withLocation(bp.world(),bp.x(),y,bp.z()));
+                            continue;
+                        }
                         int y=w.isChunkLoaded(c.blockX()>>4,c.blockZ()>>4)
                             ? w.getHighestBlockYAt(c.blockX(),c.blockZ(),HeightMap.MOTION_BLOCKING_NO_LEAVES)+2
                             : 72;
@@ -341,7 +368,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 bundle.admin().burnedEmeralds24h(),bundle.admin().burnedEmeraldsAll(),
                 bundle.admin().closedOrderDiscrepancies(),locatedAdminPools);
 
-            BlueMapVillages.syncMarkers(locatedPins,plugin.getLogger());
+            int synced=BlueMapVillages.syncMarkers(locatedPins,plugin.getLogger());
+            if (synced>0 && synced!=lastLoggedBlueMapVillages) {
+                lastLoggedBlueMapVillages=synced;
+                plugin.getLogger().info("[BlueMapVillages] Оновлено відкритих сіл на мапі: "+synced);
+            }
 
             long updatedMs=System.currentTimeMillis();
             String pubJson=BlueMapVillages.formatPublicJson(locatedPins,bundle.seasonName(),updatedMs);
@@ -899,9 +930,16 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     else tile.getPersistentDataContainer().set(boardPoolKey,PersistentDataType.STRING,targetPool);
                     if (!tile.update()) throw new IllegalArgumentException("Блок дошки змінився.");
                     if (state instanceof Bell) bellPools.remove(block.getLocation());
+                    boolean isBellVillage=state instanceof Bell && targetPool!=null && BlueMapVillages.decodePool(targetPool)!=null;
+                    var bellPos=isBellVillage
+                        ? new OrderStore.BellPos(block.getWorld().getName(),block.getX(),block.getY(),block.getZ()) : null;
                     if (targetPool==null) s.sendMessage("Явну прив’язку до фонду знято.");
                     else run(s,()->{
                         store.registerSettlement(targetPool);
+                        if (bellPos!=null) {
+                            store.saveVillageBell(targetPool,bellPos.world(),bellPos.x(),bellPos.y(),bellPos.z(),true);
+                            villageBells.put(targetPool,bellPos);
+                        }
                         refreshOrders();
                         return targetPool;
                     },id->s.sendMessage("Дошку поселення "+id+" прив’язано."));
@@ -2410,15 +2448,30 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 if (e.getHand()==EquipmentSlot.HAND && e.getClickedBlock().getState() instanceof Bell bell) {
                     String local=bell.getPersistentDataContainer().get(boardPoolKey,PersistentDataType.STRING);
                     var village=local==null?VillageFunds.find(e.getClickedBlock()):null;
-                    if (village==null) useBoard(p,e.getClickedBlock(),local,Map.of());
-                    else {
+                    if (village==null) {
+                        if (local!=null && BlueMapVillages.decodePool(local)!=null) {
+                            var bp=new OrderStore.BellPos(bell.getWorld().getName(),bell.getX(),bell.getY(),bell.getZ());
+                            if (!villageBells.containsKey(local)) {
+                                villageBells.putIfAbsent(local,bp);
+                                run(p,()->{
+                                    store.saveVillageBell(local,bp.world(),bp.x(),bp.y(),bp.z(),false);
+                                    return null;
+                                },unused->{});
+                            }
+                        }
+                        useBoard(p,e.getClickedBlock(),local,Map.of());
+                    } else {
                         var starter=plugin.getConfig().getBoolean("orders.village-starter-stock",true)
                             ? VillageFunds.starterStock(bell.getWorld(),village) : Map.<String,Integer>of();
                         var nameCtx=villageNames.containsKey(village.pool())
                             ? null : VillageFunds.inspectContext(bell.getWorld(),village);
+                        var bp=new OrderStore.BellPos(bell.getWorld().getName(),bell.getX(),bell.getY(),bell.getZ());
                         // Queued ahead of the board's own work on the same database thread.
                         run(p,()->{
                             store.adoptPool(village.legacyPool(),village.pool());
+                            store.saveVillageBell(village.pool(),bp.world(),bp.x(),bp.y(),bp.z(),false);
+                            var stored=store.villageBell(village.pool());
+                            if (stored!=null) villageBells.put(village.pool(),stored);
                             if (store.registerVillageTrade(village.pool(),VillageFunds.trade(village))) {
                                 store.grantVillageStock(village.pool(),starter);
                                 engine.introduceVillageTrade(store,village.pool());

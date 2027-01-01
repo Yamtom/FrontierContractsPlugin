@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -184,5 +185,29 @@ class BlueMapVillagesTest {
         assertTrue(json.contains("\"closedOrderDiscrepancies\":0"));
         assertTrue(json.contains("\"cap\":512"));
         assertTrue(json.contains("\"completedBatches\":3"));
+    }
+
+    @Test void persistsVillageBellCoordinatesAndMovesThemOnAdoptPool() throws Exception {
+        Path dbFile = tempDir.resolve("orders-bells.db");
+        String oldPool = "v-ee50ffb0845742d5bffce18ef7650f98_-5_-5";
+        String newPool = "v-ee50ffb0845742d5bffce18ef7650f98_-6_-6";
+        try (var store = new OrderStore(dbFile, Clock.systemUTC())) {
+            store.registerSettlement(oldPool);
+            store.saveVillageBell(oldPool, "adventure", -70, 66, -72, false);
+            assertEquals(new OrderStore.BellPos("adventure", -70, 66, -72), store.villageBell(oldPool));
+
+            // overwrite=false не перезаписує існуючий дзвін
+            store.saveVillageBell(oldPool, "adventure", 10, 70, 10, false);
+            assertEquals(-70, store.villageBell(oldPool).x());
+
+            // overwrite=true оновлює (наприклад, через /orders board)
+            store.saveVillageBell(oldPool, "adventure", -68, 67, -71, true);
+            assertEquals(new OrderStore.BellPos("adventure", -68, 67, -71), store.villageBell(oldPool));
+
+            store.adoptPool(oldPool, newPool);
+            assertNull(store.villageBell(oldPool));
+            assertEquals(new OrderStore.BellPos("adventure", -68, 67, -71), store.villageBell(newPool));
+            assertEquals(Map.of(newPool, new OrderStore.BellPos("adventure", -68, 67, -71)), store.allVillageBells());
+        }
     }
 }

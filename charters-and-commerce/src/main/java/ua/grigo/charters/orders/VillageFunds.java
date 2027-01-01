@@ -63,6 +63,32 @@ final class VillageFunds {
         return fallback;
     }
 
+    /** Шукає основний дзвін села (найближчий до центру зустрічі) лише у вже завантажених чанках. */
+    static Block findPrimaryBell(World world, String pool, int minChunkX, int minChunkZ) {
+        if (world == null || pool == null) return null;
+        Block best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int cx = minChunkX; cx <= minChunkX + 7; cx++) {
+            for (int cz = minChunkZ; cz <= minChunkZ + 7; cz++) {
+                if (!world.isChunkLoaded(cx, cz)) continue;
+                for (var tile : world.getChunkAt(cx, cz).getTileEntities()) {
+                    if (tile.getType() != Material.BELL) continue;
+                    Block candidate = tile.getBlock();
+                    Village v = find(candidate);
+                    if (v == null || !pool.equals(v.pool())) continue;
+                    double dx = candidate.getX() - v.x();
+                    double dz = candidate.getZ() - v.z();
+                    double distSq = dx * dx + dz * dz;
+                    if (distSq < bestDistSq) {
+                        bestDistSq = distSq;
+                        best = candidate;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
     static Map<String,Integer> starterStock(World world, Village village) {
         int centerY=world.getHighestBlockYAt(village.x(),village.z(),HeightMap.MOTION_BLOCKING_NO_LEAVES);
         String biome=world.getBiome(village.x(),centerY,village.z()).getKey().getKey();
