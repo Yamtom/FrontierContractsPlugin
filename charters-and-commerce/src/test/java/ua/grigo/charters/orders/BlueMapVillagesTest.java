@@ -22,27 +22,29 @@ class BlueMapVillagesTest {
         var spawn = BlueMapVillages.decodePool("v-ee50ffb0845742d5bffce18ef7650f98_-6_-6");
         assertNotNull(spawn);
         assertEquals(worldId, spawn.worldId());
-        assertEquals(-6 * 16 + 32, spawn.blockX());
-        assertEquals(-6 * 16 + 32, spawn.blockZ());
+        assertEquals(-6, spawn.minChunkX());
+        assertEquals(-6, spawn.minChunkZ());
+        assertEquals(-6 * 16 + 64, spawn.blockX());
+        assertEquals(-6 * 16 + 64, spawn.blockZ());
 
         var west = BlueMapVillages.decodePool("v-ee50ffb0845742d5bffce18ef7650f98_-1j_2");
         assertNotNull(west);
-        assertEquals(Integer.parseInt("-1j", 36) * 16 + 32, west.blockX());
-        assertEquals(2 * 16 + 32, west.blockZ());
+        assertEquals(Integer.parseInt("-1j", 36) * 16 + 64, west.blockX());
+        assertEquals(2 * 16 + 64, west.blockZ());
 
         var north = BlueMapVillages.decodePool("v-ee50ffb0845742d5bffce18ef7650f98_-6_-e");
         assertNotNull(north);
-        assertEquals(Integer.parseInt("-e", 36) * 16 + 32, north.blockZ());
+        assertEquals(Integer.parseInt("-e", 36) * 16 + 64, north.blockZ());
 
         var south = BlueMapVillages.decodePool("v-ee50ffb0845742d5bffce18ef7650f98_c_17");
         assertNotNull(south);
-        assertEquals(Integer.parseInt("c", 36) * 16 + 32, south.blockX());
-        assertEquals(Integer.parseInt("17", 36) * 16 + 32, south.blockZ());
+        assertEquals(Integer.parseInt("c", 36) * 16 + 64, south.blockX());
+        assertEquals(Integer.parseInt("17", 36) * 16 + 64, south.blockZ());
 
         var east = BlueMapVillages.decodePool("v-ee50ffb0845742d5bffce18ef7650f98_10_b");
         assertNotNull(east);
-        assertEquals(Integer.parseInt("10", 36) * 16 + 32, east.blockX());
-        assertEquals(Integer.parseInt("b", 36) * 16 + 32, east.blockZ());
+        assertEquals(Integer.parseInt("10", 36) * 16 + 64, east.blockX());
+        assertEquals(Integer.parseInt("b", 36) * 16 + 64, east.blockZ());
 
         assertNull(BlueMapVillages.decodePool("system"));
         assertNull(BlueMapVillages.decodePool(null));
@@ -63,11 +65,13 @@ class BlueMapVillagesTest {
         );
         assertEquals("assets/ymc-village-granary.svg", pin.iconAddress());
         String html = BlueMapVillages.formatDetailHtml(pin);
-        assertTrue(html.contains("<b>Ясенпілля &lt;Тест&gt;</b>"));
-        assertTrue(html.contains("Біом: Рівнина"));
-        assertTrue(html.contains("Скрипторій: Школа господарів і ремесла <i>(Інструменти &amp; лагодження)</i>"));
-        assertTrue(html.contains("Книг у каталозі: 3/8"));
-        assertTrue(html.contains("Комора: Збудовано (+50% складу)"));
+        assertTrue(html.contains("<div class=\"ymc-poi-card\">"));
+        assertTrue(html.contains("ymc-poi-name\">Ясенпілля &lt;Тест&gt;</span>"));
+        assertTrue(html.contains("ymc-poi-biome\">Рівнина</span>"));
+        assertTrue(html.contains("📚 Школа господарів і ремесла · 3/8"));
+        assertFalse(html.contains("Інструменти &amp; лагодження"));
+        assertTrue(html.contains("🏛 Комора: Збудовано (+50% складу)"));
+        assertTrue(html.contains("ymc-poi-foot"));
 
         var wipPin = new BlueMapVillages.VillagePin(
             "v-ee50ffb0845742d5bffce18ef7650f98_-6_-e",
@@ -79,8 +83,8 @@ class BlueMapVillagesTest {
         );
         assertEquals("assets/ymc-village.svg", wipPin.iconAddress());
         String wipHtml = BlueMapVillages.formatDetailHtml(wipPin);
-        assertTrue(wipHtml.contains("Скрипторій: 0/8 книг"));
-        assertTrue(wipHtml.contains("Комора: Будується: етап 2 із 3"));
+        assertTrue(wipHtml.contains("📚 Скрипторій: 0/8 книг"));
+        assertTrue(wipHtml.contains("🏛 Комора: Будується: етап 2 із 3"));
     }
 
     @Test void translatesUkrainianEnchantmentsAndMaterials() {
@@ -121,10 +125,12 @@ class BlueMapVillagesTest {
         );
 
         String html = BlueMapVillages.formatDetailHtml(pin);
-        assertTrue(html.contains("Настрій: ⚔ Після нальоту · Зима"));
-        assertTrue(html.contains("Комора: Будується: етап 2 із 3 (48%)"));
-        assertTrue(html.contains("🔥 Дубові колоди (8/16 → 44 Бруківка)"));
-        assertTrue(html.contains("Лагодження I — 6 смарагдів (8 коп.)"));
+        assertTrue(html.contains("⚔ Після нальоту"));
+        assertTrue(html.contains("ymc-poi-pill is-raid"));
+        assertTrue(html.contains("Зима"));
+        assertTrue(html.contains("🏛 Комора: Будується: етап 2 із 3 (48%)"));
+        assertTrue(html.contains("🔥 Дубові колоди · 8/16 → 44 Бруківка"));
+        assertTrue(html.contains("Лагодження I · 6 💎 (8 коп.)"));
     }
 
     @Test void formatsPublicVillagesJsonWithoutLeakingAdminFields() {

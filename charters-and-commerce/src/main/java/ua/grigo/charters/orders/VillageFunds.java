@@ -3,6 +3,7 @@ package ua.grigo.charters.orders;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.Set;
+import org.bukkit.Chunk;
 import org.bukkit.HeightMap;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -87,13 +88,17 @@ final class VillageFunds {
         return false;
     }
 
+    /** Результат перевірки одного чанка на належність до села та наявність дзвона. */
+    record BellCandidate(int bellX, int bellY, int bellZ, double distSq,
+                         boolean hasBell, int centerX, int centerY, int centerZ) {}
+
     /** Шукає основний дзвін села (найближчий до центру зустрічі) лише у вже завантажених чанках. */
     static Block findPrimaryBell(World world, String pool, int minChunkX, int minChunkZ) {
         if (world == null || pool == null) return null;
         Block best = null;
         double bestDistSq = Double.MAX_VALUE;
-        for (int cx = minChunkX; cx <= minChunkX + 7; cx++) {
-            for (int cz = minChunkZ; cz <= minChunkZ + 7; cz++) {
+        for (int cx = minChunkX; cx <= minChunkX + 10; cx++) {
+            for (int cz = minChunkZ; cz <= minChunkZ + 10; cz++) {
                 if (!world.isChunkLoaded(cx, cz)) continue;
                 for (var tile : world.getChunkAt(cx, cz).getTileEntities()) {
                     if (tile.getType() != Material.BELL) continue;
@@ -111,6 +116,51 @@ final class VillageFunds {
             }
         }
         return best;
+    }
+
+    /**
+     * Перевіряє один уже завантажений чанк (без доступу до сусідніх чанків) на наявність
+     * структури села {@code pool} і дзвонів у межах її {@link BoundingBox}.
+     */
+    static BellCandidate inspectChunkForPool(Chunk chunk, String pool) {
+        if (chunk == null || pool == null) return null;
+        World world = chunk.getWorld();
+        if (world == null) return null;
+        for (var structure : chunk.getStructures()) {
+            if (!VANILLA_VILLAGES.contains(structure.getStructure()) || structure.getPieces().isEmpty()) {
+                continue;
+            }
+            var whole = structure.getBoundingBox();
+            String foundPool = id(world.getUID(), (int) Math.floor(whole.getMinX()) >> 4,
+                (int) Math.floor(whole.getMinZ()) >> 4);
+            if (!pool.equals(foundPool)) continue;
+
+            var center = structure.getPieces().iterator().next().getBoundingBox().getCenter();
+            int centerX = center.getBlockX();
+            int centerZ = center.getBlockZ();
+            int centerY = center.getBlockY();
+
+            BellCandidate bestBell = null;
+            for (var tile : chunk.getTileEntities()) {
+                if (tile.getType() != Material.BELL) continue;
+                int bx = tile.getX(), by = tile.getY(), bz = tile.getZ();
+                if (!whole.contains(bx + 0.5, by + 0.5, bz + 0.5)) continue;
+                double dx = bx - centerX;
+                double dz = bz - centerZ;
+                double distSq = dx * dx + dz * dz;
+                if (bestBell == null || distSq < bestBell.distSq()) {
+                    bestBell = new BellCandidate(bx, by, bz, distSq, true, centerX, centerY, centerZ);
+                }
+            }
+            if (bestBell != null) return bestBell;
+
+            if ((centerX >> 4) == chunk.getX() && (centerZ >> 4) == chunk.getZ()) {
+                int surfaceY = world.getHighestBlockYAt(centerX, centerZ, HeightMap.MOTION_BLOCKING_NO_LEAVES);
+                return new BellCandidate(centerX, surfaceY, centerZ, Double.MAX_VALUE, false,
+                    centerX, surfaceY, centerZ);
+            }
+        }
+        return null;
     }
 
     static Map<String,Integer> starterStock(World world, Village village) {

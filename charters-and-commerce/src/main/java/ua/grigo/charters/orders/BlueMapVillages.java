@@ -129,7 +129,7 @@ final class BlueMapVillages {
         Map.entry("minecraft:vanishing_curse", "Прокляття зникнення")
     );
 
-    record Coords(UUID worldId, int blockX, int blockZ) {}
+    record Coords(UUID worldId, int blockX, int blockZ, int minChunkX, int minChunkZ) {}
 
     record MoodPin(String name, String line, boolean raid) {}
 
@@ -293,7 +293,7 @@ final class BlueMapVillages {
             UUID worldId = UUID.fromString(dashed);
             int chunkX = Integer.parseInt(parts[1], 36);
             int chunkZ = Integer.parseInt(parts[2], 36);
-            return new Coords(worldId, chunkX * 16 + 32, chunkZ * 16 + 32);
+            return new Coords(worldId, chunkX * 16 + 64, chunkZ * 16 + 64, chunkX, chunkZ);
         } catch (IllegalArgumentException ignored) {
             return null;
         }
@@ -377,61 +377,78 @@ final class BlueMapVillages {
 
     static String formatDetailHtml(VillagePin pin) {
         var sb = new StringBuilder();
-        sb.append("<b>").append(escapeHtml(pin.name())).append("</b>");
+        sb.append("<div class=\"ymc-poi-card\">");
+        sb.append("<div class=\"ymc-poi-head\"><span class=\"ymc-poi-name\">")
+            .append(escapeHtml(pin.name())).append("</span>");
         if (pin.biomeLabel() != null && !pin.biomeLabel().isBlank()) {
-            sb.append("<br>Біом: ").append(escapeHtml(pin.biomeLabel()));
+            sb.append("<span class=\"ymc-poi-biome\">").append(escapeHtml(pin.biomeLabel())).append("</span>");
         }
+        sb.append("</div>");
+
+        var metaParts = new ArrayList<String>();
         if (!pin.moods().isEmpty()) {
-            var moodNames = new ArrayList<String>(pin.moods().size());
+            var moodHtml = new StringBuilder("<div class=\"ymc-poi-moods\">");
             for (var m : pin.moods()) {
-                moodNames.add((m.raid() ? "⚔ " : "") + escapeHtml(m.name()));
+                moodHtml.append("<span class=\"ymc-poi-pill").append(m.raid() ? " is-raid" : "").append("\">")
+                    .append(m.raid() ? "⚔ " : "").append(escapeHtml(m.name())).append("</span>");
             }
-            sb.append("<br>Настрій: ").append(String.join(" · ", moodNames));
+            moodHtml.append("</div>");
+            metaParts.add(moodHtml.toString());
         }
         if (pin.schoolTitle() != null && !pin.schoolTitle().isBlank()) {
-            sb.append("<br>Скрипторій: ").append(escapeHtml(pin.schoolTitle()));
-            if (pin.schoolSummary() != null && !pin.schoolSummary().isBlank()) {
-                sb.append(" <i>(").append(escapeHtml(pin.schoolSummary())).append(")</i>");
-            }
-            if (pin.booksMax() > 0) {
-                sb.append("<br>Книг у каталозі: ").append(pin.booksUsed()).append("/").append(pin.booksMax());
-            }
+            String books = pin.booksMax() > 0 ? " · " + pin.booksUsed() + "/" + pin.booksMax() : "";
+            metaParts.add("<div class=\"ymc-poi-line\">📚 " + escapeHtml(pin.schoolTitle()) + books + "</div>");
         } else if (pin.booksMax() > 0) {
-            sb.append("<br>Скрипторій: ").append(pin.booksUsed()).append("/").append(pin.booksMax()).append(" книг");
+            metaParts.add("<div class=\"ymc-poi-line\">📚 Скрипторій: " + pin.booksUsed() + "/" + pin.booksMax() + " книг</div>");
         }
         if (pin.granaryStatus() != null && !pin.granaryStatus().isBlank()) {
-            sb.append("<br>Комора: ").append(escapeHtml(pin.granaryStatus()));
-            if (pin.granary() != null && pin.granary().enabled() && !pin.granary().done()) {
-                sb.append(" (").append(pin.granary().percent()).append("%)");
-            }
+            String pct = (pin.granary() != null && pin.granary().enabled() && !pin.granary().done())
+                ? " (" + pin.granary().percent() + "%)" : "";
+            metaParts.add("<div class=\"ymc-poi-line\">🏛 Комора: " + escapeHtml(pin.granaryStatus()) + pct + "</div>");
         }
+        if (!metaParts.isEmpty()) {
+            sb.append("<div class=\"ymc-poi-meta\">");
+            for (var part : metaParts) {
+                sb.append(part);
+            }
+            sb.append("</div>");
+        }
+
         if (!pin.openOrders().isEmpty()) {
-            sb.append("<br><b>Замовлення (").append(pin.openOrders().size()).append("):</b>");
-            int shown = Math.min(4, pin.openOrders().size());
+            sb.append("<div class=\"ymc-poi-sec\"><div class=\"ymc-poi-sec-title\">Замовлення (")
+                .append(pin.openOrders().size()).append(")</div><div class=\"ymc-poi-list\">");
+            int shown = Math.min(3, pin.openOrders().size());
             for (int i = 0; i < shown; i++) {
                 var o = pin.openOrders().get(i);
-                sb.append("<br>• ").append(o.urgent() ? "🔥 " : "")
-                    .append(escapeHtml(o.title())).append(" (")
+                sb.append("<div class=\"ymc-poi-item\">").append(o.urgent() ? "🔥 " : "")
+                    .append(escapeHtml(o.title())).append(" · ")
                     .append(o.done()).append("/").append(o.goal())
-                    .append(" → ").append(o.amount()).append(" ").append(escapeHtml(o.rewardUk())).append(")");
+                    .append(" → ").append(o.amount()).append(" ").append(escapeHtml(o.rewardUk()))
+                    .append("</div>");
             }
             if (pin.openOrders().size() > shown) {
-                sb.append("<br><i>… та ще ").append(pin.openOrders().size() - shown).append("</i>");
+                sb.append("<div class=\"ymc-poi-more\">… та ще ").append(pin.openOrders().size() - shown).append("</div>");
             }
+            sb.append("</div></div>");
         }
+
         if (!pin.books().isEmpty()) {
-            sb.append("<br><b>Доступні книги:</b>");
-            int shown = Math.min(5, pin.books().size());
+            sb.append("<div class=\"ymc-poi-sec\"><div class=\"ymc-poi-sec-title\">Доступні книги (")
+                .append(pin.books().size()).append(")</div><div class=\"ymc-poi-list\">");
+            int shown = Math.min(3, pin.books().size());
             for (int i = 0; i < shown; i++) {
                 var b = pin.books().get(i);
-                sb.append("<br>• ").append(escapeHtml(b.titleUk()))
-                    .append(" — ").append(b.emeralds()).append(" ").append(emeraldWord(b.emeralds()))
-                    .append(" (").append(b.copiesLeft()).append(" коп.)");
+                sb.append("<div class=\"ymc-poi-item\">").append(escapeHtml(b.titleUk()))
+                    .append(" · ").append(b.emeralds()).append(" 💎 (").append(b.copiesLeft()).append(" коп.)</div>");
             }
             if (pin.books().size() > shown) {
-                sb.append("<br><i>… та ще ").append(pin.books().size() - shown).append("</i>");
+                sb.append("<div class=\"ymc-poi-more\">… та ще ").append(pin.books().size() - shown).append("</div>");
             }
+            sb.append("</div></div>");
         }
+
+        sb.append("<div class=\"ymc-poi-foot\">Деталі й пошук: 🧭 Села і Чари</div>");
+        sb.append("</div>");
         return sb.toString();
     }
 

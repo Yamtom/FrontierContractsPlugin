@@ -32,6 +32,7 @@ import java.time.*;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 
@@ -63,6 +64,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private volatile List<String> knownPools=List.of("system");
     private final Map<String,String> villageNames=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String,OrderStore.BellPos> villageBells=new java.util.concurrent.ConcurrentHashMap<>();
+    private final Set<String> pendingBellScans=ConcurrentHashMap.newKeySet();
+    private final Set<String> resolvedOrCheckedBells=ConcurrentHashMap.newKeySet();
     private volatile int lastLoggedBlueMapVillages=-1;
     private volatile Map<String,Integer> enchantmentAnvilCosts=Map.of();
     private volatile String lastAdminToken=null;
@@ -329,7 +332,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 if (c!=null) {
                     var w=Bukkit.getWorld(c.worldId());
                     if (w!=null) {
-                        int minCx=(c.blockX()-32)>>4, minCz=(c.blockZ()-32)>>4;
+                        int minCx=c.minChunkX(), minCz=c.minChunkZ();
                         var foundBell=VillageFunds.findPrimaryBell(w,pin.pool(),minCx,minCz);
                         if (foundBell!=null) {
                             var bp=new OrderStore.BellPos(w.getName(),foundBell.getX(),foundBell.getY(),foundBell.getZ());
@@ -345,6 +348,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                             locatedPins.add(pin.withLocation(bp.world(),bp.x(),y,bp.z()));
                             continue;
                         }
+                        resolveBellAsync(w,pin.pool(),minCx,minCz);
                         int y=w.isChunkLoaded(c.blockX()>>4,c.blockZ()>>4)
                             ? w.getHighestBlockYAt(c.blockX(),c.blockZ(),HeightMap.MOTION_BLOCKING_NO_LEAVES)+2
                             : 72;
@@ -399,6 +403,62 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 }
             });
         },this::logFailure);
+    }
+
+    /**
+     * Асинхронно знаходить основний дзвін уже відкритого села серед згенерованих чанків
+     * ({@code gen=false}, нові чанки ніколи не створюються) і одноразово зберігає його в {@code village_bells}.
+     */
+    private void resolveBellAsync(World world, String pool, int minCx, int minCz) {
+        if (world == null || pool == null) return;
+        if (villageBells.containsKey(pool) || resolvedOrCheckedBells.contains(pool) || !pendingBellScans.add(pool)) {
+            return;
+        }
+        var bestBell = new AtomicReference<VillageFunds.BellCandidate>();
+        var fallbackCenter = new AtomicReference<VillageFunds.BellCandidate>();
+        var futures = new ArrayList<CompletableFuture<Void>>();
+        for (int cx = minCx; cx <= minCx + 10; cx++) {
+            for (int cz = minCz; cz <= minCz + 10; cz++) {
+                if (!world.isChunkGenerated(cx, cz)) continue;
+                var cf = world.getChunkAtAsync(cx, cz, false).thenAccept(chunk -> {
+                    if (chunk == null) return;
+                    var cand = VillageFunds.inspectChunkForPool(chunk, pool);
+                    if (cand == null) return;
+                    if (cand.hasBell()) {
+                        bestBell.updateAndGet(prev -> (prev == null || cand.distSq() < prev.distSq()) ? cand : prev);
+                    } else {
+                        fallbackCenter.compareAndSet(null, cand);
+                    }
+                }).exceptionally(ex -> null);
+                futures.add(cf);
+            }
+        }
+        if (futures.isEmpty()) {
+            pendingBellScans.remove(pool);
+            resolvedOrCheckedBells.add(pool);
+            return;
+        }
+        String worldName = world.getName();
+        CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).whenComplete((v, err) -> {
+            if (!plugin.isEnabled()) {
+                pendingBellScans.remove(pool);
+                return;
+            }
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                pendingBellScans.remove(pool);
+                resolvedOrCheckedBells.add(pool);
+                if (villageBells.containsKey(pool)) return;
+                var chosen = bestBell.get() != null ? bestBell.get() : fallbackCenter.get();
+                if (chosen == null) return;
+                var bp = new OrderStore.BellPos(worldName, chosen.bellX(), chosen.bellY(), chosen.bellZ());
+                villageBells.put(pool, bp);
+                submit(() -> {
+                    store.saveVillageBell(pool, bp.world(), bp.x(), bp.y(), bp.z(), false);
+                    return null;
+                }, u -> {}, this::logFailure);
+                plugin.getServer().getScheduler().runTaskLater(plugin, this::syncBlueMapVillages, 20L);
+            });
+        });
     }
     private Map<String,Long> refreshOrders() throws java.sql.SQLException {
         store.expire();
