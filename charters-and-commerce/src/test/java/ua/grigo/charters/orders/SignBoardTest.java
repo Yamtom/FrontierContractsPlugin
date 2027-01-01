@@ -1,9 +1,12 @@
 package ua.grigo.charters.orders;
 
 import static org.junit.jupiter.api.Assertions.*;
+import java.nio.file.Path;
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class SignBoardTest {
     @Test void triggerMatchesUkrainianAndEnglishCaseInsensitive() {
@@ -79,5 +82,21 @@ class SignBoardTest {
         assertEquals("книг: 2/8", SignBoard.panelLines(SignBoard.Panel.SCRIPTORIUM, village).get(2));
         assertEquals("Етап 2 з 3", SignBoard.panelLines(SignBoard.Panel.PROJECT, village).get(1));
         assertEquals("відкрито: 3", SignBoard.panelLines(SignBoard.Panel.ORDERS, village).get(1));
+    }
+
+    @Test void ensuredVillageNameResolvesByExactCaseInsensitiveAndPrefixQuery(@TempDir Path tempDir) throws Exception {
+        String pool = "v-ee50ffb0845742d5bffce18ef7650f98_-1j_2";
+        try (var store = new OrderStore(tempDir.resolve("orders-sign.db"), Clock.systemUTC())) {
+            store.registerSettlement(pool);
+            String generated = store.ensureVillageName(pool,
+                new VillageNames.Context(VillageTrade.PLAINS, VillageNames.Terrain.OPEN, VillageNames.Landmark.NONE));
+            var allNames = store.allVillageNames();
+            var settlements = store.settlements();
+            assertEquals(generated, allNames.get(pool));
+            assertEquals(pool, SignBoard.resolvePoolQuery(generated, "system", settlements, allNames));
+            assertEquals(pool, SignBoard.resolvePoolQuery(generated.toLowerCase(java.util.Locale.ROOT), "system", settlements, allNames));
+            assertEquals(pool, SignBoard.resolvePoolQuery(generated.substring(0, 4), "system", settlements, allNames));
+            assertEquals(pool, SignBoard.resolvePoolQuery("-1j_2", "system", settlements, allNames));
+        }
     }
 }

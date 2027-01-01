@@ -89,7 +89,22 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.rules(Templates.reputation(plugin.getConfig()));
         store.delivery(plugin.getConfig().getInt("orders.delivery.minutes"),
             Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
-        activeWatch=store.transaction(()->{store.rewritePlaques();return refreshOrders();});
+        activeWatch=store.transaction(()->{
+            store.rewritePlaques();
+            var duties=refreshOrders();
+            for (String pool:store.settlements()) {
+                if (BlueMapVillages.decodePool(pool)==null) continue;
+                String existing=store.villageName(pool);
+                if (existing==null || existing.isBlank()) {
+                    var trade=store.villageTrade(pool);
+                    store.ensureVillageName(pool,new VillageNames.Context(
+                        trade!=null?trade:VillageTrade.PLAINS,
+                        VillageNames.Terrain.OPEN,
+                        VillageNames.Landmark.NONE));
+                }
+            }
+            return duties;
+        });
         villageNames.putAll(store.allVillageNames());
         villageBells.putAll(store.allVillageBells());
         villageBiomes.putAll(store.allVillageBiomes());
@@ -175,6 +190,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         trade!=null?trade:VillageTrade.PLAINS,
                         VillageNames.Terrain.OPEN,
                         VillageNames.Landmark.NONE),taken);
+                    villageNames.putIfAbsent(pool,name);
                 }
                 taken.add(name);
                 villageNamesMap.put(pool,name);
@@ -2953,6 +2969,19 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var knownSettlements=store.settlements();
             var allNames=new HashMap<String,String>(villageNames);
             allNames.putAll(store.allVillageNames());
+            for (String sp:knownSettlements) {
+                if (BlueMapVillages.decodePool(sp)==null) continue;
+                String existing=allNames.get(sp);
+                if (existing==null || existing.isBlank()) {
+                    var tr=store.villageTrade(sp);
+                    String assigned=store.ensureVillageName(sp,new VillageNames.Context(
+                        tr!=null?tr:VillageTrade.PLAINS,
+                        VillageNames.Terrain.OPEN,
+                        VillageNames.Landmark.NONE));
+                    allNames.put(sp,assigned);
+                    villageNames.put(sp,assigned);
+                }
+            }
             var cfgNames=plugin.getConfig().getConfigurationSection("orders.village-names");
             if (cfgNames!=null) {
                 for (String key:cfgNames.getKeys(false)) {
