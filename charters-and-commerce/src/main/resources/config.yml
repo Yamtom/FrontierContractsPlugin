@@ -42,6 +42,9 @@ orders:
       emeralds: 8                # разовий найм
       bread-per-shift: 4         # тільки з вільного запасу села
       shift-hours: 24
+    contract:
+      enabled: true
+      emeralds: 24               # професія одразу; робочий блок і далі дає її безплатно
     scriptorium:
       enabled: true
       slots: 8                   # скільки книг із доступними копіями тримає одне поселення
@@ -181,6 +184,17 @@ orders:
         minutes: 45
         working: "Пекарня приймає замовлення на великі партії"
         lacking: {WHEAT: "У пекарні бракує зерна на велику партію"}
+      storehouse-barrels:
+        enabled: true
+        title: Бочки від комірника
+        requires-project: storehouse
+        stock: {OAK_LOG: 28}
+        emeralds: 2
+        output: BARREL
+        amount: 16
+        minutes: 45
+        working: "Комірник збиває бочки: деревини вистачає"
+        lacking: {OAK_LOG: "Комірник відклав обручі: вільної деревини в коморі немає"}
   delivery:
     minutes: 30            # після цього вантаж повертається на рахунок; 0 вимикає строк
     max-load-percent: 50   # ліміт лише для доставки, відкритої попередньою версією

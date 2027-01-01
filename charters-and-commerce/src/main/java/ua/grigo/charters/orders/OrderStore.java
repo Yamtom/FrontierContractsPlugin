@@ -326,6 +326,9 @@ final class OrderStore implements AutoCloseable {
             // Additive v8 tables. Older releases have no watch logic and leave these rows alone.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_watch(pool TEXT PRIMARY KEY,sponsor TEXT NOT NULL,paid_until INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS watch_news(actor TEXT NOT NULL,pool TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(actor,pool))");
+            // hired_at stays empty until a villager takes the job; kept is set once the world with that villager is saved.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS job_contracts(contract_id INTEGER PRIMARY KEY AUTOINCREMENT,pool TEXT NOT NULL,actor TEXT NOT NULL,profession TEXT NOT NULL,signed_at INTEGER NOT NULL,hired_at INTEGER,kept INTEGER NOT NULL DEFAULT 0)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS job_contracts_open ON job_contracts(actor,pool) WHERE hired_at IS NULL");
             // Filled only while an administrator measures a playtest round.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
@@ -1118,6 +1121,7 @@ final class OrderStore implements AutoCloseable {
         update("DELETE FROM village_watch WHERE pool=?",old);
         update("INSERT OR IGNORE INTO watch_news SELECT actor,?,event FROM watch_news WHERE pool=?",pool,old);
         update("DELETE FROM watch_news WHERE pool=?",old);
+        update("UPDATE job_contracts SET pool=? WHERE pool=?",pool,old);
         update("DELETE FROM settlement_funds WHERE pool=?",old);
     }
     boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
@@ -1356,6 +1360,38 @@ final class OrderStore implements AutoCloseable {
         if (!news.isEmpty()) update("DELETE FROM watch_news WHERE actor=?",actor);
         return news;
     }
+    void checkContract(String pool,String profession) throws SQLException {
+        require(Services.Contract.knows(profession),"Такої професії в селі немає.");
+        require(villageTrade(pool)!=null,"Контракт укладають лише в розпізнаному селі.");
+    }
+    /** The number of a contract this player has paid for but no villager has taken, or 0. */
+    long openContract(String pool,String actor) throws SQLException {
+        return number("SELECT coalesce(min(contract_id),0) FROM job_contracts WHERE pool=? AND actor=? AND hired_at IS NULL",pool,actor);
+    }
+    /** An open contract is used up first, for any profession; only a new one costs emeralds. */
+    long signContract(String pool,String actor,String profession,Services.Contract rules) throws SQLException {
+        checkContract(pool,profession);
+        long id=openContract(pool,actor);
+        if (id>0) {
+            update("UPDATE job_contracts SET profession=? WHERE contract_id=?",profession,id);
+            return id;
+        }
+        update("INSERT INTO job_contracts(pool,actor,profession,signed_at) VALUES(?,?,?,?)",pool,actor,profession,now());
+        id=number("SELECT last_insert_rowid()");
+        recordSink("jc:sink:"+id,pool,actor,Services.EMERALD,rules.emeralds(),"job_contract:"+profession);
+        return id;
+    }
+    void fulfilContract(long id) throws SQLException {
+        update("UPDATE job_contracts SET hired_at=? WHERE contract_id=? AND hired_at IS NULL",now(),id);
+    }
+    /** Longer than the server takes to save every chunk on its own. */
+    static final long SAVED_AFTER=15*60;
+    /** stopping: the server saves the whole world right after this. */
+    void keepContracts(boolean stopping) throws SQLException {
+        update("UPDATE job_contracts SET kept=1 WHERE kept=0 AND hired_at<=?",stopping ? Long.MAX_VALUE : now()-SAVED_AFTER);
+    }
+    /** After a crash the villager may have forgotten the job, so the contract waits for the player again. */
+    void reopenContracts() throws SQLException { update("UPDATE job_contracts SET hired_at=NULL WHERE kept=0 AND hired_at IS NOT NULL"); }
     /** The same rules as for {@link #finishTranscriptions()}. */
     void finishServices() throws SQLException {
         update("UPDATE service_jobs SET completed_at=max(?,ready_at) WHERE completed_at IS NULL AND (ready_at<=? OR started_at>?)",

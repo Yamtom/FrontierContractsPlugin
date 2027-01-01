@@ -12,6 +12,7 @@ import org.bukkit.block.data.type.WallSign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.command.*;
 import org.bukkit.entity.*;
+import org.bukkit.entity.memory.MemoryKey;
 import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockExplodeEvent;
@@ -26,6 +27,7 @@ import org.bukkit.event.raid.RaidFinishEvent;
 import org.bukkit.inventory.*;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.util.BoundingBox;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.event.ClickEvent;
@@ -82,6 +84,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     /** Projects already reported as having no known bell. */
     private final Set<Long> withoutBell=new HashSet<>();
     private final Map<String,Long> watchGolemRespawnAfter=new ConcurrentHashMap<>();
+    /** Villages whose bell has no room for the golem. */
+    private final Set<String> crowdedBells=new HashSet<>();
     private final Map<String,OrderStore.BellPos> villageBells=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String,String> villageBiomes=new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<String> pendingBellScans=ConcurrentHashMap.newKeySet();
@@ -110,6 +114,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
         activeWatch=store.transaction(()->{
             store.rewritePlaques();
+            store.reopenContracts();
             var duties=refreshOrders();
             for (String pool:store.settlements()) {
                 if (BlueMapVillages.decodePool(pool)==null) continue;
@@ -578,6 +583,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.expire();
         store.finishTranscriptions();
         store.finishServices();
+        store.keepContracts(false);
         engine.tick(store);
         services.watch(store,engine,sharedPool());
         if (store.takePoolsChanged()) knownPools=store.poolIds(sharedPool());
@@ -589,6 +595,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var standing=List.copyOf(built);
             if (!standing.isEmpty()) writer.execute(()->{
                 try {store.transaction(()->{for (long id:standing) store.confirmPlacedSite(id);return null;});} catch(Exception e){logFailure(e);}
+            });
+            writer.execute(()->{
+                try {store.transaction(()->{store.keepContracts(true);return null;});} catch(Exception e){logFailure(e);}
             });
             writer.execute(()->{try {store.close();} catch(Exception e){logFailure(e);} });
         }
@@ -659,9 +668,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 if (project.enabled()) for (var news:pending.building()) {
                     var plan=news.kind().equals(Project.BAKERY)?project.bakery():project;
                     if (plan==null) continue;
-                    String benefit=news.kind().equals(Project.BAKERY)
-                        ?" Пекарня приймає замовлення на великі партії хліба."
-                        :plan.stockBonusPercent()>0?" Тепер село триматиме більші запаси.":"";
+                    String benefit=plan.stockBonusPercent()>0?" Тепер село триматиме більші запаси.":"";
+                    for (var good:openedBy(news.kind())) benefit+=" Нова послуга: «"+good.title()+"».";
                     p.sendMessage(Component.text(poolDisplayName(news.pool())+" · «"+plan.title()+"» "
                             +(news.last() ? "збудовано!"+benefit : "· завершено етап "+news.stage()+"."),
                             NamedTextColor.GREEN)
@@ -734,7 +742,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             switch (WatchGuard.decide(true,existing!=null,distSq,onCooldown)) {
                 case SPAWN -> {
                     Location spot=safeGolemSpawn(home);
-                    world.spawn(spot,IronGolem.class,g->{
+                    if (spot!=null) crowdedBells.remove(pool);
+                    else if (crowdedBells.add(pool)) plugin.getLogger().warning("Вартовому голему нема де стати біля дзвона "
+                        +bell.x()+" "+bell.y()+" "+bell.z()+" у селі «"+poolDisplayName(pool)+"».");
+                    if (spot!=null) world.spawn(spot,IronGolem.class,g->{
                         g.getPersistentDataContainer().set(watchGolemKey,PersistentDataType.STRING,pool);
                         g.setPlayerCreated(true);
                         g.setPersistent(true);
@@ -746,35 +757,34 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 case WALK_BACK -> existing.getPathfinder().moveTo(home,1.0);
                 case TELEPORT -> {
                     existing.getPathfinder().stopPathfinding();
-                    existing.teleport(safeGolemSpawn(home));
+                    Location spot=safeGolemSpawn(home);
+                    if (spot!=null) existing.teleport(spot);
                 }
                 default -> {}
             }
         }
     }
 
+    /** Solid ground near the bell with room for a golem, which is almost three blocks tall, or null. */
     private static Location safeGolemSpawn(Location bellHome) {
         World world=bellHome.getWorld();
         int bx=bellHome.getBlockX(), by=bellHome.getBlockY(), bz=bellHome.getBlockZ();
-        for (int r=1;r<=2;r++) {
+        for (int r=1;r<=6;r++) {
             for (int dx=-r;dx<=r;dx++) {
                 for (int dz=-r;dz<=r;dz++) {
                     if (Math.max(Math.abs(dx),Math.abs(dz))!=r) continue;
                     int x=bx+dx, z=bz+dz;
                     if (!world.isChunkLoaded(x>>4,z>>4)) continue;
-                    for (int dy=0;dy>=-2;dy--) {
+                    for (int dy=1;dy>=-3;dy--) {
                         int y=by+dy;
-                        var feet=world.getBlockAt(x,y,z);
-                        var head=world.getBlockAt(x,y+1,z);
-                        var floor=world.getBlockAt(x,y-1,z);
-                        if (feet.isPassable() && head.isPassable() && floor.getType().isSolid()) {
+                        if (!world.getBlockAt(x,y-1,z).getType().isSolid() || world.getBlockAt(x,y,z).isLiquid()) continue;
+                        if (!world.hasCollisionsIn(new BoundingBox(x-0.2,y+0.01,z-0.2,x+1.2,y+2.7,z+1.2)))
                             return new Location(world,x+0.5,y,z+0.5);
-                        }
                     }
                 }
             }
         }
-        return bellHome;
+        return null;
     }
     /** One message per settlement: a raid may stop every craftsman at once. */
     private void tellServices(Player p,List<OrderStore.ServiceNews> news) {
@@ -1992,7 +2002,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 filterPool==null?List.<OrderStore.Order>of():store.personal(filterPool,viewer),
                 filterPool==null?List.of():engine.personalOffers(store,filterPool,viewer,personal),
                 engine.workshop(store,filterPool),engine.nextUse(store,filterPool),
-                settlement,
+                settlement,filterPool!=null && store.villageTrade(filterPool)!=null,
                 filterPool==null?List.<VillageLife.Mood>of():engine.moods(store,filterPool),
                 engine.building(store,filterPool,viewer),
                 engine.building(store,filterPool,viewer,Project.BAKERY),
@@ -2000,7 +2010,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
-            boolean goods=view.settlement() && (!services.goods().isEmpty() || services.guard()!=null);
+            boolean village=view.village() && (services.guard()!=null || services.contract()!=null);
+            boolean goods=view.settlement() && (!services.goods().isEmpty() || village);
             var menu = new OrdersMenu(title,45);
             menu.button(36,Material.WRITABLE_BOOK,"Мої замовлення",
                 List.of("Прийняті, розпочаті й відстежувані замовлення"),()->playerOrders(p,0,filterPool));
@@ -2016,7 +2027,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (view.scriptorium()!=null) menu.button(39,Material.LECTERN,
                 scriptoriumBadgeLines(view.scriptorium()),()->scriptorium(p,filterPool,0));
             if (goods) menu.button(41,Material.SMITHING_TABLE,"Послуги села",
-                List.of("Робота майстрів і служба варти"),()->goods(p,filterPool));
+                List.of(village ? "Робота майстрів, варта й контракти" : "Робота майстрів"),()->goods(p,filterPool));
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
                 var lines = describe(order);
@@ -2076,10 +2087,17 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
 
     private record BoardView(List<OrderStore.Order> rows,OrderStore.Standing standing,List<OrderStore.Order> own,
                              List<OrderEngine.Offer> offers,OrderRotation.Workshop workshop,long nextUse,
-                             boolean settlement,List<VillageLife.Mood> moods,OrderEngine.Building building,
+                             boolean settlement,boolean village,List<VillageLife.Mood> moods,OrderEngine.Building building,
                              OrderEngine.Building bakery,
                              Services.ScriptoriumBadge scriptorium) {}
 
+    private List<Services.Good> openedBy(String kind) {
+        return services.goods().stream().filter(good->good.requiresProject().equals(kind)).toList();
+    }
+    /** The plan of a building, or null when the server does not build it. */
+    private Project plan(String kind) {
+        return !project.enabled() ? null : kind.equals(Project.BAKERY) ? project.bakery() : project;
+    }
     private List<Component> buildingLines(OrderEngine.Building building) {
         return buildingLines(building,project);
     }
@@ -2090,8 +2108,6 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if (site.done()) {
             lines.add(line("Збудовано",NamedTextColor.GREEN));
             if (project.stockBonusPercent()>0) lines.add(line("Село тримає на "+project.stockBonusPercent()+"% більше запасів",NamedTextColor.GRAY));
-            else if (this.project.bakery()!=null && project==this.project.bakery())
-                lines.add(line("Відкрито послугу: Велика партія хліба",NamedTextColor.GRAY));
         } else {
             if (this.project.bakery()!=null) {
                 if (building.queued()) lines.add(line("Після іншої споруди · внески збережено",NamedTextColor.YELLOW));
@@ -2102,6 +2118,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             for (var part:building.parts()) if (part.have()<part.need())
                 lines.add(line("Бракує: ",NamedTextColor.GRAY).append(Items.count(part.item(),(int)(part.need()-part.have()))));
         }
+        for (var good:openedBy(site.kind()))
+            lines.add(line((site.done()?"Відкрито послугу: ":"Відкриє послугу: ")+good.title(),NamedTextColor.GRAY));
         lines.add(line("Мій внесок: "+building.own()+" із "+project.total(site.done() ? site.stage() : project.stages().size()),NamedTextColor.GOLD));
         return lines;
     }
@@ -2429,40 +2447,50 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private record Sampled(boolean first,OrderStore.Rank reached) {}
 
     private record Counter(Map<String,Long> pending,Map<String,Services.Condition> conditions,
-                           boolean village,OrderStore.WatchDuty duty) {}
+                           boolean village,OrderStore.WatchDuty duty,boolean openContract) {}
     private void goods(Player p,String pool) {
         String actor=actor(p);
         wake(p,pool);
         runRead(p,()->new Counter(store.pendingWork(pool,actor),services.conditions(store,engine,pool),
-            services.guard()!=null && store.villageTrade(pool)!=null,services.guard()==null?null:store.watchDuty(pool)),counter->{
+            store.villageTrade(pool)!=null,services.guard()==null?null:store.watchDuty(pool),store.openContract(pool,actor)>0),counter->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Послуги села",27);
             for (int i=0;i<services.goods().size();i++) {
                 var good=services.goods().get(i);
                 var ready=counter.pending().get(good.id());
                 var condition=counter.conditions().get(good.id());
-                if (condition==null && ready==null) continue;
+                if (condition==null && ready==null) {
+                    var building=plan(good.requiresProject());
+                    if (building==null) continue;
+                    menu.button(i,Material.GRAY_DYE,List.of(line(good.title(),NamedTextColor.WHITE),
+                        line("Відкриє споруда «"+building.title()+"»",NamedTextColor.YELLOW),
+                        line("Натисни, щоб побачити будівництво",NamedTextColor.GRAY)),()->building(p,pool,good.requiresProject()));
+                    continue;
+                }
                 boolean available=ready==null && condition.state()!=Services.State.PAUSED;
                 var lines=goodLines(good);
                 lines.addAll(1,ready!=null ? List.of(line("Виконується · "+timeLeft(ready-Instant.now().getEpochSecond()),NamedTextColor.YELLOW))
                     : conditionLines(good,condition));
                 menu.button(i,Templates.material(good.output()),lines,available ? ()->orderGood(p,pool,good) : null);
             }
-            if (counter.village()) {
+            if (counter.village() && services.contract()!=null) menu.button(24,Material.FILLED_MAP,"Контракт на професію",
+                counter.openContract()?List.of("Оплачений контракт чекає на вільного селянина","Натисни, щоб обрати професію")
+                    :List.of("Вільний селянин одразу дістає обрану роботу","Натисни, щоб обрати професію"),()->contracts(p,pool));
+            if (counter.village() && services.guard()!=null) {
                 var duty=counter.duty();
                 Runnable watchAction=duty==null?()->hireWatch(p,pool)
                     :duty.until()==0?()->settlementFund(p,pool,0):null;
-                menu.button(20,Material.SHIELD,"Сільська варта",watchLines(duty),watchAction);
+                menu.button(20,Material.SHIELD,"Сільська варта",watchLines(duty,crowdedBells.contains(pool)),watchAction);
             }
             menu.button(22,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             menu.open(p);
         });
     }
-    private static List<String> watchLines(OrderStore.WatchDuty duty) {
+    private static List<String> watchLines(OrderStore.WatchDuty duty,boolean crowded) {
         if (duty==null) return List.of("Вартовий голем захищає селян від нальотчиків", "Село видає хліб на кожну зміну", "Натисни, щоб переглянути умови найму");
         long left=duty.until()-Instant.now().getEpochSecond();
         if (left>0)
-            return List.of("Вартовий голем на посту", "Громада видала хліб на зміну", "Наступна зміна · "+timeLeft(left));
+            return List.of(crowded ? "Голему нема де стати: звільніть місце біля дзвона" : "Вартовий голем на посту", "Громада видала хліб на зміну", "Наступна зміна · "+timeLeft(left));
         if (duty.until()==0) return List.of(Services.Watch.Event.PAUSED.message,"Поповни запас хліба, щоб голем повернувся","Натисни, щоб поповнити комору хлібом");
         return List.of("Зміна скінчилася", "Громада перевіряє запас хліба");
     }
@@ -2481,6 +2509,91 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 store.hireWatch(pool,actor,guard,services.news()==null?0:services.news().audienceSeconds());
                 return store.activeWatch();
             },duties->{activeWatch=duties;syncWatchGolems();deliverNotices(p);},e->refused(p,e,true)));
+    }
+    private static final double CONTRACT_REACH=48;
+    /** Players whose villager is being hired right now: one paid contract must not hire two. */
+    private final Set<UUID> hiring=new HashSet<>();
+    /** A villager that has reserved a workstation is about to get its job for free, and only it can give the block back. */
+    private static boolean jobless(Villager villager) {
+        return villager.isValid() && villager.isAdult() && !villager.isTrading() && villager.getProfession()==Villager.Profession.NONE
+            && villager.getMemory(MemoryKey.POTENTIAL_JOB_SITE)==null;
+    }
+    /** Only villagers near the player count, so nobody hires by opening a board from afar. */
+    private void contracts(Player p,String pool) {
+        if (!VillageFunds.inside(p.getLocation(),pool)) {
+            p.sendMessage("Контракти укладають на місці. Прийди в «"+poolDisplayName(pool)+"».");
+            return;
+        }
+        var at=p.getLocation();
+        var villagers=p.getNearbyEntities(CONTRACT_REACH,CONTRACT_REACH,CONTRACT_REACH).stream()
+            .filter(Villager.class::isInstance).map(Villager.class::cast).filter(v->v.isValid() && v.isAdult()).toList();
+        var free=villagers.stream().filter(OrdersModule::jobless)
+            .min(Comparator.comparingDouble(v->v.getLocation().distanceSquared(at))).orElse(null);
+        String actor=actor(p);
+        runRead(p,()->store.openContract(pool,actor)>0,paid->{
+            if (!p.isOnline()) return;
+            var price=paid ? Map.<String,Integer>of() : Map.of(Services.EMERALD,services.contract().emeralds());
+            var menu=new OrdersMenu("Контракт на професію",27);
+            var jobs=Services.Contract.JOBS;
+            for (int i=0;i<jobs.size();i++) {
+                var job=jobs.get(i);
+                var profession=Registry.VILLAGER_PROFESSION.get(NamespacedKey.minecraft(job.profession()));
+                if (profession==null) continue;
+                var lines=new ArrayList<Component>();
+                lines.add(label(Component.translatable(profession.translationKey())));
+                lines.add(line("Поруч уже працює: "+villagers.stream().filter(v->v.getProfession()==profession).count(),NamedTextColor.GRAY));
+                lines.addAll(priceLines(price));
+                if (paid) lines.add(line("Контракт уже оплачено",NamedTextColor.GREEN));
+                if (free==null) lines.add(line("Поруч немає вільного дорослого селянина",NamedTextColor.RED));
+                menu.button(i<9 ? i : i+2,Templates.material(job.workstation()),lines,
+                    free==null ? null : ()->signContract(p,pool,job,profession,free,price));
+            }
+            menu.button(22,Material.ARROW,"До послуг",List.of(),()->goods(p,pool));
+            menu.button(26,Material.BOOK,"Як це працює",List.of("Контракт дістає найближчий вільний селянин.",
+                "Робота лишається, навіть якщо робочий блок приберуть.","Новий товар з’являється лише біля робочого блока.",
+                "Робочий блок і без контракту дає ту саму роботу","безплатно, але селянин обирає сам."),null);
+            menu.open(p);
+        });
+    }
+    private void signContract(Player p,String pool,Services.Contract.Job job,Villager.Profession profession,Villager villager,Map<String,Integer> price) {
+        String actor=actor(p);
+        var lines=new ArrayList<Component>();
+        lines.add(line("Контракт: ",NamedTextColor.WHITE).append(Component.translatable(profession.translationKey())));
+        lines.add(line("Дістане: ",NamedTextColor.GRAY).append(VillageMerchants.title(villager)));
+        lines.addAll(priceLines(price));
+        confirmService(p,new ItemStack(Templates.material(job.workstation())),lines,price,()->contracts(p,pool),
+            ()->{store.checkContract(pool,job.profession());return null;},()->{
+                if (!jobless(villager)) {
+                    refused(p,new IllegalArgumentException("Цей селянин уже має роботу або пішов."),true);
+                    return;
+                }
+                if (!hiring.add(p.getUniqueId())) return;
+                submit(()->store.signContract(pool,actor,job.profession(),services.contract()),id->{
+                    // The payment took a moment; a contract nobody could take stays paid for the next villager.
+                    if (!jobless(villager)) {
+                        hiring.remove(p.getUniqueId());
+                        p.sendMessage("Селянин саме знайшов іншу роботу. Контракт оплачено: обери для нього когось іншого в «Послугах села».");
+                        return;
+                    }
+                    employ(villager,profession);
+                    submit(()->{store.fulfilContract(id);return null;},done->hiring.remove(p.getUniqueId()),
+                        e->{hiring.remove(p.getUniqueId());logFailure(e);});
+                    p.sendMessage(VillageMerchants.title(villager).append(Component.text(" тепер працює: ",NamedTextColor.GREEN))
+                        .append(Component.translatable(profession.translationKey())).append(Component.text(". Постав поруч ",NamedTextColor.GREEN))
+                        .append(Component.translatable(Templates.material(job.workstation()).translationKey()))
+                        .append(Component.text(", щоб товар поновлювався.",NamedTextColor.GREEN)));
+                },e->{hiring.remove(p.getUniqueId());refused(p,e,true);});
+            });
+    }
+    private static void employ(Villager villager,Villager.Profession profession) {
+        villager.setProfession(profession);
+        // The game takes a job away from a villager without a workstation only while it has no experience.
+        villager.setVillagerExperience(Math.max(1,villager.getVillagerExperience()));
+        // Crossing the age boundary is the only way in the API to rebuild the brain; the old one looks for any workstation.
+        villager.setAge(-1);
+        villager.setAge(0);
+        villager.getWorld().spawnParticle(Particle.HAPPY_VILLAGER,villager.getLocation().add(0,1.2,0),12,0.4,0.5,0.4);
+        villager.getWorld().playSound(villager.getLocation(),Sound.ENTITY_VILLAGER_YES,1f,1f);
     }
     private static List<Component> conditionLines(Services.Good good,Services.Condition condition) {
         if (condition.state()==Services.State.WORKING) return List.of(line("Доступно",NamedTextColor.GREEN));

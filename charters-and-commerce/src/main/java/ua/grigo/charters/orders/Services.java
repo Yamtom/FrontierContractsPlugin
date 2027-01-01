@@ -14,8 +14,11 @@ import java.util.Set;
  * What a settlement does for a player who pays in advance. The result waits on the account when the time is up,
  * the materials are used up, and the emeralds leave the game.
  */
-record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News news,Watch guard) {
+record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News news,Watch guard,Contract contract) {
     static final String EMERALD="EMERALD";
+    Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News news,Watch guard) {
+        this(keepPercent,scriptorium,goods,news,guard,null);
+    }
     Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News news) {
         this(keepPercent,scriptorium,goods,news,null);
     }
@@ -188,6 +191,20 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
     }
     /** A change that has lasted settleSeconds is told to those who dealt with the settlement during the last audienceSeconds. */
     record News(long settleSeconds,long audienceSeconds) {}
+    /**
+     * Gives a jobless villager a profession that stays without a workstation. New stock still needs the workstation,
+     * and putting one down remains the free way to the same job.
+     */
+    record Contract(int emeralds) {
+        record Job(String profession,String workstation) {}
+        static final List<Job> JOBS=List.of(
+            new Job("farmer","COMPOSTER"),new Job("fisherman","BARREL"),new Job("shepherd","LOOM"),
+            new Job("fletcher","FLETCHING_TABLE"),new Job("librarian","LECTERN"),new Job("cartographer","CARTOGRAPHY_TABLE"),
+            new Job("cleric","BREWING_STAND"),new Job("armorer","BLAST_FURNACE"),new Job("weaponsmith","GRINDSTONE"),
+            new Job("toolsmith","SMITHING_TABLE"),new Job("butcher","SMOKER"),new Job("leatherworker","CAULDRON"),
+            new Job("mason","STONECUTTER"));
+        static boolean knows(String profession) { return JOBS.stream().anyMatch(job->job.profession().equals(profession)); }
+    }
     record Watch(int emeralds,int bread,long seconds) {
         static final String FOOD="BREAD";
         enum Event {

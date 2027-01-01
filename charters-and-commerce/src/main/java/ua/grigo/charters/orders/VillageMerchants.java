@@ -95,7 +95,7 @@ final class VillageMerchants {
         menu.open(player);
     }
 
-    private static Component title(Villager villager) {
+    static Component title(Villager villager) {
         var name=villager.customName();
         if (name==null) name=Component.text(NAMES.get(Math.floorMod(villager.getUniqueId().hashCode(),NAMES.size())));
         return name.colorIfAbsent(NamedTextColor.WHITE).decoration(TextDecoration.ITALIC,false);

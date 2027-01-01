@@ -627,6 +627,31 @@ class StorehouseTest {
         assertTrue(text.contains("place-blocks: true"));
     }
 
+    /** Every building that the default config offers opens exactly one service. */
+    @Test void eachBuildingOpensOneServiceInTheDefaultConfig() throws Exception {
+        String text = Files.readString(Path.of("src/main/resources/config.yml"));
+        for (String kind : List.of(Project.STOREHOUSE, Project.BAKERY))
+            assertEquals(2, text.split("requires-project: "+kind, -1).length, kind);
+    }
+
+    @Test void theStorehouseServiceOpensOnlyWhenTheStorehouseStands() throws Exception {
+        var barrels = new Services.Good("barrels","Barrels",Map.of("OAK_LOG",1),0,"BARREL",2,60,Services.Voice.NONE,Project.STOREHOUSE);
+        var services = new Services(0,null,List.of(barrels));
+        var plan = project(0, Map.of("COBBLESTONE", 8));
+        var engine = engine(plan, QUIET);
+        tick(plan);
+        assertFalse(db.read(() -> services.conditions(db,engine,POOL)).containsKey("barrels"), "an unfinished building opens nothing");
+        var error = assertThrows(IllegalArgumentException.class, () -> change(() -> services.orderGood(db,engine,POOL,"p",barrels)));
+        assertTrue(error.getMessage().contains("після завершення будівництва"));
+        bring(card(),"a",8);
+        tick(plan);
+        assertTrue(site().done());
+        assertTrue(db.read(() -> services.conditions(db,engine,POOL)).containsKey("barrels"));
+        long before = db.quantity(FUND,"OAK_LOG");
+        change(() -> services.orderGood(db,engine,POOL,"p",barrels));
+        assertEquals(before-1, db.quantity(FUND,"OAK_LOG"));
+    }
+
     @Test void tieAtSelectAfterFavoursStorehouse() throws Exception {
         var bakery = project(0, Map.of("COBBLESTONE", 8));
         var plan = new Project("Storehouse", 50, bakery.stages(), bakery, 6);

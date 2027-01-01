@@ -348,10 +348,11 @@ final class Templates {
         var list = configuredSection(config,defaults,goodsPath);
         var ids = new LinkedHashSet<String>();
         if (list!=null) ids.addAll(list.getKeys(false));
-        // An older saved config can list every service it knew before the bakery was added.
+        // An older saved config can list every service it knew before a building opened one more.
         // An empty section still opts out of all goods, and custom lists keep their slot limit.
-        String loaves=goodsPath+".village-loaves";
-        if (!ids.isEmpty() && ids.size()<18 && defaults!=null && defaults.isConfigurationSection(loaves)) ids.add("village-loaves");
+        var usual = defaults==null ? null : defaults.getConfigurationSection(goodsPath);
+        if (!ids.isEmpty() && usual!=null) for (String id : usual.getKeys(false))
+            if (ids.size()<18 && usual.isSet(id+".requires-project")) ids.add(id);
         for (String id : ids) {
             var s = configuredSection(config,defaults,goodsPath+"."+id);
             if (s == null) throw new IllegalArgumentException("Некоректна послуга в orders.services.goods: "+id);
@@ -377,8 +378,10 @@ final class Templates {
         var g = configuredSection(config,defaults,path+".guard");
         var guard=g==null || !g.getBoolean("enabled") ? null : new Services.Watch(
             between(g,"emeralds",1,2304),between(g,"bread-per-shift",1,2304),between(g,"shift-hours",1,168)*3600L);
+        var c = configuredSection(config,defaults,path+".contract");
+        var contract=c==null || !c.getBoolean("enabled") ? null : new Services.Contract(between(c,"emeralds",1,2304));
         return new Services(keep, scriptorium, List.copyOf(goods), n == null || !n.getBoolean("enabled") ? null
-            : new Services.News(between(n,"settle-minutes",0,10080)*60L, between(n,"audience-days",1,3650)*86400L),guard);
+            : new Services.News(between(n,"settle-minutes",0,10080)*60L, between(n,"audience-days",1,3650)*86400L),guard,contract);
     }
     /** Words for goods the administrator has not described come from the defaults, if the material is the same. */
     private static Services.Voice voice(ConfigurationSection config, ConfigurationSection defaults, String path, Map<String,Integer> stock) {
