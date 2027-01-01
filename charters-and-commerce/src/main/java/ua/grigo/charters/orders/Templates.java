@@ -344,12 +344,20 @@ final class Templates {
         if (section == null || !section.getBoolean("enabled")) return Services.NONE;
         int keep = between(section,"keep-percent",0,100);
         var goods = new ArrayList<Services.Good>();
-        var list = configuredSection(config,defaults,path+".goods");
-        if (list != null) for (String id : list.getKeys(false)) {
-            var s = list.getConfigurationSection(id);
+        String goodsPath=path+".goods";
+        var list = configuredSection(config,defaults,goodsPath);
+        var ids = new LinkedHashSet<String>();
+        if (list!=null) ids.addAll(list.getKeys(false));
+        // An older saved config can list every service it knew before the bakery was added.
+        // An empty section still opts out of all goods, and custom lists keep their slot limit.
+        String loaves=goodsPath+".village-loaves";
+        if (!ids.isEmpty() && ids.size()<18 && defaults!=null && defaults.isConfigurationSection(loaves)) ids.add("village-loaves");
+        for (String id : ids) {
+            var s = configuredSection(config,defaults,goodsPath+"."+id);
             if (s == null) throw new IllegalArgumentException("Некоректна послуга в orders.services.goods: "+id);
+            if (!s.getBoolean("enabled",true)) continue;
             var stock = items(config,defaults,path+".goods."+id+".stock");
-            String requires=s.getString("requires-project","");
+            String requires=Objects.requireNonNullElse(s.getString("requires-project"),"");
             if (!requires.isEmpty() && !requires.equals(Project.STOREHOUSE) && !requires.equals(Project.BAKERY))
                 throw new IllegalArgumentException("Невідомий проєкт для послуги "+id);
             goods.add(new Services.Good(id, required(s,"title"), stock,

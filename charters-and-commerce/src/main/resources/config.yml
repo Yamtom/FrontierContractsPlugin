@@ -169,6 +169,7 @@ orders:
         working: "Коваль розпалив горно: є з чого кувати"
         lacking: {IRON_INGOT: "Коваль загасив горно: вільного заліза в коморі немає", OAK_LOG: "Коваль відклав молот: немає деревини на держаки"}
       village-loaves:
+        enabled: true
         title: Велика партія хліба
         requires-project: bakery
         stock: {WHEAT: 48}

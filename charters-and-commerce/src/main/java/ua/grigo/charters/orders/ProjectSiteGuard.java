@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
  * Розміщення блоків у світі виконує {@link ProjectSitePlacer}.
  */
 final class ProjectSiteGuard {
+    static final int MAX_RELIEF = 4;
 
     private static final Pattern MAN_MADE = Pattern.compile(
         "_(planks|stairs|slab|door|trapdoor|fence|fence_gate|wall|bed|wool|carpet|concrete|concrete_powder|"
@@ -45,10 +46,27 @@ final class ProjectSiteGuard {
         "lilac", "rose_bush", "peony", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip"
     );
 
-    record Cell(int groundY, String groundKey, List<String> aboveKeys, boolean hasTileEntity) {}
+    record Cell(int groundY, String groundKey, List<String> aboveKeys, boolean hasTileEntity, boolean playerEdited) {
+        Cell(int groundY, String groundKey, List<String> aboveKeys, boolean hasTileEntity) {
+            this(groundY, groundKey, aboveKeys, hasTileEntity, false);
+        }
+    }
 
     record CheckResult(boolean safe, String reasonUk) {
         static final CheckResult OK = new CheckResult(true, "ok");
+    }
+
+    enum History { CLEAR, EDITED, UNAVAILABLE }
+
+    static History historyResult(Object result) {
+        if (!(result instanceof List<?> rows)) return History.UNAVAILABLE;
+        for (Object row : rows) {
+            if (!(row instanceof String[] fields) || fields.length < 2 || fields[1] == null || fields[1].isBlank()) {
+                return History.UNAVAILABLE;
+            }
+            if (!fields[1].startsWith("#")) return History.EDITED;
+        }
+        return History.CLEAR;
     }
 
     private ProjectSiteGuard() {}
@@ -81,7 +99,7 @@ final class ProjectSiteGuard {
     }
 
     /**
-     * Перевіряє зріз ділянки {@code 3×3} (9 клітинок): рівний природний ґрунт ({@code ΔY ≤ 1}),
+     * Перевіряє зріз ділянки {@code 3×3} (9 клітинок): природний ґрунт із перепадом до 4 блоків,
      * жодних блоків гравця чи tile entity та чисті 3 блоки повітря/трави зверху.
      */
     static CheckResult evaluatePlot(List<Cell> cells) {
@@ -92,6 +110,7 @@ final class ProjectSiteGuard {
         int maxY = Integer.MIN_VALUE;
         for (Cell cell : cells) {
             if (cell == null) return new CheckResult(false, "порожня клітинка");
+            if (cell.playerEdited()) return new CheckResult(false, "гравець змінював ділянку");
             if (cell.hasTileEntity()) return new CheckResult(false, "на ділянці є контейнер або блок-механізм");
             if (isManMade(cell.groundKey())) return new CheckResult(false, "під ногами блок гравця (" + bare(cell.groundKey()) + ")");
             if (!isNaturalGround(cell.groundKey())) return new CheckResult(false, "непридатний ґрунт (" + bare(cell.groundKey()) + ")");
@@ -104,7 +123,7 @@ final class ProjectSiteGuard {
                 }
             }
         }
-        if (maxY - minY > 1) {
+        if (maxY - minY > MAX_RELIEF) {
             return new CheckResult(false, "нерівний рельєф (перепад " + (maxY - minY) + " бл.)");
         }
         return CheckResult.OK;

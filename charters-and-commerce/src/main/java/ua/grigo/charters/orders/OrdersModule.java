@@ -48,6 +48,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private OrderRotation rotation;
     private OrderEngine engine;
     private Project project;
+    private ProjectSiteHistory projectHistory;
+    private ProjectSitePlacer projectPlacer;
+    private final Set<Long> placementInProgress=new HashSet<>();
+    private final Set<Long> placedThisRun=new HashSet<>();
     private OrderRotation.Personal personal;
     private Services services;
     private volatile Map<String,Long> activeWatch=Map.of();
@@ -121,6 +125,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         cmd.setExecutor(this);
         cmd.setTabCompleter(this);
         plugin.getServer().getPluginManager().registerEvents(this,plugin);
+        projectHistory=new ProjectSiteHistory(plugin);
+        projectPlacer=new ProjectSitePlacer(projectHistory);
+        plugin.getServer().getPluginManager().registerEvents(projectHistory,plugin);
         for(Player p:Bukkit.getOnlinePlayers()) restore(p);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
             submit(this::refreshOrders,duties->activeWatch=duties,this::logFailure);
@@ -997,39 +1004,112 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         tags.set(plaqueKindKey,PersistentDataType.STRING,site.kind());
         return sign.update();
     }
-    /** Безпечно ставить компактну пам'ятну споруду 3×3 для завершених проєктів лише у завантажених чанках. */
+
+    private Location projectAnchor(String pool) {
+        var bell=villageBells.get(pool);
+        var world=bell==null?null:Bukkit.getWorld(bell.world());
+        if (world!=null) return new Location(world,bell.x(),bell.y(),bell.z());
+        var coords=BlueMapVillages.decodePool(pool);
+        if (coords==null) return null;
+        world=Bukkit.getWorld(coords.worldId());
+        return world==null?null:new Location(world,coords.blockX(),72,coords.blockZ());
+    }
+
     private void placeCompletedProjects(List<OrderStore.Site> sites) {
-        if (!project.enabled() || !project.placeBlocks() || sites.isEmpty()) return;
-        for (var site : sites) {
-            if (Project.BAKERY.equals(site.kind()) && project.bakery()==null) continue;
-            var bp=villageBells.get(site.pool());
-            World world=bp!=null ? Bukkit.getWorld(bp.world()) : null;
-            int ax, az;
-            if (world!=null) {
-                ax=bp.x(); az=bp.z();
-            } else {
-                var c=BlueMapVillages.decodePool(site.pool());
-                if (c==null) continue;
-                world=Bukkit.getWorld(c.worldId());
-                if (world==null) continue;
-                ax=c.blockX(); az=c.blockZ();
-            }
-            if (!world.isChunkLoaded(ax>>4,az>>4)) continue;
-            Location plot=ProjectSitePlacer.findSafePlotNear(world,ax,az,3,18);
-            String wName=world.getName();
-            if (plot!=null) {
-                ProjectSitePlacer.placeLandmark(plot,site.kind());
-                int px=plot.getBlockX(), py=plot.getBlockY(), pz=plot.getBlockZ();
-                submit(()->{store.recordPlacedSite(site.id(),wName,px,py,pz,"PLACED");return null;},u->{},this::logFailure);
-                String title=Project.BAKERY.equals(site.kind()) && project.bakery()!=null
-                    ? project.bakery().title() : project.title();
-                plugin.getLogger().info("[Orders] Розміщено споруду «"+title+"» у селі "
-                    +poolDisplayName(site.pool())+" на ("+px+", "+py+", "+pz+")");
-            } else {
-                submit(()->{store.recordPlacedSite(site.id(),wName,ax,bp!=null?bp.y():72,az,"SKIPPED:no_safe_plot");return null;},
-                    u->{},this::logFailure);
-            }
+        if (!project.enabled() || !project.placeBlocks()) return;
+        var core=projectHistory.coreProtect();
+        for (var site:sites) {
+            if (placementInProgress.contains(site.id()) || placedThisRun.contains(site.id())
+                    || Project.BAKERY.equals(site.kind()) && project.bakery()==null) continue;
+            var anchor=projectAnchor(site.pool());
+            if (anchor==null || !anchor.getWorld().isChunkLoaded(anchor.getBlockX()>>4,anchor.getBlockZ()>>4)) continue;
+            var plots=projectPlacer.findSafePlotsNear(anchor.getWorld(),anchor.getBlockX(),anchor.getBlockZ(),core==null?1:8);
+            placeProject(site,plots,core,anchor,null);
         }
+    }
+
+    private void placeProjectManually(CommandSender sender,String[] args) {
+        admin(sender);
+        var player=player(sender);
+        if (!project.enabled() || !project.placeBlocks())
+            throw new IllegalArgumentException("Розміщення споруд вимкнено в orders.project.place-blocks.");
+        if (args.length!=3) throw new IllegalArgumentException("/orders project-site ФОНД storehouse|bakery");
+        String pool=arg(args,1), kind=arg(args,2);
+        if (!kind.equals(Project.STOREHOUSE) && (!kind.equals(Project.BAKERY) || project.bakery()==null))
+            throw new IllegalArgumentException("Обери споруду storehouse або bakery.");
+        var anchor=projectAnchor(pool);
+        var at=player.getLocation();
+        if (anchor==null || !anchor.getWorld().equals(at.getWorld()))
+            throw new IllegalArgumentException("Обери ділянку в потрібному селі.");
+        int distance=Math.max(Math.abs(anchor.getBlockX()-at.getBlockX()),Math.abs(anchor.getBlockZ()-at.getBlockZ()));
+        if (distance<3 || distance>18) throw new IllegalArgumentException("Стань на ділянці за 3–18 блоків від центру села.");
+        runRead(sender,()->{
+            var site=store.project(pool,kind);
+            if (site==null || !site.done()) throw new IllegalArgumentException("Спочатку завершіть проєкт.");
+            var placed=store.placedSite(site.id());
+            if (placed!=null && placed.status().equals("PLACED")) throw new IllegalArgumentException("Споруду вже розміщено.");
+            return site;
+        },site->{
+            try {
+                var plot=projectPlacer.safePlot(at.getWorld(),at.getBlockX(),at.getBlockZ());
+                placeProject(site,List.of(plot),projectHistory.coreProtect(),anchor,sender);
+            } catch (IllegalArgumentException error) { report(sender,error); }
+        });
+    }
+
+    private record PlotChoice(Location plot,String rejection) {}
+
+    private static PlotChoice checkPlotHistory(List<Location> plots,ProjectSiteHistory.CoreProtect core) {
+        if (plots.isEmpty()) return new PlotChoice(null,"no_safe_plot");
+        if (core==null) return new PlotChoice(plots.getFirst(),null);
+        for (var plot:plots) {
+            var result=core.check(plot);
+            if (result==ProjectSiteGuard.History.CLEAR) return new PlotChoice(plot,null);
+            if (result==ProjectSiteGuard.History.UNAVAILABLE) return new PlotChoice(null,"history_unavailable");
+        }
+        return new PlotChoice(null,"player_history");
+    }
+
+    private void placeProject(OrderStore.Site site,List<Location> plots,ProjectSiteHistory.CoreProtect core,
+                              Location anchor,CommandSender requester) {
+        if (placedThisRun.contains(site.id()) || !placementInProgress.add(site.id())) {
+            if (requester!=null) requester.sendMessage("Цю споруду вже розміщено або її ділянку перевіряють.");
+            return;
+        }
+        Consumer<PlotChoice> finish=choice->{
+            var plot=choice.plot();
+            if (plot==null && requester!=null) {
+                placementInProgress.remove(site.id());
+                requester.sendMessage(choice.rejection().equals("history_unavailable")
+                    ? "CoreProtect не підтвердив безпечність ділянки."
+                    : "CoreProtect знайшов правки гравців біля ділянки.");
+                return;
+            }
+            if (plot!=null && !projectPlacer.placeLandmark(plot,site.kind())) {
+                placementInProgress.remove(site.id());
+                if (requester!=null) requester.sendMessage("Ділянка змінилася під час перевірки. Обери її ще раз.");
+                return;
+            }
+            if (plot!=null) placedThisRun.add(site.id());
+            var place=plot==null?anchor:plot;
+            String status=plot==null?"SKIPPED:"+choice.rejection():"PLACED";
+            String world=place.getWorld().getName();
+            submit(()->{
+                store.recordPlacedSite(site.id(),world,place.getBlockX(),place.getBlockY(),place.getBlockZ(),status);
+                return null;
+            },unused->{
+                placementInProgress.remove(site.id());
+                if (requester!=null) requester.sendMessage("Споруду розміщено.");
+            },error->{
+                placementInProgress.remove(site.id());
+                logFailure(error);
+            });
+        };
+        if (plots.isEmpty() || core==null) finish.accept(checkPlotHistory(plots,core));
+        else plugin.getServer().getScheduler().runTaskAsynchronously(plugin,()->{
+            var choice=checkPlotHistory(plots,core);
+            main(()->finish.accept(choice));
+        });
     }
     private static String playerName(String actor) {
         var name=Bukkit.getOfflinePlayer(UUID.fromString(actor)).getName();
@@ -1210,6 +1290,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     else track(player(s),id);
                 }
                 case "plaque" -> bindPlaque(s,args);
+                case "project-site" -> placeProjectManually(s,args);
                 case "board" -> {
                     admin(s);var p=player(s);
                     String targetPool=args.length>1?pool(args[1]):null;
@@ -1300,7 +1381,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var list = new ArrayList<>(List.of("guide", "help", "list", "info", "track", "submit", "pickup",
                 "deposit", "wallet", "claim", "recover", "fund", "balance"));
             if (s.hasPermission("orders.admin")) {
-                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "seed", "publish", "cancel", "board", "plaque"));
+                list.addAll(List.of("templates", "engine", "debug", "journal", "playtest", "seed", "publish", "cancel", "board", "plaque", "project-site"));
             }
             String prefix = args[0].toLowerCase(Locale.ROOT);
             return list.stream().filter(x -> x.startsWith(prefix)).toList();
@@ -1320,6 +1401,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (List.of("list", "balance", "fund", "engine", "debug", "journal", "seed", "board", "plaque").contains(sub)) {
                 return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
             }
+            if ("project-site".equals(sub) && s.hasPermission("orders.admin")) {
+                return knownPools.stream().filter(x -> x.startsWith(prefix)).toList();
+            }
             if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
                 return templates.keySet().stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
             }
@@ -1327,6 +1411,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }
         if (args.length == 3) {
             String prefix = args[2].toLowerCase(Locale.ROOT);
+            if ("project-site".equals(sub) && s.hasPermission("orders.admin")) {
+                return List.of(Project.STOREHOUSE,Project.BAKERY).stream().filter(x->x.startsWith(prefix)).toList();
+            }
             if ("publish".equals(sub) && s.hasPermission("orders.admin")) {
                 return knownPools.stream().filter(x -> x.toLowerCase(Locale.ROOT).startsWith(prefix)).toList();
             }

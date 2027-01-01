@@ -40,7 +40,9 @@ class ProjectSiteGuardTest {
 
     @Test void rejectsSteepTerrainWaterLavaAndTileEntities() {
         var steep = flatGrassPlot(64);
-        steep.set(0, new ProjectSiteGuard.Cell(66, "GRASS_BLOCK", List.of("AIR", "AIR", "AIR"), false));
+        steep.set(0, new ProjectSiteGuard.Cell(68, "GRASS_BLOCK", List.of("AIR", "AIR", "AIR"), false));
+        assertTrue(ProjectSiteGuard.evaluatePlot(steep).safe());
+        steep.set(0, new ProjectSiteGuard.Cell(69, "GRASS_BLOCK", List.of("AIR", "AIR", "AIR"), false));
         assertFalse(ProjectSiteGuard.evaluatePlot(steep).safe());
         assertTrue(ProjectSiteGuard.evaluatePlot(steep).reasonUk().contains("рельєф"));
 
@@ -57,5 +59,16 @@ class ProjectSiteGuardTest {
         assertFalse(ProjectSiteGuard.evaluatePlot(tile).safe());
 
         assertFalse(ProjectSiteGuard.evaluatePlot(List.of()).safe());
+    }
+
+    @Test void playerHistoryProtectsNaturalLookingColumnsAndIgnoresSystemEdits() {
+        var cells = flatGrassPlot(64);
+        cells.set(0, new ProjectSiteGuard.Cell(64, "DIRT", List.of("AIR"), false, true));
+        assertFalse(ProjectSiteGuard.evaluatePlot(cells).safe());
+        assertEquals(ProjectSiteGuard.History.EDITED,
+            ProjectSiteGuard.historyResult(List.<String[]>of(new String[]{"0", "Builder"})));
+        assertEquals(ProjectSiteGuard.History.CLEAR,
+            ProjectSiteGuard.historyResult(List.<String[]>of(new String[]{"0", "#water"})));
+        assertEquals(ProjectSiteGuard.History.UNAVAILABLE, ProjectSiteGuard.historyResult(null));
     }
 }
