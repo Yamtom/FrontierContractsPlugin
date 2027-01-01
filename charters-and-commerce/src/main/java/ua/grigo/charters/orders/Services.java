@@ -14,8 +14,11 @@ import java.util.Set;
  * What a settlement does for a player who pays in advance. The result waits on the account when the time is up,
  * the materials are used up, and the emeralds leave the game.
  */
-record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News news) {
+record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News news,Watch guard) {
     static final String EMERALD="EMERALD";
+    Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News news) {
+        this(keepPercent,scriptorium,goods,news,null);
+    }
     Services(int keepPercent,Scriptorium scriptorium,List<Good> goods) { this(keepPercent,scriptorium,goods,null); }
     static final Services NONE=new Services(0,null,List.of());
 
@@ -169,6 +172,17 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
     }
     /** A change that has lasted settleSeconds is told to those who dealt with the settlement during the last audienceSeconds. */
     record News(long settleSeconds,long audienceSeconds) {}
+    record Watch(int emeralds,int bread,long seconds) {
+        static final String FOOD="BREAD";
+        enum Event {
+            STARTED("Варта заступила на службу. Громада видала хліб на зміну."),
+            SUPPLIED("Громада видала хліб на наступну зміну. Варта лишається на посту."),
+            PAUSED("Варта залишила пост. У коморі бракує вільного хліба."),
+            RESUMED("Варта повернулася на пост. У коморі знову є хліб.");
+            final String message;
+            Event(String message) { this.message=message; }
+        }
+    }
 
     enum State { WORKING, LAST, PAUSED }
     /**
@@ -288,6 +302,7 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
 
     /** The stock does not move where a settlement rests, so it is watched only while a change waits there to be told. */
     void watch(OrderStore store,OrderEngine engine,String shared) throws SQLException {
+        if (guard!=null) store.upkeepWatch(guard,news==null?0:news.audienceSeconds());
         if (news==null) return;
         var unsettled=store.unsettledServices();
         for (String pool:store.settlements())

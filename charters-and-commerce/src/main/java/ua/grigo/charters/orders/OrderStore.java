@@ -315,6 +315,9 @@ final class OrderStore implements AutoCloseable {
             // knows is what this player believes. There is news for them whenever it differs from service_states.told.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS service_news(actor TEXT NOT NULL,pool TEXT NOT NULL,service TEXT NOT NULL,knows INTEGER NOT NULL,PRIMARY KEY(actor,pool,service))");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS service_news_by_service ON service_news(pool,service)");
+            // Additive v8 tables. Older releases have no watch logic and leave these rows alone.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_watch(pool TEXT PRIMARY KEY,sponsor TEXT NOT NULL,paid_until INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS watch_news(actor TEXT NOT NULL,pool TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(actor,pool))");
             // Filled only while an administrator measures a playtest round.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
@@ -1020,6 +1023,10 @@ final class OrderStore implements AutoCloseable {
         adoptProjects(old,pool);
         update("DELETE FROM service_states WHERE pool=?",old);
         update("DELETE FROM service_news WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_watch SELECT ?,sponsor,paid_until FROM village_watch WHERE pool=?",pool,old);
+        update("DELETE FROM village_watch WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO watch_news SELECT actor,?,event FROM watch_news WHERE pool=?",pool,old);
+        update("DELETE FROM watch_news WHERE pool=?",old);
         update("DELETE FROM settlement_funds WHERE pool=?",old);
     }
     boolean grantVillageStock(String pool,Map<String,Integer> starter) throws SQLException {
@@ -1178,6 +1185,85 @@ final class OrderStore implements AutoCloseable {
             appendJournal("sv:sink:"+id,pool,actor,JournalKind.SINK,id,Services.EMERALD,-good.emeralds(),"service_fee:"+good.id());
         }
         return id;
+    }
+
+    record WatchDuty(String pool,String sponsor,long until) {}
+    record WatchNews(String pool,Services.Watch.Event event) {}
+
+    private static WatchDuty watchDuty(ResultSet row) throws SQLException {
+        return new WatchDuty(row.getString(1),row.getString(2),row.getLong(3));
+    }
+
+    WatchDuty watchDuty(String pool) throws SQLException {
+        return query("SELECT pool,sponsor,paid_until FROM village_watch WHERE pool=?",OrderStore::watchDuty,pool)
+            .stream().findFirst().orElse(null);
+    }
+
+    Map<String,Long> activeWatch() throws SQLException {
+        var active=new HashMap<String,Long>();
+        for (var duty:query("SELECT pool,sponsor,paid_until FROM village_watch WHERE paid_until>?",OrderStore::watchDuty,now()))
+            active.put(duty.pool(),duty.until());
+        return Map.copyOf(active);
+    }
+
+    void checkWatchHire(String pool,Services.Watch guard) throws SQLException {
+        require(villageTrade(pool)!=null,"Найняти варту можна лише в розпізнаному селі.");
+        require(watchDuty(pool)==null,"У села вже є договір із вартою.");
+        require(quantity(fund(pool),Services.Watch.FOOD)>=guard.bread(),"Спершу поповни запас хліба в коморі.");
+    }
+
+    void hireWatch(String pool,String actor,Services.Watch guard,long audience) throws SQLException {
+        checkWatchHire(pool,guard);
+        recordSink(null,pool,actor,Services.EMERALD,guard.emeralds(),"watch_hire");
+        update("INSERT INTO village_watch VALUES(?,?,?)",pool,actor,now()+guard.seconds());
+        supplyWatch(pool,guard);
+        tellWatch(pool,actor,Services.Watch.Event.STARTED,audience);
+    }
+
+    /** Pays at most the new shift, even if several periods passed while the server was down. */
+    void upkeepWatch(Services.Watch guard,long audience) throws SQLException {
+        long time=now();
+        for (var duty:query("""
+            SELECT w.pool,w.sponsor,w.paid_until
+            FROM village_watch w LEFT JOIN balance b ON b.owner='fund/'||w.pool AND b.item=?
+            WHERE w.paid_until<=? AND (w.paid_until>0 OR b.n>=?)
+            """,OrderStore::watchDuty,Services.Watch.FOOD,time,guard.bread())) {
+            boolean supplied=quantity(fund(duty.pool()),Services.Watch.FOOD)>=guard.bread();
+            if (supplied) supplyWatch(duty.pool(),guard);
+            update("UPDATE village_watch SET paid_until=? WHERE pool=?",supplied?time+guard.seconds():0,duty.pool());
+            var event=!supplied?Services.Watch.Event.PAUSED
+                :duty.until()==0?Services.Watch.Event.RESUMED:Services.Watch.Event.SUPPLIED;
+            tellWatch(duty.pool(),duty.sponsor(),event,audience);
+        }
+    }
+
+    private void supplyWatch(String pool,Services.Watch guard) throws SQLException {
+        debit(fund(pool),Services.Watch.FOOD,guard.bread());
+        appendJournal(null,pool,"",JournalKind.CONSUMPTION,0,Services.Watch.FOOD,-guard.bread(),"watch_shift");
+    }
+
+    private void tellWatch(String pool,String sponsor,Services.Watch.Event event,long audience) throws SQLException {
+        // An offline player sees the latest state instead of a backlog of outdated shifts.
+        update("""
+            INSERT OR REPLACE INTO watch_news(actor,pool,event)
+            SELECT audience.actor,?,? FROM (
+                SELECT ? AS actor UNION SELECT actor FROM ledger WHERE settlement_id=? AND utc>?
+            ) audience
+            WHERE ?<>'SUPPLIED' OR NOT EXISTS (
+                SELECT 1 FROM watch_news n WHERE n.actor=audience.actor AND n.pool=? AND n.event IN ('STARTED','RESUMED')
+            )
+            """,pool,event.name(),sponsor,pool,now()-audience,event.name(),pool);
+    }
+
+    boolean hasWatchNews(String actor) throws SQLException {
+        return number("SELECT EXISTS(SELECT 1 FROM watch_news WHERE actor=?)",actor)!=0;
+    }
+
+    List<WatchNews> takeWatchNews(String actor) throws SQLException {
+        var news=query("SELECT pool,event FROM watch_news WHERE actor=? ORDER BY pool",
+            row->new WatchNews(row.getString(1),Services.Watch.Event.valueOf(row.getString(2))),actor);
+        if (!news.isEmpty()) update("DELETE FROM watch_news WHERE actor=?",actor);
+        return news;
     }
     /** The same rules as for {@link #finishTranscriptions()}. */
     void finishServices() throws SQLException {

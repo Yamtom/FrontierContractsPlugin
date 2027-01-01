@@ -35,6 +35,11 @@ orders:
   services:
     enabled: true
     keep-percent: 50             # громада не продає останні стільки відсотків цілі кожного запасу
+    guard:
+      enabled: true
+      emeralds: 8                # разовий найм
+      bread-per-shift: 4         # тільки з вільного запасу села
+      shift-hours: 24
     scriptorium:
       enabled: true
       slots: 8                   # скільки книг із доступними копіями тримає одне поселення

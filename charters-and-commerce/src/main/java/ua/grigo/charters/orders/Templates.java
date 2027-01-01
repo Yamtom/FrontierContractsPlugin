@@ -347,8 +347,11 @@ final class Templates {
             between(s,"discovery-reputation",0,10000), between(s,"idle-days",1,3650)*86400L,
             specialization(configuredSection(config,defaults,path+".scriptorium.specialization")));
         var n = configuredSection(config,defaults,path+".news");
+        var g = configuredSection(config,defaults,path+".guard");
+        var guard=g==null || !g.getBoolean("enabled") ? null : new Services.Watch(
+            between(g,"emeralds",1,2304),between(g,"bread-per-shift",1,2304),between(g,"shift-hours",1,168)*3600L);
         return new Services(keep, scriptorium, List.copyOf(goods), n == null || !n.getBoolean("enabled") ? null
-            : new Services.News(between(n,"settle-minutes",0,10080)*60L, between(n,"audience-days",1,3650)*86400L));
+            : new Services.News(between(n,"settle-minutes",0,10080)*60L, between(n,"audience-days",1,3650)*86400L),guard);
     }
     /** Words for goods the administrator has not described come from the defaults, if the material is the same. */
     private static Services.Voice voice(ConfigurationSection config, ConfigurationSection defaults, String path, Map<String,Integer> stock) {

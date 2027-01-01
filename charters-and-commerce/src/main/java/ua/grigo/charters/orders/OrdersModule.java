@@ -13,6 +13,7 @@ import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.SignChangeEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
@@ -48,6 +49,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private Project project;
     private OrderRotation.Personal personal;
     private Services services;
+    private volatile Map<String,Long> activeWatch=Map.of();
     private final Map<UUID,OrderStore.Order> tracking=new HashMap<>();
     private final Set<UUID> transfers=new HashSet<>();
     private final Set<UUID> failedSaves=new HashSet<>();
@@ -81,7 +83,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         store.rules(Templates.reputation(plugin.getConfig()));
         store.delivery(plugin.getConfig().getInt("orders.delivery.minutes"),
             Math.clamp(plugin.getConfig().getInt("orders.delivery.max-load-percent"),1,100));
-        store.transaction(()->{store.rewritePlaques();return refreshOrders();});
+        activeWatch=store.transaction(()->{store.rewritePlaques();return refreshOrders();});
         villageNames.putAll(store.allVillageNames());
         villageBells.putAll(store.allVillageBells());
         // These keys also occur in playerdata and signs created by the first preview.
@@ -98,7 +100,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         plugin.getServer().getPluginManager().registerEvents(this,plugin);
         for(Player p:Bukkit.getOnlinePlayers()) restore(p);
         plugin.getServer().getScheduler().runTaskTimer(plugin,()->{
-            submit(this::refreshOrders,unused->{},this::logFailure);
+            submit(this::refreshOrders,duties->activeWatch=duties,this::logFailure);
             submitRead(store::stalePlaques,plaques->plaques.forEach(this::writePlaque),this::logFailure);
             submit(store::expireCargo,loads->loads.forEach(load->{
                 var uuid=UUID.fromString(load.actor());
@@ -398,14 +400,14 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             });
         },this::logFailure);
     }
-    private Void refreshOrders() throws java.sql.SQLException {
+    private Map<String,Long> refreshOrders() throws java.sql.SQLException {
         store.expire();
         store.finishTranscriptions();
         store.finishServices();
         engine.tick(store);
         services.watch(store,engine,sharedPool());
         if (store.takePoolsChanged()) knownPools=store.poolIds(sharedPool());
-        return null;
+        return services.guard()==null?Map.of():store.activeWatch();
     }
     public void disable() {
         if(store!=null) writer.execute(()->{try {store.close();} catch(Exception e){logFailure(e);} });
@@ -440,14 +442,16 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private record PendingNotices(List<OrderStore.Notice> orders, List<OrderStore.WorkshopNotice> workshop,
                                   List<OrderStore.Finished> work, List<OrderStore.ProjectNotice> building,
-                                  List<OrderStore.ServiceNews> services) {}
+                                  List<OrderStore.ServiceNews> services,List<OrderStore.WatchNews> watch) {}
     private void deliverNotices(Player p) {
         String actor=actor(p);
         submitRead(()->store.hasNotices(actor) || store.hasWorkshopNotices(actor) || store.hasFinishedWork(actor)
-                || store.hasProjectNotices(actor) || services.news()!=null && store.hasServiceNews(actor),has->{
+                || store.hasProjectNotices(actor) || services.news()!=null && store.hasServiceNews(actor)
+                || services.guard()!=null && store.hasWatchNews(actor),has->{
             if (!has || !p.isOnline()) return;
             submit(()->new PendingNotices(store.takeNotices(actor),store.takeWorkshopNotices(actor),store.claimFinishedWork(actor),
-                store.takeProjectNotices(actor),services.takeNews(store,engine,actor)),pending->{
+                store.takeProjectNotices(actor),services.takeNews(store,engine,actor),
+                services.guard()==null?List.of():store.takeWatchNews(actor)),pending->{
                 if (!p.isOnline()) return;
                 for (var notice:pending.orders()) {
                     var o=notice.order();
@@ -477,9 +481,28 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         .append(Component.text(" Твій внесок: "+news.own()+" із "+project.total(news.last() ? news.stage() : project.stages().size())+".",NamedTextColor.GOLD)));
                 }
                 if (project.enabled() && !pending.building().isEmpty()) p.playSound(p.getLocation(),Sound.BLOCK_ANVIL_USE,0.5f,1.2f);
+                if (!pending.services().isEmpty()) p.playSound(p.getLocation(),Sound.BLOCK_NOTE_BLOCK_CHIME,0.45f,1.0f);
                 tellServices(p,pending.services());
+                for (var news:pending.watch()) p.sendMessage(Component.text(
+                    poolDisplayName(news.pool())+" · "+news.event().message,
+                    news.event()==Services.Watch.Event.PAUSED?NamedTextColor.YELLOW:NamedTextColor.GREEN));
+                if (!pending.watch().isEmpty()) {
+                    boolean paused=pending.watch().stream().anyMatch(n->n.event()==Services.Watch.Event.PAUSED);
+                    p.playSound(p.getLocation(),paused?Sound.ITEM_SHIELD_BLOCK:Sound.BLOCK_BELL_USE,0.6f,paused?0.85f:1.15f);
+                }
             },this::logFailure);
         },this::logFailure);
+    }
+    /** A funded watch protects villagers only inside their own generated village. */
+    @EventHandler(priority=EventPriority.HIGH,ignoreCancelled=true)
+    public void protectVillagers(EntityDamageByEntityEvent event) {
+        if (activeWatch.isEmpty() || !(event.getEntity() instanceof Villager villager)) return;
+        var attacker=event.getDamager();
+        if (!(attacker instanceof Raider) && !(attacker instanceof Projectile projectile
+                && projectile.getShooter() instanceof Raider)) return;
+        var village=VillageFunds.find(villager.getLocation().getBlock());
+        if (village!=null && activeWatch.getOrDefault(village.pool(),0L)>Instant.now().getEpochSecond())
+            event.setDamage(event.getDamage()*0.75);
     }
     /** One message per settlement: a raid may stop every craftsman at once. */
     private void tellServices(Player p,List<OrderStore.ServiceNews> news) {
@@ -1449,7 +1472,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
-            boolean goods=view.settlement() && !services.goods().isEmpty();
+            boolean goods=view.settlement() && (!services.goods().isEmpty() || services.guard()!=null);
             var menu = new OrdersMenu(title,45);
             menu.button(36,Material.WRITABLE_BOOK,"Мої замовлення",
                 List.of("Прийняті, розпочаті й відстежувані замовлення"),()->playerOrders(p,0,filterPool));
@@ -1463,7 +1486,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (view.scriptorium()!=null) menu.button(39,Material.LECTERN,
                 scriptoriumBadgeLines(view.scriptorium()),()->scriptorium(p,filterPool,0));
             if (goods) menu.button(41,Material.SMITHING_TABLE,"Послуги села",
-                List.of("Вироби майстрів за смарагди"),()->goods(p,filterPool));
+                List.of("Робота майстрів і служба варти"),()->goods(p,filterPool));
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
                 var lines = describe(order);
@@ -1840,11 +1863,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private record Sampled(boolean first,OrderStore.Rank reached) {}
 
-    private record Counter(Map<String,Long> pending,Map<String,Services.Condition> conditions) {}
+    private record Counter(Map<String,Long> pending,Map<String,Services.Condition> conditions,
+                           boolean village,OrderStore.WatchDuty duty) {}
     private void goods(Player p,String pool) {
         String actor=actor(p);
         wake(p,pool);
-        runRead(p,()->new Counter(store.pendingWork(pool,actor),services.conditions(store,engine,pool)),counter->{
+        runRead(p,()->new Counter(store.pendingWork(pool,actor),services.conditions(store,engine,pool),
+            services.guard()!=null && store.villageTrade(pool)!=null,services.guard()==null?null:store.watchDuty(pool)),counter->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Послуги села",27);
             for (int i=0;i<services.goods().size();i++) {
@@ -1857,9 +1882,39 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     : conditionLines(good,condition));
                 menu.button(i,Templates.material(good.output()),lines,available ? ()->orderGood(p,pool,good) : null);
             }
+            if (counter.village()) {
+                var duty=counter.duty();
+                Runnable watchAction=duty==null?()->hireWatch(p,pool)
+                    :duty.until()==0?()->settlementFund(p,pool,0):null;
+                menu.button(20,Material.SHIELD,"Сільська варта",watchLines(duty),watchAction);
+            }
             menu.button(22,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             menu.open(p);
         });
+    }
+    private static List<String> watchLines(OrderStore.WatchDuty duty) {
+        if (duty==null) return List.of("Захищає селян від нальотчиків", "Село видає хліб на кожну зміну", "Натисни, щоб переглянути умови найму");
+        long left=duty.until()-Instant.now().getEpochSecond();
+        if (left>0)
+            return List.of("Варта на посту", "Громада видала хліб на зміну", "Наступна зміна · "+timeLeft(left));
+        if (duty.until()==0) return List.of(Services.Watch.Event.PAUSED.message,"Поповни запас хліба, щоб варта повернулася","Натисни, щоб поповнити комору хлібом");
+        return List.of("Зміна скінчилася", "Громада перевіряє запас хліба");
+    }
+    private void hireWatch(Player p,String pool) {
+        var guard=services.guard();
+        String actor=actor(p);
+        var price=Map.of(Services.EMERALD,guard.emeralds());
+        var lines=new ArrayList<Component>();
+        lines.add(line("Найм сільської варти",NamedTextColor.WHITE));
+        lines.addAll(priceLines(price));
+        lines.add(line("На зміну село видає хліб × "+guard.bread(),NamedTextColor.GRAY));
+        lines.add(line("За нестачі хліба варта залишає пост",NamedTextColor.GRAY));
+        confirmService(p,new ItemStack(Material.SHIELD),lines,price,()->goods(p,pool),
+            ()->{store.checkWatchHire(pool,guard);return null;},
+            ()->submit(()->{
+                store.hireWatch(pool,actor,guard,services.news()==null?0:services.news().audienceSeconds());
+                return store.activeWatch();
+            },duties->{activeWatch=duties;deliverNotices(p);},e->refused(p,e,true)));
     }
     private static List<Component> conditionLines(Services.Good good,Services.Condition condition) {
         if (condition.state()==Services.State.WORKING) return List.of(line("Доступно",NamedTextColor.GREEN));
