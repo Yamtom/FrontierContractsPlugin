@@ -196,6 +196,12 @@ final class OrderStore implements AutoCloseable {
                     updated_at INTEGER NOT NULL)
                 """);
             s.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS village_biomes(
+                    pool TEXT PRIMARY KEY,
+                    biome_key TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL)
+                """);
+            s.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS transcription_jobs(
                     job_id INTEGER PRIMARY KEY,
                     idempotency_key TEXT UNIQUE,
@@ -614,6 +620,29 @@ final class OrderStore implements AutoCloseable {
         query("SELECT pool,world,x,y,z FROM village_bells",
             r->{result.put(r.getString(1), new BellPos(r.getString(2), r.getInt(3), r.getInt(4), r.getInt(5)));return null;});
         return result;
+    }
+    String villageBiome(String pool) throws SQLException {
+        return query("SELECT biome_key FROM village_biomes WHERE pool=?",r->r.getString(1),pool)
+            .stream().findFirst().orElse(null);
+    }
+    Map<String,String> allVillageBiomes() throws SQLException {
+        var result=new HashMap<String,String>();
+        query("SELECT pool,biome_key FROM village_biomes",
+            r->{result.put(r.getString(1), r.getString(2));return null;});
+        return result;
+    }
+    void saveVillageBiome(String pool,String biomeKey,boolean overwrite) throws SQLException {
+        if (pool==null || biomeKey==null || biomeKey.isBlank()) return;
+        String norm=BiomeNames.normalizeKey(biomeKey);
+        if (overwrite) {
+            update("""
+                INSERT INTO village_biomes(pool,biome_key,updated_at) VALUES(?,?,?)
+                ON CONFLICT(pool) DO UPDATE SET biome_key=excluded.biome_key,updated_at=excluded.updated_at
+                """,pool,norm,now());
+        } else {
+            update("INSERT OR IGNORE INTO village_biomes(pool,biome_key,updated_at) VALUES(?,?,?)",
+                pool,norm,now());
+        }
     }
     void saveVillageBell(String pool, String world, int x, int y, int z, boolean overwrite) throws SQLException {
         if (overwrite) {
@@ -1053,6 +1082,8 @@ final class OrderStore implements AutoCloseable {
         update("DELETE FROM village_names WHERE pool=?",old);
         update("INSERT OR IGNORE INTO village_bells(pool,world,x,y,z,updated_at) SELECT ?,world,x,y,z,updated_at FROM village_bells WHERE pool=?",pool,old);
         update("DELETE FROM village_bells WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO village_biomes(pool,biome_key,updated_at) SELECT ?,biome_key,updated_at FROM village_biomes WHERE pool=?",pool,old);
+        update("DELETE FROM village_biomes WHERE pool=?",old);
         update("DELETE FROM village_income WHERE pool=?",old);
         update("UPDATE consumption SET pool=? WHERE pool=?",pool,old);
         update("DELETE FROM village_upkeep WHERE pool=?",old);

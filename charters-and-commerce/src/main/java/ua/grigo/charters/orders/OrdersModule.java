@@ -64,8 +64,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private volatile List<String> knownPools=List.of("system");
     private final Map<String,String> villageNames=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String,OrderStore.BellPos> villageBells=new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String,String> villageBiomes=new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<String> pendingBellScans=ConcurrentHashMap.newKeySet();
     private final Set<String> resolvedOrCheckedBells=ConcurrentHashMap.newKeySet();
+    private final Set<String> pendingBiomeScans=ConcurrentHashMap.newKeySet();
+    private final Set<String> checkedBiomes=ConcurrentHashMap.newKeySet();
     private volatile int lastLoggedBlueMapVillages=-1;
     private volatile Map<String,Integer> enchantmentAnvilCosts=Map.of();
     private volatile String lastAdminToken=null;
@@ -89,6 +92,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         activeWatch=store.transaction(()->{store.rewritePlaques();return refreshOrders();});
         villageNames.putAll(store.allVillageNames());
         villageBells.putAll(store.allVillageBells());
+        villageBiomes.putAll(store.allVillageBiomes());
         // These keys also occur in playerdata and signs created by the first preview.
         receipt=NamespacedKey.fromString("chartersorders:inventory_receipt");
         selected=NamespacedKey.fromString("chartersorders:selected");
@@ -174,8 +178,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 }
                 taken.add(name);
                 villageNamesMap.put(pool,name);
-                String biomeLabel=trade!=null?trade.biomeLabel():"Невідомий біом";
-                String biomeKey=trade!=null?trade.name():"";
+                String rawBiome=villageBiomes.get(pool);
+                String biomeLabel=(rawBiome!=null && !rawBiome.isBlank())
+                    ? BiomeNames.labelUk(rawBiome)
+                    : (trade!=null?trade.biomeLabel():"Невідомий біом");
+                String biomeKey=(rawBiome!=null && !rawBiome.isBlank())
+                    ? BiomeNames.normalizeKey(rawBiome)
+                    : (trade!=null?trade.name():"");
 
                 // Настрій села (наліт, подія, пора року)
                 var moodPins=new ArrayList<BlueMapVillages.MoodPin>();
@@ -340,6 +349,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     locMap.put(pin.pool(),new int[]{savedBell.x(),y,savedBell.z()});
                     worldMap.put(pin.pool(),savedBell.world());
                     locatedPins.add(pin.withLocation(savedBell.world(),savedBell.x(),y,savedBell.z()));
+                    if (villageBiomes.get(pin.pool())==null || pin.schoolTitle()==null || pin.schoolTitle().isBlank()) {
+                        World bw=Bukkit.getWorld(savedBell.world());
+                        resolveBiomeAsync(bw,pin.pool(),savedBell.x(),savedBell.y(),savedBell.z(),
+                            pin.schoolTitle()==null || pin.schoolTitle().isBlank());
+                    }
                     continue;
                 }
                 var c=BlueMapVillages.decodePool(pin.pool());
@@ -470,8 +484,56 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     store.saveVillageBell(pool, bp.world(), bp.x(), bp.y(), bp.z(), false);
                     return null;
                 }, u -> {}, this::logFailure);
+                resolveBiomeAsync(world, pool, bp.x(), bp.y(), bp.z(), true);
                 plugin.getServer().getScheduler().runTaskLater(plugin, this::syncBlueMapVillages, 20L);
             });
+        });
+    }
+
+    /**
+     * Асинхронно зчитує точний біом світу (включно з {@code terralith:*}) лише з уже згенерованого чанка
+     * ({@code gen=false}) і за потреби дозаповнює торговельний профіль {@code village_trade}.
+     */
+    private void resolveBiomeAsync(World world, String pool, int x, int y, int z, boolean needTrade) {
+        if (world == null || pool == null) return;
+        boolean needBiome = villageBiomes.get(pool) == null;
+        if ((!needBiome && !needTrade) || checkedBiomes.contains(pool) || !pendingBiomeScans.add(pool)) {
+            return;
+        }
+        int cx = x >> 4, cz = z >> 4;
+        if (!world.isChunkGenerated(cx, cz)) {
+            pendingBiomeScans.remove(pool);
+            checkedBiomes.add(pool);
+            return;
+        }
+        world.getChunkAtAsync(cx, cz, false).thenAccept(chunk -> {
+            if (chunk == null || !plugin.isEnabled()) {
+                pendingBiomeScans.remove(pool);
+                return;
+            }
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                pendingBiomeScans.remove(pool);
+                checkedBiomes.add(pool);
+                String biomeKey = BiomeNames.normalizeKey(world.getBiome(x, y, z).getKey().toString());
+                villageBiomes.put(pool, biomeKey);
+                VillageTrade inferred = null;
+                if (needTrade) {
+                    var found = VillageFunds.find(world.getBlockAt(x, y, z));
+                    inferred = found != null ? VillageFunds.trade(found) : BiomeNames.inferVillageTrade(biomeKey);
+                }
+                final VillageTrade tradeToSave = inferred;
+                submit(() -> {
+                    store.saveVillageBiome(pool, biomeKey, false);
+                    if (tradeToSave != null) {
+                        store.registerVillageTrade(pool, tradeToSave);
+                    }
+                    return null;
+                }, u -> {}, this::logFailure);
+                plugin.getServer().getScheduler().runTaskLater(plugin, this::syncBlueMapVillages, 20L);
+            });
+        }).exceptionally(ex -> {
+            pendingBiomeScans.remove(pool);
+            return null;
         });
     }
     private Map<String,Long> refreshOrders() throws java.sql.SQLException {
@@ -1150,12 +1212,18 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     boolean isBellVillage=state instanceof Bell && targetPool!=null && BlueMapVillages.decodePool(targetPool)!=null;
                     var bellPos=isBellVillage
                         ? new OrderStore.BellPos(block.getWorld().getName(),block.getX(),block.getY(),block.getZ()) : null;
+                    String boundBiome=isBellVillage
+                        ? BiomeNames.normalizeKey(block.getWorld().getBiome(block.getX(),block.getY(),block.getZ()).getKey().toString()) : null;
                     if (targetPool==null) s.sendMessage("Явну прив’язку до фонду знято.");
                     else run(s,()->{
                         store.registerSettlement(targetPool);
                         if (bellPos!=null) {
                             store.saveVillageBell(targetPool,bellPos.world(),bellPos.x(),bellPos.y(),bellPos.z(),true);
                             villageBells.put(targetPool,bellPos);
+                        }
+                        if (boundBiome!=null && !boundBiome.isBlank()) {
+                            store.saveVillageBiome(targetPool,boundBiome,true);
+                            villageBiomes.put(targetPool,boundBiome);
                         }
                         refreshOrders();
                         return targetPool;
@@ -1575,8 +1643,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if(s.itemSubmission() || s.kind()==Spec.Kind.DELIVER || s.kind()==Spec.Kind.CRAFT || s.kind()==Spec.Kind.FISH)
             return Component.translatable(Templates.material(s.itemKey()).translationKey());
         if(s.kind()==Spec.Kind.HUNT) return Component.translatable(EntityType.valueOf(s.target()).translationKey());
-        if(s.kind()==Spec.Kind.EXPLORE && s.destination().isEmpty())
+        if(s.kind()==Spec.Kind.EXPLORE && s.destination().isEmpty()) {
+            if (BiomeNames.hasKnownUk(s.target())) return Component.text(BiomeNames.labelUk(s.target()));
             return Component.translatable("biome."+s.target().replace(':','.'));
+        }
         return null;
     }
     private static void guide(CommandSender player) {
@@ -2763,10 +2833,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                         var nameCtx=villageNames.containsKey(village.pool())
                             ? null : VillageFunds.inspectContext(bell.getWorld(),village);
                         var bp=new OrderStore.BellPos(bell.getWorld().getName(),bell.getX(),bell.getY(),bell.getZ());
+                        String clickedBiome=BiomeNames.normalizeKey(bell.getWorld().getBiome(bell.getX(),bell.getY(),bell.getZ()).getKey().toString());
                         // Queued ahead of the board's own work on the same database thread.
                         run(p,()->{
                             store.adoptPool(village.legacyPool(),village.pool());
                             store.saveVillageBell(village.pool(),bp.world(),bp.x(),bp.y(),bp.z(),false);
+                            store.saveVillageBiome(village.pool(),clickedBiome,true);
+                            villageBiomes.put(village.pool(),clickedBiome);
                             var stored=store.villageBell(village.pool());
                             if (stored!=null) villageBells.put(village.pool(),stored);
                             if (store.registerVillageTrade(village.pool(),VillageFunds.trade(village))) {
