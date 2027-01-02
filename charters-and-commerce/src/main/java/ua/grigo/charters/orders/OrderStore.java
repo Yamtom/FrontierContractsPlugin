@@ -262,6 +262,7 @@ final class OrderStore implements AutoCloseable {
                 """);
             s.executeUpdate("CREATE INDEX IF NOT EXISTS service_due ON service_jobs(ready_at) WHERE completed_at IS NULL");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS service_actor ON service_jobs(actor,claimed_at)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS service_stock ON service_jobs(service,started_at)");
             // job_id is the free copy for the first discoverer; every other transcription uses up one of the copies.
             s.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS settlement_samples(
@@ -1264,6 +1265,53 @@ final class OrderStore implements AutoCloseable {
             SELECT count(*) FROM transcription_jobs j WHERE pool=? AND actor=? AND started_at>? AND started_at<=?
                 AND NOT EXISTS (SELECT 1 FROM settlement_samples s WHERE s.job_id=j.job_id)
             """,pool,actor,now()-86400,now());
+    }
+
+    void checkMerchantOrder(String pool,MerchantOrder quote) throws SQLException {
+        checkMerchantOrder(pool,quote,MerchantOrder.DEFAULT);
+    }
+
+    void checkMerchantOrder(String pool,MerchantOrder quote,MerchantOrder.Rules rules) throws SQLException {
+        require(rules.deferred(),"Відкладені угоди вимкнено в налаштуваннях.");
+        require(isSettlement(pool),"Відкладена угода доступна лише в розпізнаному селі.");
+        long now=now();
+        require(number("SELECT count(*) FROM service_jobs WHERE service=? AND started_at>? AND started_at<=?",
+            quote.offer(),now-rules.windowSeconds(),now)<rules.stock(),
+            "Запас відкладених угод вичерпано. Звернись до торговця або повернися пізніше.");
+    }
+
+    long startMerchantOrder(String pool,String actor,MerchantOrder quote) throws SQLException {
+        return startMerchantOrder(pool,actor,quote,MerchantOrder.DEFAULT);
+    }
+
+    long startMerchantOrder(String pool,String actor,MerchantOrder quote,MerchantOrder.Rules rules) throws SQLException {
+        checkMerchantOrder(pool,quote,rules);
+        long started=now();
+        update("INSERT INTO service_jobs(pool,actor,service,output,n,started_at,ready_at) VALUES(?,?,?,?,?,?,?)",
+            pool,actor,quote.offer(),quote.output(),quote.amount(),started,Math.addExact(started,rules.waitSeconds()));
+        long id=number("SELECT last_insert_rowid()");
+        for (var part:quote.price().entrySet()) {
+            debit(actor,part.getKey(),part.getValue());
+            appendJournal("mt:sink:"+id+":"+part.getKey(),pool,actor,JournalKind.SINK,id,
+                part.getKey(),-part.getValue(),"merchant_order");
+        }
+        return id;
+    }
+
+    Map<String,Integer> merchantBoardUsed(UUID villagerId,long windowSeconds) throws SQLException {
+        long now=now();
+        String prefix=MerchantOrder.villagerPrefix(villagerId);
+        // '/' is ASCII 47, '0' is ASCII 48, so [prefix, end) matches exactly this villager's keys.
+        String end=prefix.substring(0,prefix.length()-1)+"0";
+        var used=new HashMap<String,Integer>();
+        for (var row:query("""
+                SELECT service,count(*) FROM service_jobs
+                WHERE service>=? AND service<? AND started_at>? AND started_at<=?
+                GROUP BY service
+                """,r->Map.entry(r.getString(1),r.getInt(2)),prefix,end,now-windowSeconds,now)) {
+            used.put(row.getKey(),row.getValue());
+        }
+        return used;
     }
 
     /** Takes the whole price and fixes the terms at once: materials from the fund, emeralds from the player. */

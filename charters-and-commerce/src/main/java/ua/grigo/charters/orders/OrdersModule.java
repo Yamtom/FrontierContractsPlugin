@@ -24,6 +24,7 @@ import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.*;
 import org.bukkit.event.player.*;
 import org.bukkit.event.raid.RaidFinishEvent;
+import io.papermc.paper.event.player.PlayerTradeEvent;
 import org.bukkit.inventory.*;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -58,6 +59,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private ProjectSiteHistory projectHistory;
     private OrderRotation.Personal personal;
     private Services services;
+    private MerchantOrder.Rules merchants=MerchantOrder.DEFAULT;
     private volatile Map<String,Long> activeWatch=Map.of();
     private final Map<UUID,OrderStore.Order> tracking=new HashMap<>();
     private final Set<UUID> transfers=new HashSet<>();
@@ -108,6 +110,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             Templates.pace(plugin.getConfig()));
         personal=Templates.personal(plugin.getConfig());
         services=Templates.services(plugin.getConfig());
+        merchants=Templates.merchants(plugin.getConfig());
         Class.forName("org.sqlite.JDBC");
         store=new OrderStore(plugin.getDataFolder().toPath().resolve("orders.db"),Clock.systemUTC());
         store.rules(Templates.reputation(plugin.getConfig()));
@@ -1989,7 +1992,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             },NamedTextColor.RED));
         return lines;
     }
-    private static String timeLeft(long seconds) {
+    static String timeLeft(long seconds) {
         return OrderRotation.formatDuration(seconds);
     }
     private static Component line(String text,NamedTextColor color) {
@@ -2064,7 +2067,12 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             var merchantBoard=merchantBoards.get(p.getUniqueId());
             if (merchantBoard!=null && merchantBoard.pool().equals(filterPool)) {
                 menu.button(38,Material.EMERALD,"Торговці села",List.of("Імена, пропозиції та координати"),
-                    ()->VillageMerchants.open(p,merchantBoard.position(),filterPool,()->list(p,page,filterPool)));
+                    ()->VillageMerchants.open(p,merchantBoard.position(),filterPool,()->list(p,page,filterPool),merchants,
+                        (villager,ready)->submitRead(()->new VillageMerchants.OfferSnapshot(
+                            store.merchantBoardUsed(villager.getUniqueId(),merchants.windowSeconds()),
+                            store.pendingWork(filterPool,actor(p)),
+                            Instant.now().getEpochSecond()),ready,this::logFailure),
+                        merchants.deferred()?(offer,back)->orderMerchant(p,filterPool,offer,back):null));
             }
             if (!view.moods().isEmpty()) menu.button(37,Material.BELL,newsLines(view.moods()),null);
             if (view.building()!=null) menu.button(43,Material.BRICKS,buildingLines(view.building()),()->building(p,filterPool));
@@ -2679,6 +2687,48 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 ()->{services.checkGood(store,engine,pool,actor,good);return null;},
                 ()->submit(()->services.orderGood(store,engine,pool,actor,good),id->ordered(p,good.seconds()),e->refused(p,e,true))));
     }
+    private void orderMerchant(Player p,String pool,VillageMerchants.Offer offer,Runnable back) {
+        if (!offer.isCurrent(p)) {
+            report(p,new IllegalArgumentException("Пропозиція змінилася або торговець зараз недоступний."));
+            back.run();
+            return;
+        }
+        var quote=offer.terms();
+        String buyer=actor(p);
+        var lines=new ArrayList<Component>();
+        lines.add(label(Component.text("Відкладена угода")));
+        lines.add(Items.count(quote.output(),quote.amount()));
+        lines.addAll(priceLines(quote.price()));
+        lines.add(duration(merchants.waitSeconds()));
+        lines.add(line("Спільний запас із торговцем: списує 1 од. одразу",NamedTextColor.GRAY));
+        confirmService(p,Items.stack(quote.output()),lines,quote.price(),back,
+            ()->{store.checkMerchantOrder(pool,quote,merchants);return null;},()->{
+                String err=offer.reserve(p);
+                if (err!=null) {
+                    refused(p,new IllegalArgumentException(err),true);
+                    return;
+                }
+                submit(()->store.startMerchantOrder(pool,buyer,quote,merchants),id->{
+                    ordered(p,merchants.waitSeconds());
+                    p.playSound(p.getLocation(),Sound.ENTITY_VILLAGER_YES,0.7f,1.0f);
+                },e->{
+                    offer.release();
+                    refused(p,e,true);
+                });
+            });
+    }
+
+    @EventHandler(ignoreCancelled=true)
+    public void onMerchantTrade(PlayerTradeEvent e) {
+        if (e.getVillager() instanceof Villager villager
+            && VillageMerchants.matchesLiveExhausted(villager,e.getTrade())) {
+            e.setCancelled(true);
+            e.getPlayer().sendMessage(Component.text("Партію вже розпродано: останній товар щойно замовили через дошку.",
+                NamedTextColor.RED));
+            e.getPlayer().closeInventory();
+        }
+    }
+
     private static void ordered(Player p,long seconds) {
         p.sendMessage(Component.text("Замовлення прийнято. Результат буде на «Моєму рахунку» через "+timeLeft(seconds)
             +", навіть якщо ти вийдеш із гри.",NamedTextColor.GREEN));

@@ -322,6 +322,30 @@ class ServicesTest {
         assertEquals(0,db.burned("v-other",0));
     }
 
+    @Test void deferredMerchantStockIsSharedAndSurvivesRestart() throws Exception {
+        var offer=new MerchantOrder("merchant/test/0",Map.of("EMERALD",2,"WHEAT",3),"BREAD",4);
+        for (String buyer:List.of("a","b","c")) give(buyer,"EMERALD",2);
+        assertThrows(IllegalArgumentException.class,()->db.transaction(()->db.startMerchantOrder(POOL,"c",offer)));
+        assertEquals(2,db.quantity("c","EMERALD"));
+        for (String buyer:List.of("a","b","c")) give(buyer,"WHEAT",3);
+        db.transaction(()->db.startMerchantOrder(POOL,"a",offer));
+        db.transaction(()->db.startMerchantOrder(POOL,"b",offer));
+        reopen();
+        refused("Запас відкладених угод вичерпано",()->db.transaction(()->db.startMerchantOrder(POOL,"c",offer)));
+        assertEquals(2,db.quantity("c","EMERALD"));
+        assertEquals(3,db.quantity("c","WHEAT"));
+        assertTrue(collect("a").isEmpty());
+        time.now+=MerchantOrder.WAIT;
+        finish();
+        assertEquals(1,collect("a").size());
+        assertEquals(4,db.quantity("a","BREAD"));
+        assertTrue(collect("a").isEmpty());
+        assertEquals(0,db.quantity("c","BREAD"));
+        time.now+=MerchantOrder.WINDOW-MerchantOrder.WAIT;
+        db.transaction(()->db.startMerchantOrder(POOL,"c",offer));
+        assertEquals(0,db.quantity("c","EMERALD"));
+    }
+
     @Test void theJournalNamesEveryMovement() throws Exception {
         db.transaction(()->{db.seed(POOL,"IRON_INGOT",3);return null;});
         give("a","EMERALD",2);

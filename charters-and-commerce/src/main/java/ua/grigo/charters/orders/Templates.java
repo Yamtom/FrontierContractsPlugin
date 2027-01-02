@@ -344,6 +344,18 @@ final class Templates {
             between(s,"after-days",0,365), between(s,"players",1,100), between(s,"villagers",1,1000), between(s,"minutes",1,60));
     }
 
+    static MerchantOrder.Rules merchants(ConfigurationSection config) {
+        String path = "orders.merchants";
+        if (config.isSet(path) && !config.isConfigurationSection(path))
+            throw new IllegalArgumentException("Перевірте "+path+": тут має бути розділ із ключами.");
+        var s = configuredSection(config,config.getRoot().getDefaults(),path);
+        if (s == null || !s.getBoolean("deferred",true)) return MerchantOrder.OFF;
+        return new MerchantOrder.Rules(true,
+            between(s,"stock",1,64),
+            between(s,"window-hours",1,168)*3600L,
+            between(s,"minutes",1,1440)*60L);
+    }
+
     static Services services(ConfigurationSection config) {
         var defaults = config.getRoot().getDefaults();
         String path = "orders.services";
