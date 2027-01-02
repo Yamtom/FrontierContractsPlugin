@@ -119,6 +119,48 @@ class SettlementWatchTest {
         }
     }
 
+    @Test void whoeverFedTheGolemHearsThatItLeft() throws Exception {
+        long week=7*86400;
+        try(var store=open(0)) {
+            prepare(store,4);
+            store.transaction(()->{
+                store.resolve(store.prepare("baker","BREAD",3),true);
+                store.fund("baker",POOL,"BREAD",3,512);
+                store.resolve(store.prepare("farmer","WHEAT",1),true);
+                store.fund("farmer",POOL,"WHEAT",1,512);
+                store.hireWatch(POOL,SPONSOR,GUARD,week);
+                store.takeWatchNews("baker");
+                return null;
+            });
+        }
+        try(var store=open(1)) {
+            store.transaction(()->{store.upkeepWatch(GUARD,week);return null;});
+            assertEquals(List.of(new OrderStore.WatchNews(POOL,Services.Watch.Event.PAUSED)),
+                store.transaction(()->store.takeWatchNews("baker")));
+            assertFalse(store.hasWatchNews("farmer"));
+        }
+        try(var store=open(9)) {
+            store.transaction(()->{store.seed(POOL,"BREAD",1);store.upkeepWatch(GUARD,week);return null;});
+            // A loaf given longer ago than the news audience lasts no longer counts.
+            assertFalse(store.hasWatchNews("baker"));
+        }
+    }
+
+    @Test void aColumnLeftByAnExperimentalBuildDoesNotStopHiring() throws Exception {
+        try(var store=open(0)) { prepare(store,8); }
+        try(var db=java.sql.DriverManager.getConnection("jdbc:sqlite:"+dir.resolve("orders.db")); var statement=db.createStatement()) {
+            statement.execute("ALTER TABLE village_watch ADD COLUMN golem_uuid TEXT NOT NULL DEFAULT ''");
+        }
+        try(var store=open(0)) {
+            store.transaction(()->{
+                store.hireWatch(POOL,SPONSOR,GUARD,0);
+                store.adoptPool(POOL,"v-guard-merged");
+                return null;
+            });
+            assertTrue(store.activeWatch().containsKey("v-guard-merged"));
+        }
+    }
+
     @Test void watchEventMessagesContainNoHiddenNumbersOrPercentages() {
         for (var event:Services.Watch.Event.values()) {
             assertFalse(event.message.isBlank(),event.name());

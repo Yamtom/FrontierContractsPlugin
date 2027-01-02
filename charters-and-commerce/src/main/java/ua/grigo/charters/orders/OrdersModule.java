@@ -792,13 +792,13 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         return WatchGuard.trouble(bell!=null && Bukkit.getWorld(bell.world())!=null,crowdedBells.contains(pool),
             watchGolemRespawnAfter.getOrDefault(pool,0L)-Instant.now().getEpochSecond());
     }
-    /** Nobody pays for a golem that has nowhere to stand. A bell in chunks that are not loaded gets the benefit of the doubt. */
+    /** Nobody pays for a golem that has nowhere to stand, so the village has to be loaded enough to see that. */
     private String watchRefusal(String pool) {
         var bell=knownBell(pool);
         var world=bell==null ? null : Bukkit.getWorld(bell.world());
-        boolean crowded=world!=null && world.isChunkLoaded(bell.x()>>4,bell.z()>>4)
-            && safeGolemSpawn(new Location(world,bell.x()+0.5,bell.y()+1.0,bell.z()+0.5))==null;
-        return WatchGuard.trouble(world!=null,crowded,0);
+        boolean seen=world!=null && world.isChunkLoaded(bell.x()>>4,bell.z()>>4);
+        boolean crowded=seen && safeGolemSpawn(new Location(world,bell.x()+0.5,bell.y()+1.0,bell.z()+0.5))==null;
+        return WatchGuard.trouble(seen,crowded,0);
     }
 
     /** Solid ground near the bell with room for a golem, which is almost three blocks tall, or null. */
@@ -2556,10 +2556,18 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         lines.add(line("За нестачі хліба голем залишає пост",NamedTextColor.GRAY));
         confirmService(p,new ItemStack(Material.SHIELD),lines,price,()->goods(p,pool),
             ()->{store.checkWatchHire(pool,guard);return null;},
-            ()->submit(()->{
-                store.hireWatch(pool,actor,guard,services.news()==null?0:services.news().audienceSeconds());
-                return store.activeWatch();
-            },duties->{activeWatch=duties;syncWatchGolems();deliverNotices(p);},e->refused(p,e,true)));
+            ()->{
+                // The village may have changed, or been left behind, while the price was on the screen.
+                String late=watchRefusal(pool);
+                if (late!=null) {
+                    refused(p,new IllegalArgumentException(late+"."),true);
+                    return;
+                }
+                submit(()->{
+                    store.hireWatch(pool,actor,guard,services.news()==null?0:services.news().audienceSeconds());
+                    return store.activeWatch();
+                },duties->{activeWatch=duties;syncWatchGolems();deliverNotices(p);},e->refused(p,e,true));
+            });
     }
     private static final double CONTRACT_REACH=48;
     /** Players whose villager is being hired right now: one paid contract must not hire two. */
@@ -2577,7 +2585,9 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }
         var at=p.getLocation();
         var villagers=p.getNearbyEntities(CONTRACT_REACH,CONTRACT_REACH,CONTRACT_REACH).stream()
-            .filter(Villager.class::isInstance).map(Villager.class::cast).filter(v->v.isValid() && v.isAdult()).toList();
+            .filter(Villager.class::isInstance).map(Villager.class::cast).filter(v->v.isValid() && v.isAdult())
+            // The search above is a box; the promise is a distance.
+            .filter(v->v.getLocation().distanceSquared(at)<=CONTRACT_REACH*CONTRACT_REACH).toList();
         var free=villagers.stream().filter(OrdersModule::jobless)
             .min(Comparator.comparingDouble(v->v.getLocation().distanceSquared(at))).orElse(null);
         String actor=actor(p);
