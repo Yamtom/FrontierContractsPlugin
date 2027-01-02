@@ -13,17 +13,25 @@ record ItemValues(Map<String,Integer> units) {
     }
 
     long estimateStage(Project.Stage stage) {
-        return estimate(List.of(stage));
+        return worth(stage.needs());
+    }
+
+    long worth(Map<String,Integer> items) {
+        long sum=0;
+        for (var item:items.entrySet()) {
+            Integer unit=units.get(item.getKey());
+            if (unit==null) return -1;
+            sum+=(long)unit*item.getValue();
+        }
+        return sum;
     }
 
     long estimate(Iterable<Project.Stage> stages) {
         long sum=0;
         for (var stage:stages) {
-            for (var item:stage.needs().entrySet()) {
-                Integer unit=units.get(item.getKey());
-                if (unit==null) return -1;
-                sum+=(long)unit*item.getValue();
-            }
+            long stageValue=estimateStage(stage);
+            if (stageValue<0) return -1;
+            sum+=stageValue;
         }
         return sum;
     }

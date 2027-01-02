@@ -237,20 +237,6 @@ final class Templates {
         return s.getMapList(key).stream().map(Templates::mood).toList();
     }
 
-    /** The built-in prices with the owner's changes on top, so a new material has a price in an old configuration. */
-    static Values values(ConfigurationSection config) {
-        var table=new HashMap<String,Integer>();
-        var defaults=config.getRoot().getDefaults();
-        for (var source:new ConfigurationSection[]{
-                defaults==null ? null : defaults.getConfigurationSection("orders.values"),
-                config.isSet("orders.values") ? config.getConfigurationSection("orders.values") : null}) {
-            if (source==null) continue;
-            for (var key:source.getKeys(false))
-                table.put(material(key).name(),between(source,key,1,100000));
-        }
-        return new Values(Map.copyOf(table));
-    }
-
     private static VillageLife.Mood mood(Map<?,?> entry) {
         var name = entry.get("name") instanceof String text ? text.trim() : "";
         if (name.isEmpty()) throw new IllegalArgumentException("Обставина в orders.life без name.");

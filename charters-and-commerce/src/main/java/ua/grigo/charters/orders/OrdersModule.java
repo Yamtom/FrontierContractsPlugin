@@ -56,7 +56,6 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private OrderRotation rotation;
     private OrderEngine engine;
     private Project project;
-    private Values values=Values.NONE;
     private ProjectSiteHistory projectHistory;
     private OrderRotation.Personal personal;
     private Services services;
@@ -111,7 +110,6 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         templates=Templates.load(plugin.getConfig());
         rotation=Templates.rotation(plugin.getConfig(),templates);
         project=Templates.project(plugin.getConfig(),rotation);
-        values=Templates.values(plugin.getConfig());
         engine=new OrderEngine(rotation,Templates.tuning(plugin.getConfig()),project,Templates.storage(plugin.getConfig()),
             Templates.pace(plugin.getConfig()));
         personal=Templates.personal(plugin.getConfig());
@@ -2089,7 +2087,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         }, view -> {
             if (!p.isOnline()) return;
             var rows=view.rows();
-            boolean village=view.village() && (services.guard()!=null || services.contract()!=null);
+            boolean village=view.village() && (services.guard()!=null || services.contract()!=null || lighting!=null);
             boolean goods=view.settlement() && (!services.goods().isEmpty() || village);
             var menu = new OrdersMenu(title,45);
             menu.button(36,Material.WRITABLE_BOOK,"Мої замовлення",
@@ -2111,7 +2109,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             if (view.scriptorium()!=null) menu.button(39,Material.LECTERN,
                 scriptoriumBadgeLines(view.scriptorium()),()->scriptorium(p,filterPool,0));
             if (goods) menu.button(41,Material.SMITHING_TABLE,"Послуги села",
-                List.of(village ? "Робота майстрів, варта й контракти" : "Робота майстрів"),()->goods(p,filterPool));
+                List.of(village ? "Послуги та контракти громади" : "Робота майстрів"),()->goods(p,filterPool));
             for (int i=0; i<Math.min(rows.size(),27); i++) {
                 var order = rows.get(i);
                 var lines = describe(order);
@@ -2204,11 +2202,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 lines.add(line("Бракує: ",NamedTextColor.GRAY).append(Items.count(part.item(),(int)(part.need()-part.have()))));
             var brought=new HashMap<String,Integer>();
             for (var part:building.parts()) brought.put(part.item(),(int)Math.min(part.have(),part.need()));
-            var whole=values.estimate(project,0);
-            var left=values.estimate(project,site.stage());
-            var have=values.worth(brought);
-            if (whole.isPresent() && left.isPresent() && have.isPresent())
-                lines.add(line("Кошторис у бруківках: "+whole.getAsLong()+" · лишилося "+(left.getAsLong()-have.getAsLong()),NamedTextColor.GRAY));
+            long left=itemValues.estimate(project.stages().subList(site.stage(),project.stages().size()));
+            long have=itemValues.worth(brought);
+            if (left>=0 && have>=0)
+                lines.add(line("Лишилося зібрати · "+(left-have)+" од.",NamedTextColor.GRAY));
         }
         for (var good:openedBy(site.kind()))
             lines.add(line((site.done()?"Відкрито послугу: ":"Відкриє послугу: ")+good.title(),NamedTextColor.GRAY));
@@ -2238,7 +2235,6 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 lines.add(done ? line("Завершено, матеріали витрачено",NamedTextColor.GREEN)
                     : current && !building.queued() ? line("Збираємо матеріали",NamedTextColor.YELLOW) : line("Попереду",NamedTextColor.GRAY));
                 project.stages().get(i).needs().forEach((item,n)->lines.add(line("",NamedTextColor.GRAY).append(Items.count(item,n))));
-                values.worth(project.stages().get(i).needs()).ifPresent(sum->lines.add(line("Кошторис у бруківках: "+sum,NamedTextColor.GRAY)));
                 menu.button((9-count)/2+i,done ? Material.LIME_DYE : current ? Material.YELLOW_DYE : Material.GRAY_DYE,lines,null);
             }
             int slot=9+(9-building.parts().size())/2;

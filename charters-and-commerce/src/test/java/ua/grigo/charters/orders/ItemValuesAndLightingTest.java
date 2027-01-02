@@ -56,6 +56,7 @@ class ItemValuesAndLightingTest {
 
     @Test void shippedConfigDefinesCompleteValueTableAndLightingDefaults() throws Exception {
         String text=Files.readString(Path.of("src/main/resources/config.yml")).replace("\r\n","\n");
+        assertEquals(1,text.lines().filter("  values:"::equals).count());
         for (String key:List.of(
                 "COBBLESTONE: 1","STONE: 2","STONE_BRICKS: 2","OAK_LOG: 3","OAK_PLANKS: 1",
                 "SPRUCE_LOG: 3","SPRUCE_PLANKS: 1","ACACIA_LOG: 3","WHEAT: 2","CARROT: 2",
@@ -90,6 +91,7 @@ class ItemValuesAndLightingTest {
         assertEquals(120,VALUES.estimate(bakery));
         assertEquals(8,VALUES.emeraldEquivalent(120));
         assertEquals(64,VALUES.estimateStage(storehouse.getFirst()));
+        assertEquals(212,VALUES.estimate(storehouse.subList(1,storehouse.size()))-VALUES.worth(Map.of("OAK_LOG",4)));
 
         var unknown=List.of(new Project.Stage("Етап",Map.of("COBBLESTONE",8,"GOLD_BLOCK",2,"AMETHYST_SHARD",1)));
         assertEquals(-1,VALUES.estimate(unknown));
