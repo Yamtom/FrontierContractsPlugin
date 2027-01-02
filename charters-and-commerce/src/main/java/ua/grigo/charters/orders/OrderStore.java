@@ -328,6 +328,8 @@ final class OrderStore implements AutoCloseable {
             // Additive v8 tables. Older releases have no watch logic and leave these rows alone.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_watch(pool TEXT PRIMARY KEY,sponsor TEXT NOT NULL,paid_until INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS watch_news(actor TEXT NOT NULL,pool TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(actor,pool))");
+            // Who gave bread lately: they feed the golem, so its news is theirs too.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS watch_donors(pool TEXT NOT NULL,actor TEXT NOT NULL,utc INTEGER NOT NULL,PRIMARY KEY(pool,actor))");
             // hired_at stays empty until a villager takes the job; kept is set once the world with that villager is saved.
             s.executeUpdate("CREATE TABLE IF NOT EXISTS job_contracts(contract_id INTEGER PRIMARY KEY AUTOINCREMENT,pool TEXT NOT NULL,actor TEXT NOT NULL,profession TEXT NOT NULL,signed_at INTEGER NOT NULL,hired_at INTEGER,kept INTEGER NOT NULL DEFAULT 0)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS job_contracts_open ON job_contracts(actor,pool) WHERE hired_at IS NULL");
@@ -1122,8 +1124,10 @@ final class OrderStore implements AutoCloseable {
         update("DELETE FROM project_priority WHERE pool=?",old);
         update("DELETE FROM service_states WHERE pool=?",old);
         update("DELETE FROM service_news WHERE pool=?",old);
-        update("INSERT OR IGNORE INTO village_watch SELECT ?,sponsor,paid_until FROM village_watch WHERE pool=?",pool,old);
+        update("INSERT OR IGNORE INTO village_watch(pool,sponsor,paid_until) SELECT ?,sponsor,paid_until FROM village_watch WHERE pool=?",pool,old);
         update("DELETE FROM village_watch WHERE pool=?",old);
+        update("INSERT OR IGNORE INTO watch_donors SELECT ?,actor,utc FROM watch_donors WHERE pool=?",pool,old);
+        update("DELETE FROM watch_donors WHERE pool=?",old);
         update("INSERT OR IGNORE INTO watch_news SELECT actor,?,event FROM watch_news WHERE pool=?",pool,old);
         update("DELETE FROM watch_news WHERE pool=?",old);
         update("UPDATE job_contracts SET pool=? WHERE pool=?",pool,old);
@@ -1362,7 +1366,7 @@ final class OrderStore implements AutoCloseable {
     void hireWatch(String pool,String actor,Services.Watch guard,long audience) throws SQLException {
         checkWatchHire(pool,guard);
         recordSink(null,pool,actor,Services.EMERALD,guard.emeralds(),"watch_hire");
-        update("INSERT INTO village_watch VALUES(?,?,?)",pool,actor,now()+guard.seconds());
+        update("INSERT INTO village_watch(pool,sponsor,paid_until) VALUES(?,?,?)",pool,actor,now()+guard.seconds());
         supplyWatch(pool,guard);
         tellWatch(pool,actor,Services.Watch.Event.STARTED,audience);
     }
@@ -1395,11 +1399,12 @@ final class OrderStore implements AutoCloseable {
             INSERT OR REPLACE INTO watch_news(actor,pool,event)
             SELECT audience.actor,?,? FROM (
                 SELECT ? AS actor UNION SELECT actor FROM ledger WHERE settlement_id=? AND utc>?
+                UNION SELECT actor FROM watch_donors WHERE pool=? AND utc>?
             ) audience
             WHERE ?<>'SUPPLIED' OR NOT EXISTS (
                 SELECT 1 FROM watch_news n WHERE n.actor=audience.actor AND n.pool=? AND n.event IN ('STARTED','RESUMED')
             )
-            """,pool,event.name(),sponsor,pool,now()-audience,event.name(),pool);
+            """,pool,event.name(),sponsor,pool,now()-audience,pool,now()-audience,event.name(),pool);
     }
 
     boolean hasWatchNews(String actor) throws SQLException {
@@ -1719,6 +1724,7 @@ final class OrderStore implements AutoCloseable {
         require(n<=room.free(),room.refusal());
         debit(actor,item,n);
         credit(fund(pool),item,n);
+        if (item.equals(Services.Watch.FOOD)) update("INSERT OR REPLACE INTO watch_donors VALUES(?,?,?)",pool,actor,now());
     }
     void seed(String pool,String item,int n) throws SQLException {
         require(pool.matches("[a-z0-9_-]{1,48}"),"Некоректний ID фонду.");
