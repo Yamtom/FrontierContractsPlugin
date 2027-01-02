@@ -346,6 +346,30 @@ class ServicesTest {
         assertEquals(0,db.quantity("c","EMERALD"));
     }
 
+    @Test void villageLightingReservesRewardAndCannotReuseOneLocation() throws Exception {
+        var lighting=new Lighting(2,6,24,2,24);
+        var contract=lighting.contract("world\n0\n64\n0\n24");
+        db.transaction(()->{db.seed(POOL,"EMERALD",2);return null;});
+        long order=db.transaction(()->db.publishLighting(POOL,contract));
+        assertEquals(order,db.transaction(()->db.publishLighting(POOL,contract)));
+        assertEquals(0,db.quantity(FUND,"EMERALD"));
+        assertEquals(1,db.transaction(()->db.light(order,"a","world",1,64,1,lighting.spacing())));
+        reopen();
+        assertEquals(0,db.transaction(()->db.light(order,"b","world",1,65,1,lighting.spacing())));
+        assertEquals(0,db.transaction(()->db.light(order,"b","world",6,64,1,lighting.spacing())));
+        assertEquals(1,db.transaction(()->db.light(order,"b","world",7,64,1,lighting.spacing())));
+        assertEquals("COMPLETED",db.lightingOrder(POOL).state());
+        assertEquals(1,db.quantity("a","EMERALD"));
+        assertEquals(1,db.quantity("b","EMERALD"));
+        assertEquals(order,db.transaction(()->db.publishLighting(POOL,contract)));
+    }
+
+    @Test void projectEstimateUsesBaseMaterialValuesAndRejectsMissingPrices() {
+        var stage=new Project.Stage("Підмурок",Map.of("COBBLESTONE",16,"OAK_LOG",4));
+        assertEquals(28,new ItemValues(Map.of("COBBLESTONE",1,"OAK_LOG",3)).estimate(List.of(stage)));
+        assertEquals(-1,new ItemValues(Map.of("COBBLESTONE",1)).estimate(List.of(stage)));
+    }
+
     @Test void theJournalNamesEveryMovement() throws Exception {
         db.transaction(()->{db.seed(POOL,"IRON_INGOT",3);return null;});
         give("a","EMERALD",2);

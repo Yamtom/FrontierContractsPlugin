@@ -197,6 +197,42 @@ orders:
         lacking: {OAK_LOG: "Комірник відклав обручі: вільної деревини в коморі немає"}
   # Один запис spark сам собою, коли Скрипторієм користуються вже after-days діб і умови такі, як у базовому записі.
   # Стан і повтор: /orders spark, /orders spark again. Файл лишається в plugins/spark, нікуди не надсилається.
+  # Базові одиниці цінності для кошторису проєктів та еквівалентної оплати контрактів. Курси карток задаються окремо.
+  values:
+    COBBLESTONE: 1
+    STONE: 2
+    STONE_BRICKS: 2
+    OAK_LOG: 3
+    OAK_PLANKS: 1
+    SPRUCE_LOG: 3
+    SPRUCE_PLANKS: 1
+    ACACIA_LOG: 3
+    WHEAT: 2
+    CARROT: 2
+    CACTUS: 2
+    SNOW_BLOCK: 2
+    BREAD: 4
+    COAL: 2
+    IRON_INGOT: 8
+    PAPER: 1
+    LEATHER: 4
+    BOOK: 6
+    LAPIS_LAZULI: 3
+    CHEST: 4
+    BARREL: 4
+    TORCH: 1
+    LANTERN: 5
+    EMERALD: 16
+    DIAMOND: 48
+  # Дешевша альтернатива найму голема: контракт на освітлення вулиць смолоскипами/ліхтарями біля дзвона.
+  # Оплата береться у смарагдах, або еквівалентом із наявних запасів фонду за таблицею orders.values.
+  lighting:
+    enabled: true
+    places: 4
+    spacing: 6
+    radius: 24
+    emeralds: 2
+    hours: 24
   merchants:
     deferred: true        # відкладені угоди звичайних товарів із дошки зі спільним запасом торговця
     stock: 2              # спільний ліміт відкладених угод на одну пропозицію за window-hours (у межах запасу торговця)

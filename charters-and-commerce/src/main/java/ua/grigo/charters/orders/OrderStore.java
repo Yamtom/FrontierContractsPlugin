@@ -262,6 +262,7 @@ final class OrderStore implements AutoCloseable {
                 """);
             s.executeUpdate("CREATE INDEX IF NOT EXISTS service_due ON service_jobs(ready_at) WHERE completed_at IS NULL");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS service_actor ON service_jobs(actor,claimed_at)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS lighting_places(pool TEXT NOT NULL,world TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,PRIMARY KEY(pool,world,x,z))");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS service_stock ON service_jobs(service,started_at)");
             // job_id is the free copy for the first discoverer; every other transcription uses up one of the copies.
             s.executeUpdate("""
@@ -1095,6 +1096,8 @@ final class OrderStore implements AutoCloseable {
         update("UPDATE transcription_jobs SET pool=? WHERE pool=?",pool,old);
         update("UPDATE economy_journal SET pool=? WHERE pool=?",pool,old);
         update("UPDATE service_jobs SET pool=? WHERE pool=?",pool,old);
+        update("INSERT OR IGNORE INTO lighting_places SELECT ?,world,x,y,z FROM lighting_places WHERE pool=?",pool,old);
+        update("DELETE FROM lighting_places WHERE pool=?",old);
         update("UPDATE settlement_samples SET pool=? WHERE pool=?",pool,old);
         update("INSERT OR IGNORE INTO workshop_contributors SELECT ?,item,actor FROM workshop_contributors WHERE pool=?",pool,old);
         update("DELETE FROM workshop_contributors WHERE pool=?",old);
@@ -1746,6 +1749,53 @@ final class OrderStore implements AutoCloseable {
             update("INSERT INTO village_delivery VALUES(?,?)",id,s.team()?2:1);
         return id;
     }
+    record LightPoint(String world,int x,int y,int z) {}
+    record LightResult(int added,boolean completed,int done,int goal) {}
+
+    Order lightingOrder(String pool) throws SQLException {
+        return query("""
+            SELECT * FROM orders WHERE pool=? AND kind='LIGHT'
+            AND (state='COMPLETED' OR (state='OPEN' AND ends>?)) ORDER BY id DESC LIMIT 1
+            """,this::row,pool,now()).stream().findFirst().orElse(null);
+    }
+
+    List<LightPoint> lightingPlaces(String pool) throws SQLException {
+        return query("SELECT world,x,y,z FROM lighting_places WHERE pool=?",
+            r->new LightPoint(r.getString("world"),r.getInt("x"),r.getInt("y"),r.getInt("z")),pool);
+    }
+
+    long publishLighting(String pool,Spec spec) throws SQLException {
+        require(isSettlement(pool),"Контракт доступний лише в розпізнаному селі.");
+        var existing=lightingOrder(pool);
+        return existing==null?publish(pool,spec):existing.id();
+    }
+
+    long publishLighting(String pool,Lighting lighting,String area,ItemValues values) throws SQLException {
+        require(isSettlement(pool),"Контракт доступний лише в розпізнаному селі.");
+        var existing=lightingOrder(pool);
+        if (existing!=null) return existing.id();
+        var stock=new HashMap<String,Long>();
+        for (var b:wallet(fund(pool))) stock.put(b.item(),b.quantity());
+        return publish(pool,lighting.chooseContract(area,values,stock));
+    }
+
+    int light(long orderId,String actor,String world,int x,int y,int z,int spacing) throws SQLException {
+        var order=open(orderId);
+        require(order.spec().kind()==Spec.Kind.LIGHT,"Цей контракт не приймає освітлення.");
+        if (number("""
+            SELECT EXISTS(SELECT 1 FROM lighting_places WHERE pool=? AND world=?
+            AND (x-?)*(x-?)+(z-?)*(z-?)<?)
+            """,order.pool(),world,x,x,z,z,spacing*spacing)!=0) return 0;
+        update("INSERT INTO lighting_places(pool,world,x,y,z) VALUES(?,?,?,?,?)",order.pool(),world,x,y,z);
+        return contribute(orderId,actor,Spec.Kind.LIGHT,1);
+    }
+
+    LightResult lightPlace(long orderId,String actor,String world,int x,int y,int z,int spacing) throws SQLException {
+        int added=light(orderId,actor,world,x,y,z,spacing);
+        var updated=order(orderId);
+        return new LightResult(added,"COMPLETED".equals(updated.state()),updated.done(),updated.spec().goal());
+    }
+
     int deliveryMode(long id) throws SQLException {
         return (int)number("SELECT coalesce(max(mode),0) FROM village_delivery WHERE order_id=?",id);
     }

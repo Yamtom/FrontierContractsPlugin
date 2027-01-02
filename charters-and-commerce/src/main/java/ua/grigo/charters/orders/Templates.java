@@ -53,6 +53,7 @@ final class Templates {
         for(String id:templates.getKeys(false)) {
             var s=Objects.requireNonNull(templates.getConfigurationSection(id));
             var kind=Spec.Kind.valueOf(required(s,"kind").toUpperCase(Locale.ROOT));
+            if (kind==Spec.Kind.LIGHT) throw new IllegalArgumentException("Умови освітлення задаються в orders.lighting.");
             String origin="",destination="",target;
             if ("ITEM".equals(s.getString("mode"))) {
                 if (kind!=Spec.Kind.HUNT && kind!=Spec.Kind.FISH) throw new IllegalArgumentException("mode ITEM доступний для HUNT та FISH.");
@@ -354,6 +355,31 @@ final class Templates {
             between(s,"stock",1,64),
             between(s,"window-hours",1,168)*3600L,
             between(s,"minutes",1,1440)*60L);
+    }
+
+    static ItemValues itemValues(ConfigurationSection config) {
+        String path="orders.values";
+        if (config.isSet(path) && !config.isConfigurationSection(path))
+            throw new IllegalArgumentException("Перевірте "+path+": тут має бути розділ із ключами.");
+        var defaults=config.getRoot().getDefaults();
+        var configured=config.isSet(path)?config.getConfigurationSection(path):null;
+        var values=new TreeMap<String,Integer>();
+        var fallback=defaults==null?null:defaults.getConfigurationSection(path);
+        for (var section:java.util.Arrays.asList(fallback,configured)) {
+            if (section==null) continue;
+            for (String key:section.getKeys(false)) values.put(material(key).name(),between(section,key,1,10000));
+        }
+        return new ItemValues(values);
+    }
+
+    static Lighting lighting(ConfigurationSection config) {
+        String path="orders.lighting";
+        if (config.isSet(path) && !config.isConfigurationSection(path))
+            throw new IllegalArgumentException("Перевірте "+path+": тут має бути розділ із ключами.");
+        var s=configuredSection(config,config.getRoot().getDefaults(),path);
+        if (s==null || !s.getBoolean("enabled",true)) return null;
+        return new Lighting(between(s,"places",1,32),between(s,"spacing",4,12),
+            between(s,"radius",12,48),between(s,"emeralds",1,8),between(s,"hours",1,168));
     }
 
     static Services services(ConfigurationSection config) {

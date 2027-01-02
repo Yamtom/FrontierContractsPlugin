@@ -60,6 +60,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private OrderRotation.Personal personal;
     private Services services;
     private MerchantOrder.Rules merchants=MerchantOrder.DEFAULT;
+    private Lighting lighting;
+    private ItemValues itemValues;
     private volatile Map<String,Long> activeWatch=Map.of();
     private final Map<UUID,OrderStore.Order> tracking=new HashMap<>();
     private final Set<UUID> transfers=new HashSet<>();
@@ -103,6 +105,8 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     private NamespacedKey receipt, selected, boardKey, boardPoolKey, boardPanelKey, surveyKey, plaqueKey, plaqueKindKey, watchGolemKey;
 
     public void enable() throws ClassNotFoundException, java.sql.SQLException {
+        itemValues=Templates.itemValues(plugin.getConfig());
+        lighting=Templates.lighting(plugin.getConfig());
         templates=Templates.load(plugin.getConfig());
         rotation=Templates.rotation(plugin.getConfig(),templates);
         project=Templates.project(plugin.getConfig(),rotation);
@@ -1008,6 +1012,20 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     s.sendMessage(Component.text("Майстерня: " + wState
                         + " · завершено партій: " + detail.completedBatches(), NamedTextColor.AQUA));
                 }
+                if (project.enabled()) {
+                    long est=itemValues.estimate(project.stages());
+                    s.sendMessage(Component.text(est<0
+                        ? "Кошторис Комори: неповний (немає ціни для " + String.join(", ", itemValues.missing(project.stages())) + ")"
+                        : "Кошторис Комори: " + est + " од. (~" + itemValues.emeraldEquivalent(est) + " смарагдів)",
+                        NamedTextColor.GRAY));
+                }
+                if (lighting != null) {
+                    var lightOpen = detail.openOrders().stream().filter(o -> o.spec().kind() == Spec.Kind.LIGHT).findFirst().orElse(null);
+                    if (lightOpen != null) {
+                        s.sendMessage(Component.text("Освітлення: #" + lightOpen.id() + " (" + lightOpen.done() + "/" + lightOpen.spec().goal() + ")",
+                            NamedTextColor.YELLOW));
+                    }
+                }
                 var j = detail.journal();
                 s.sendMessage(Component.text("Журнал: SINK " + j.sinkItems()
                     + " · витрати " + j.consumedItems()
@@ -1698,6 +1716,11 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 walked.remove(uuid);
                 p.getPersistentDataContainer().remove(surveyKey);
             }
+            if (order.spec().kind()==Spec.Kind.LIGHT) {
+                var area=Templates.Point.read(order.spec().destination());
+                p.sendMessage("Став смолоскипи або ліхтарі на вулицях села в радіусі "+area.radius()
+                    +" бл. від дзвона"+(lighting!=null?" (крок ≥ "+lighting.spacing()+" бл.).":"."));
+            }
             if (order.spec().kind()==Spec.Kind.DELIVER) {
                 String actor=actor(p);
                 submitRead(()->store.carried(order.id(),actor),c->{
@@ -1980,6 +2003,10 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
             lines.add(line("Звідки: "+a.x()+", "+a.y()+", "+a.z(),NamedTextColor.GRAY));
             lines.add(line("Куди: "+b.x()+", "+b.y()+", "+b.z(),NamedTextColor.GRAY));
             lines.add(line("Дорога: "+Math.round(Math.hypot(a.x()-b.x(),a.z()-b.z()))+" бл",NamedTextColor.GRAY));
+        } else if (s.kind()==Spec.Kind.LIGHT && !s.destination().isEmpty()) {
+            var a=Templates.Point.read(s.destination());
+            lines.add(line("Радіус біля дзвона: "+a.radius()+" бл."
+                +(lighting!=null?" · крок ≥ "+lighting.spacing()+" бл.":""),NamedTextColor.GRAY));
         } else if (!s.destination().isEmpty())
             lines.add(line("Куди: "+Templates.Point.read(s.destination()).label(),NamedTextColor.GRAY));
         lines.add(o.state().equals("OPEN")
@@ -2004,6 +2031,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         if(s.itemSubmission() || s.kind()==Spec.Kind.DELIVER || s.kind()==Spec.Kind.CRAFT || s.kind()==Spec.Kind.FISH)
             return Component.translatable(Templates.material(s.itemKey()).translationKey());
         if(s.kind()==Spec.Kind.HUNT) return Component.translatable(EntityType.valueOf(s.target()).translationKey());
+        if(s.kind()==Spec.Kind.LIGHT) return Component.text("точок освітлення (смолоскип / ліхтар)");
         if(s.kind()==Spec.Kind.EXPLORE && s.destination().isEmpty()) {
             if (BiomeNames.hasKnownUk(s.target())) return Component.text(BiomeNames.labelUk(s.target()));
             return Component.translatable("biome."+s.target().replace(':','.'));
@@ -2159,6 +2187,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
         var site=building.site();
         var lines=new ArrayList<Component>();
         lines.add(line("Будуємо: "+project.title(),NamedTextColor.WHITE));
+        lines.add(costEstimate(project.stages()));
         if (site.done()) {
             lines.add(line("Збудовано",NamedTextColor.GREEN));
             if (project.stockBonusPercent()>0) lines.add(line("Село тримає на "+project.stockBonusPercent()+"% більше запасів",NamedTextColor.GRAY));
@@ -2196,6 +2225,7 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                 boolean done=i<site.stage(), current=i==site.stage();
                 var lines=new ArrayList<Component>();
                 lines.add(line("Етап "+(i+1)+" · "+project.stages().get(i).title(),NamedTextColor.WHITE));
+                lines.add(costEstimate(List.of(project.stages().get(i))));
                 lines.add(done ? line("Завершено, матеріали витрачено",NamedTextColor.GREEN)
                     : current && !building.queued() ? line("Збираємо матеріали",NamedTextColor.YELLOW) : line("Попереду",NamedTextColor.GRAY));
                 project.stages().get(i).needs().forEach((item,n)->lines.add(line("",NamedTextColor.GRAY).append(Items.count(item,n))));
@@ -2500,13 +2530,28 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
     }
     private record Sampled(boolean first,OrderStore.Rank reached) {}
 
+    private Component costEstimate(Iterable<Project.Stage> stages) {
+        long units=itemValues.estimate(stages);
+        if (units<0) {
+            var missing=itemValues.missing(stages);
+            return line("Кошторис неповний · немає ціни для: "+String.join(", ",missing),NamedTextColor.YELLOW);
+        }
+        return line("Кошторис · "+units+" од. (~"+itemValues.emeraldEquivalent(units)+" смарагдів)",NamedTextColor.GRAY);
+    }
+
     private record Counter(Map<String,Long> pending,Map<String,Services.Condition> conditions,
-                           boolean village,OrderStore.WatchDuty duty,boolean openContract) {}
+                           boolean village,OrderStore.WatchDuty duty,boolean openContract,
+                           OrderStore.Order lamps,List<OrderStore.LightPoint> lightPoints) {}
     private void goods(Player p,String pool) {
         String actor=actor(p);
         wake(p,pool);
-        runRead(p,()->new Counter(store.pendingWork(pool,actor),services.conditions(store,engine,pool),
-            store.villageTrade(pool)!=null,services.guard()==null?null:store.watchDuty(pool),store.openContract(pool,actor)>0),counter->{
+        runRead(p,()->{
+            var lamps=lighting==null?null:store.lightingOrder(pool);
+            var points=lamps==null?List.<OrderStore.LightPoint>of():store.lightingPlaces(pool);
+            return new Counter(store.pendingWork(pool,actor),services.conditions(store,engine,pool),
+                store.villageTrade(pool)!=null,services.guard()==null?null:store.watchDuty(pool),
+                store.openContract(pool,actor)>0,lamps,points);
+        },counter->{
             if (!p.isOnline()) return;
             var menu=new OrdersMenu("Послуги села",27);
             for (int i=0;i<services.goods().size();i++) {
@@ -2536,10 +2581,89 @@ public final class OrdersModule implements Listener, CommandExecutor, TabComplet
                     :duty.until()==0?()->settlementFund(p,pool,0):null;
                 menu.button(20,Material.SHIELD,"Сільська варта",watchLines(duty,duty==null ? null : watchTrouble(pool)),watchAction);
             }
+            if (counter.village() && lighting!=null) lightingButton(p,pool,menu,counter.lamps(),counter.lightPoints());
             menu.button(22,Material.OAK_SIGN,"До дошки",List.of(),()->list(p,0,pool));
             menu.open(p);
         });
     }
+    private void lightingButton(Player p,String pool,OrdersMenu menu,OrderStore.Order order,List<OrderStore.LightPoint> points) {
+        if (order!=null && order.state().equals("COMPLETED")) {
+            int checked=0, standing=0;
+            for (var pt:points) {
+                World world=Bukkit.getWorld(pt.world());
+                if (world==null || !world.isChunkLoaded(pt.x()>>4,pt.z()>>4)) continue;
+                checked++;
+                if (Lighting.isLightBlock(world.getBlockAt(pt.x(),pt.y(),pt.z()).getType())) standing++;
+            }
+            int total=Math.max(points.size(),order.spec().goal());
+            List<String> lore;
+            if (checked==0) {
+                lore=List.of("Контракт завершено ("+total+" точок)");
+            } else if (standing<checked) {
+                lore=List.of("Вціліло точок · "+standing+"/"+total+" (частину знято)",
+                    "Постав світло на темні ділянки вулиць");
+            } else {
+                lore=List.of("Ліхтарів на місці · "+standing+"/"+total,
+                    "Освітлені шляхи стримують нічний спавн біля дзвона");
+            }
+            menu.button(21,Material.LANTERN,"Село освітлено",lore,null);
+            return;
+        }
+        if (order!=null) {
+            menu.button(21,Material.LANTERN,"Освітити село",
+                List.of("Поступ · "+order.done()+"/"+order.spec().goal(),"Натисни, щоб відкрити картку контракту"),
+                ()->details(p,order.id(),pool));
+            return;
+        }
+        menu.button(21,Material.LANTERN,"Освітити село",
+            List.of(lighting.places()+" точок · еквівалент "+lighting.emeralds()+" смарагдів із фонду",
+                "Дешевша альтернатива найму голема",
+                "Став смолоскипи або ліхтарі біля доріг",
+                "Натисни, щоб відкрити контракт"),()->{
+            var bell=villageBells.get(pool);
+            if (bell==null) {
+                p.sendMessage("Спочатку відкрий дошку через дзвін цього села.");
+                return;
+            }
+            var area=new Templates.Point(bell.world(),bell.x(),bell.y(),bell.z(),lighting.radius());
+            if (!area.contains(p.getLocation())) {
+                p.sendMessage("Відкрий дошку біля дзвона цього села.");
+                return;
+            }
+            run(p,()->store.publishLighting(pool,lighting,area.encode(),itemValues),id->details(p,id,pool));
+        });
+    }
+
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void onLightPlaced(org.bukkit.event.block.BlockPlaceEvent event) {
+        if (lighting==null || !event.canBuild()) return;
+        var p=event.getPlayer();
+        var order=tracking.get(p.getUniqueId());
+        if (order==null || order.spec().kind()!=Spec.Kind.LIGHT || !open(order)) return;
+        var block=event.getBlockPlaced();
+        if (!Lighting.isLightBlock(block.getType())) return;
+        if (!Templates.Point.read(order.spec().destination()).contains(block.getLocation())) return;
+        int highest=block.getWorld().getHighestBlockYAt(block.getX(),block.getZ(),HeightMap.MOTION_BLOCKING_NO_LEAVES);
+        if (block.getLightFromSky()<8 && block.getY()<highest-1) return;
+        String actor=actor(p),world=block.getWorld().getName();
+        int x=block.getX(),y=block.getY(),z=block.getZ();
+        run(p,()->store.lightPlace(order.id(),actor,world,x,y,z,lighting.spacing()),res->{
+            if (res.added()==0) {
+                p.sendMessage(Component.text("Це світло надто близько до вже зарахованої точки (крок ≥ "
+                    +lighting.spacing()+" бл.).",NamedTextColor.YELLOW));
+            } else if (res.completed()) {
+                tracking.remove(p.getUniqueId());
+                p.playSound(p.getLocation(),Sound.ENTITY_PLAYER_LEVELUP,0.7f,1.2f);
+                p.sendMessage(Component.text("Село освітлено ("+res.done()+"/"+res.goal()
+                    +")! Нагорода на «Моєму рахунку».",NamedTextColor.GREEN));
+            } else {
+                p.playSound(p.getLocation(),Sound.BLOCK_LANTERN_PLACE,0.8f,1.0f);
+                p.sendMessage(Component.text("Зараховано точку освітлення ("+res.done()+"/"+res.goal()+").",
+                    NamedTextColor.GREEN));
+            }
+        });
+    }
+
     private static List<String> watchLines(OrderStore.WatchDuty duty,String trouble) {
         if (duty==null) return List.of("Вартовий голем захищає селян від нальотчиків", "Село видає хліб на кожну зміну", "Натисни, щоб переглянути умови найму");
         long left=duty.until()-Instant.now().getEpochSecond();

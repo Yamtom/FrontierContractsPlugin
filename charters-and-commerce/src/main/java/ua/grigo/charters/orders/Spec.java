@@ -10,7 +10,7 @@ record Spec(String title, Kind kind, String target, String origin, String destin
          String reward, int amount, int hours) {
         this(title,kind,target,origin,destination,goal,reward,amount,hours,false);
     }
-    enum Kind { SUPPLY, CRAFT, DELIVER, EXPLORE, HUNT, FISH }
+    enum Kind { SUPPLY, CRAFT, DELIVER, EXPLORE, HUNT, FISH, LIGHT }
     boolean itemSubmission() { return kind == Kind.SUPPLY || kind == Kind.CRAFT || target.startsWith("ITEM:"); }
     String itemKey() { return target.startsWith("ITEM:") ? target.substring(5) : target; }
     Spec resized(String title,int goal,String reward,int amount,int hours) {
