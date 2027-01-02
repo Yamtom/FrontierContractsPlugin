@@ -195,7 +195,11 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
      * Gives a jobless villager a profession that stays without a workstation. New stock still needs the workstation,
      * and putting one down remains the free way to the same job.
      */
-    record Contract(int emeralds) {
+    record Contract(int emeralds,String requiresProject) {
+        Contract(int emeralds) { this(emeralds,""); }
+        Contract {
+            requiresProject=requiresProject==null?"":requiresProject.trim().toLowerCase(java.util.Locale.ROOT);
+        }
         record Job(String profession,String workstation) {}
         static final List<Job> JOBS=List.of(
             new Job("farmer","COMPOSTER"),new Job("fisherman","BARREL"),new Job("shepherd","LOOM"),
@@ -238,6 +242,9 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
     record Sample(boolean first,Book replaces) {}
     /** Refuses before anything is taken. */
     Sample checkSample(OrderStore store,String pool,Book book) throws SQLException {
+        return checkSample(store,pool,book,Project.NONE);
+    }
+    Sample checkSample(OrderStore store,String pool,Book book,Project project) throws SQLException {
         settlement(store,pool);
         require(!book.copy(),"Копія зі Скрипторію не може бути зразком.");
         var biome=store.villageTrade(pool);
@@ -253,7 +260,8 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
         if (entry!=null && entry.copiesLeft()>0)
             throw new IllegalArgumentException("Ця книга вже є в каталозі. Залишилося копій: "+entry.copiesLeft()+".");
         Book replaces=null;
-        if (store.booksInUse(pool)>=scriptorium.slots()) {
+        int maxSlots=scriptorium.slots()+store.extraScriptoriumSlotsFor(pool,project);
+        if (store.booksInUse(pool)>=maxSlots) {
             replaces=store.idleBook(pool,scriptorium.idleSeconds());
             require(replaces!=null,"У каталозі немає місця. Воно звільниться, коли в якоїсь книги закінчаться копії або її "
                 +"довго ніхто не замовлятиме.");
@@ -262,7 +270,10 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
     }
     /** The sample stays in the catalog. Its first discoverer gets a copy back and is remembered by the settlement. */
     boolean giveSample(OrderStore store,String pool,String actor,String name,Book book,int anvilCost) throws SQLException {
-        var sample=checkSample(store,pool,book);
+        return giveSample(store,pool,actor,name,book,anvilCost,Project.NONE);
+    }
+    boolean giveSample(OrderStore store,String pool,String actor,String name,Book book,int anvilCost,Project project) throws SQLException {
+        var sample=checkSample(store,pool,book,project);
         boolean first=sample.first();
         var biome=store.villageTrade(pool);
         if (sample.replaces()!=null) store.withdraw(pool,sample.replaces());
@@ -281,10 +292,16 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
             "Сьогодні тут більше копій для тебе не зроблять. Повернися пізніше.");
     }
     long orderCopy(OrderStore store,String pool,String actor,Book book,int anvilCost) throws SQLException {
+        return orderCopy(store,pool,actor,book,anvilCost,HaulConfig.NONE);
+    }
+    long orderCopy(OrderStore store,String pool,String actor,Book book,int anvilCost,HaulConfig haul) throws SQLException {
         checkCopy(store,pool,actor,book);
         var biome=store.villageTrade(pool);
+        boolean established=haul!=null && haul.enabled() && store.hasAnyEstablishedRoute(pool,haul.establishedThreshold());
+        int fee=haul==null ? scriptorium.emeralds(book,anvilCost,biome)
+            : haul.discountedServicePrice(scriptorium.emeralds(book,anvilCost,biome),established);
         return store.startTranscription(null,pool,actor,book.enchantment(),book.level(),scriptorium.materials(),
-            EMERALD,scriptorium.emeralds(book,anvilCost,biome),scriptorium.secondsFor(biome,book)).id();
+            EMERALD,fee,scriptorium.secondsFor(biome,book)).id();
     }
 
     /** What the services of a settlement are judged by. calm: the goals if nothing special were going on. */
@@ -336,7 +353,7 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
 
     /** The stock does not move where a settlement rests, so it is watched only while a change waits there to be told. */
     void watch(OrderStore store,OrderEngine engine,String shared) throws SQLException {
-        if (guard!=null) store.upkeepWatch(guard,news==null?0:news.audienceSeconds());
+        if (guard!=null) store.upkeepWatch(guard,news==null?0:news.audienceSeconds(),engine==null?Project.NONE:engine.project());
         if (news==null) return;
         var unsettled=store.unsettledServices();
         for (String pool:store.settlements())

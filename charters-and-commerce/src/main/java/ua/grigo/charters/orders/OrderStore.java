@@ -149,6 +149,9 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_income(pool TEXT PRIMARY KEY,last INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS cargo_deadline(order_id INTEGER,actor TEXT,until INTEGER NOT NULL,PRIMARY KEY(order_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS village_delivery(order_id INTEGER PRIMARY KEY REFERENCES orders,mode INTEGER NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS trade_routes(order_id INTEGER PRIMARY KEY REFERENCES village_delivery(order_id),source TEXT NOT NULL)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS trade_routes_source ON trade_routes(source)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS village_forges(pool TEXT PRIMARY KEY)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS personal(order_id INTEGER PRIMARY KEY REFERENCES orders,owner TEXT NOT NULL,pool TEXT NOT NULL,special INTEGER NOT NULL,created INTEGER NOT NULL)");
             if (number("SELECT count(*) FROM pragma_table_info('orders') WHERE name='reason'")==0)
                 s.executeUpdate("ALTER TABLE orders ADD COLUMN reason TEXT NOT NULL DEFAULT ''");
@@ -220,7 +223,7 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_actor ON transcription_jobs(actor,claimed_at)");
             s.executeUpdate("CREATE INDEX IF NOT EXISTS transcription_pool ON transcription_jobs(pool,job_id)");
             // Version 5 allowed fewer kinds of entries, and SQLite cannot change a CHECK in place.
-            boolean widen=number("SELECT count(*) FROM sqlite_master WHERE name='economy_journal' AND sql NOT LIKE '%SERVICE_CREDIT%'")>0;
+            boolean widen=number("SELECT count(*) FROM sqlite_master WHERE name='economy_journal' AND sql NOT LIKE '%TRADE_CARGO%'")>0;
             if (widen) s.executeUpdate("ALTER TABLE economy_journal RENAME TO economy_journal_v5");
             s.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS economy_journal(
@@ -231,7 +234,7 @@ final class OrderStore implements AutoCloseable {
                     kind TEXT NOT NULL CHECK(kind IN (
                         'SINK','CONSUMPTION','WORKSHOP_DEBIT','WORKSHOP_CREDIT',
                         'TRANSCRIPTION_COST','PROJECT_CONSUME',
-                        'TRANSCRIPTION_CREDIT','SERVICE_DEBIT','SERVICE_CREDIT'
+                        'TRANSCRIPTION_CREDIT','SERVICE_DEBIT','SERVICE_CREDIT','TRADE_CARGO'
                     )),
                     ref_id INTEGER NOT NULL DEFAULT 0,
                     item TEXT NOT NULL,
@@ -338,6 +341,12 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_rounds(round_id INTEGER PRIMARY KEY,variant TEXT NOT NULL,started_at INTEGER NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_players(round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(round_id,actor))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS playtest_visits(id INTEGER PRIMARY KEY,round_id INTEGER NOT NULL REFERENCES playtest_rounds,actor TEXT NOT NULL,pool TEXT NOT NULL,utc INTEGER NOT NULL)");
+            // 0.4.0 non-destructive extensions: established trade routes, world milestones, material mix, fortification cycles, route cooldowns.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS established_routes(pair_key TEXT PRIMARY KEY,completed INTEGER NOT NULL DEFAULT 0,last_completed_at INTEGER NOT NULL DEFAULT 0)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS world_milestones(milestone TEXT PRIMARY KEY,unlocked_at INTEGER NOT NULL,unlocked_by TEXT NOT NULL DEFAULT '')");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS project_material_mix(project_id INTEGER NOT NULL,group_key TEXT NOT NULL,material TEXT NOT NULL,qty INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(project_id,group_key,material))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS fortification_cycles(pool TEXT NOT NULL,kind TEXT NOT NULL,cycles INTEGER NOT NULL DEFAULT 0,last_completed_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(pool,kind))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS route_cooldowns(source TEXT NOT NULL,destination TEXT NOT NULL,item TEXT NOT NULL,last_published_at INTEGER NOT NULL,PRIMARY KEY(source,destination,item))");
             s.execute("PRAGMA user_version=8");
             db.commit();
             db.setAutoCommit(true);
@@ -456,7 +465,11 @@ final class OrderStore implements AutoCloseable {
             SELECT coalesce(sum(produced),0) FROM workshop_batches
             WHERE pool=? AND output=? AND completed_at IS NULL
             """,pool,item);
-        return quantity(fund(pool),item)+incoming+inProduction;
+        long returnable=number("""
+            SELECT coalesce(sum(o.goal-o.done),0) FROM trade_routes r JOIN orders o ON o.id=r.order_id
+            WHERE r.source=? AND o.target=? AND o.state='OPEN'
+            """,pool,item);
+        return quantity(fund(pool),item)+incoming+inProduction+returnable;
     }
     long lastRotationOrder(String pool,String template) throws SQLException {
         return number("SELECT coalesce(max(order_id),0) FROM rotating_orders WHERE pool=? AND template=?",pool,template);
@@ -608,6 +621,12 @@ final class OrderStore implements AutoCloseable {
         return query("SELECT profile FROM village_trade WHERE pool=?",r->VillageTrade.valueOf(r.getString(1)),pool)
             .stream().findFirst().orElse(null);
     }
+    boolean hasForge(String pool) throws SQLException {
+        return number("SELECT count(*) FROM village_forges WHERE pool=?",pool)>0;
+    }
+    void registerForge(String pool) throws SQLException {
+        if (update("INSERT OR IGNORE INTO village_forges VALUES(?)",pool)==1) stir(pool);
+    }
     String villageName(String pool) throws SQLException {
         return query("SELECT name FROM village_names WHERE pool=?",r->r.getString(1),pool)
             .stream().findFirst().orElse(null);
@@ -685,7 +704,7 @@ final class OrderStore implements AutoCloseable {
     }
 
     enum JournalKind { SINK, CONSUMPTION, WORKSHOP_DEBIT, WORKSHOP_CREDIT, TRANSCRIPTION_COST, PROJECT_CONSUME,
-        TRANSCRIPTION_CREDIT, SERVICE_DEBIT, SERVICE_CREDIT }
+        TRANSCRIPTION_CREDIT, SERVICE_DEBIT, SERVICE_CREDIT, TRADE_CARGO }
     record JournalEntry(long id, String idempotencyKey, String pool, String actor, JournalKind kind,
                         long refId, String item, long delta, String reason, long utc) {}
     record TranscriptionJob(long id, String idempotencyKey, String pool, String actor, String enchantmentKey,
@@ -1047,6 +1066,9 @@ final class OrderStore implements AutoCloseable {
     }
     /** Called on the SQLite writer inside the rotation transaction. Only free stock can be consumed. */
     void startBatch(String pool,OrderRotation.Recipe recipe,long seconds) throws SQLException {
+        startBatch(pool,recipe,seconds,Map.of());
+    }
+    void startBatch(String pool,OrderRotation.Recipe recipe,long seconds,Map<String,Integer> extraInputs) throws SQLException {
         long started=now();
         int inserted=update("""
             INSERT INTO workshop_batches(pool,recipe,input,consumed,output,produced,started_at,ready_at)
@@ -1058,6 +1080,11 @@ final class OrderStore implements AutoCloseable {
             long batchId=number("SELECT last_insert_rowid()");
             debit(fund(pool),recipe.input(),recipe.consumed());
             appendJournal("wb:debit:"+batchId,pool,"",JournalKind.WORKSHOP_DEBIT,batchId,recipe.input(),-recipe.consumed(),recipe.id());
+            for (var input:extraInputs.entrySet()) {
+                debit(fund(pool),input.getKey(),input.getValue());
+                appendJournal("wb:debit:"+batchId+":"+input.getKey(),pool,"",JournalKind.WORKSHOP_DEBIT,batchId,
+                    input.getKey(),-input.getValue(),recipe.id());
+            }
             update("""
                 INSERT OR IGNORE INTO workshop_notices(batch_id,actor)
                 SELECT ?,actor FROM workshop_contributors WHERE pool=? AND item=?
@@ -1091,6 +1118,9 @@ final class OrderStore implements AutoCloseable {
         for (var row:wallet(fund(old))) credit(fund(pool),row.item(),row.quantity());
         update("DELETE FROM balance WHERE owner=?",fund(old));
         update("UPDATE orders SET pool=? WHERE pool=?",pool,old);
+        update("UPDATE trade_routes SET source=? WHERE source=?",pool,old);
+        update("INSERT OR IGNORE INTO village_forges SELECT ? FROM village_forges WHERE pool=?",pool,old);
+        update("DELETE FROM village_forges WHERE pool=?",old);
         update("UPDATE ledger SET settlement_id=? WHERE settlement_id=?",pool,old);
         update("UPDATE rotating_orders SET pool=? WHERE pool=?",pool,old);
         update("UPDATE personal SET pool=? WHERE pool=?",pool,old);
@@ -1373,14 +1403,20 @@ final class OrderStore implements AutoCloseable {
 
     /** Pays at most the new shift, even if several periods passed while the server was down. */
     void upkeepWatch(Services.Watch guard,long audience) throws SQLException {
+        upkeepWatch(guard,audience,Project.NONE);
+    }
+
+    void upkeepWatch(Services.Watch guard,long audience,Project project) throws SQLException {
         long time=now();
         for (var duty:query("""
             SELECT w.pool,w.sponsor,w.paid_until
             FROM village_watch w LEFT JOIN balance b ON b.owner='fund/'||w.pool AND b.item=?
-            WHERE w.paid_until<=? AND (w.paid_until>0 OR b.n>=?)
-            """,OrderStore::watchDuty,Services.Watch.FOOD,time,guard.bread())) {
-            boolean supplied=quantity(fund(duty.pool()),Services.Watch.FOOD)>=guard.bread();
-            if (supplied) supplyWatch(duty.pool(),guard);
+            WHERE w.paid_until<=? AND (w.paid_until>0 OR b.n>=1)
+            """,OrderStore::watchDuty,Services.Watch.FOOD,time)) {
+            int cost=watchBreadCost(duty.pool(),guard,project);
+            if (duty.until()==0 && quantity(fund(duty.pool()),Services.Watch.FOOD)<cost) continue;
+            boolean supplied=quantity(fund(duty.pool()),Services.Watch.FOOD)>=cost;
+            if (supplied) supplyWatch(duty.pool(),cost);
             update("UPDATE village_watch SET paid_until=? WHERE pool=?",supplied?time+guard.seconds():0,duty.pool());
             var event=!supplied?Services.Watch.Event.PAUSED
                 :duty.until()==0?Services.Watch.Event.RESUMED:Services.Watch.Event.SUPPLIED;
@@ -1388,9 +1424,26 @@ final class OrderStore implements AutoCloseable {
         }
     }
 
+    int watchBreadCost(String pool,Services.Watch guard,Project project) throws SQLException {
+        int base=guard.bread();
+        if (project==null || base<=1) return base;
+        int discount=0;
+        for (String kind:project.allKinds()) {
+            var plan=project.of(kind);
+            if (plan==null || plan.watchBreadDiscountPercent()<=0) continue;
+            if (hasCompletedProject(pool,kind)) discount+=plan.watchBreadDiscountPercent();
+        }
+        discount=Math.clamp(discount,0,80);
+        return discount==0?base:Math.max(1,(int)Math.round(base*(100-discount)/100.0));
+    }
+
     private void supplyWatch(String pool,Services.Watch guard) throws SQLException {
-        debit(fund(pool),Services.Watch.FOOD,guard.bread());
-        appendJournal(null,pool,"",JournalKind.CONSUMPTION,0,Services.Watch.FOOD,-guard.bread(),"watch_shift");
+        supplyWatch(pool,guard.bread());
+    }
+
+    private void supplyWatch(String pool,int bread) throws SQLException {
+        debit(fund(pool),Services.Watch.FOOD,bread);
+        appendJournal(null,pool,"",JournalKind.CONSUMPTION,0,Services.Watch.FOOD,-bread,"watch_shift");
     }
 
     private void tellWatch(String pool,String sponsor,Services.Watch.Event event,long audience) throws SQLException {
@@ -1755,6 +1808,189 @@ final class OrderStore implements AutoCloseable {
             update("INSERT INTO village_delivery VALUES(?,?)",id,s.team()?2:1);
         return id;
     }
+
+    long publishRoute(String source,String destination,Spec spec,int capacity) throws SQLException {
+        require(!source.equals(destination) && spec.kind()==Spec.Kind.DELIVER
+            && villageTrade(source)!=null && villageTrade(destination)!=null,"Потрібні два різні села.");
+        var room=room(destination,spec.itemKey(),capacity);
+        require(spec.goal()<=room.free(),room.refusal());
+        debit(fund(source),spec.itemKey(),spec.goal());
+        debit(fund(destination),spec.reward(),spec.amount());
+        long id=insert(destination,spec);
+        update("INSERT INTO village_delivery VALUES(?,?)",id,spec.team()?2:1);
+        update("INSERT INTO trade_routes VALUES(?,?)",id,source);
+        appendJournal("trade:load:"+id,source,"",JournalKind.TRADE_CARGO,id,spec.itemKey(),-spec.goal(),destination);
+        return id;
+    }
+
+    String routeSource(long orderId) throws SQLException {
+        return query("SELECT source FROM trade_routes WHERE order_id=?",r->r.getString(1),orderId)
+            .stream().findFirst().orElse(null);
+    }
+
+    long activeRoutes(String destination) throws SQLException {
+        return number("""
+            SELECT count(*) FROM trade_routes r JOIN orders o ON o.id=r.order_id
+            WHERE o.pool=? AND o.state='OPEN'
+            """,destination);
+    }
+
+    boolean hasActiveRoute(String destination,String item) throws SQLException {
+        return number("""
+            SELECT EXISTS(SELECT 1 FROM trade_routes r JOIN orders o ON o.id=r.order_id
+            WHERE o.pool=? AND o.target=? AND o.state='OPEN')
+            """,destination,item)!=0;
+    }
+
+    boolean hasActiveRouteBetween(String poolA,String poolB,String item) throws SQLException {
+        return number("""
+            SELECT EXISTS(SELECT 1 FROM trade_routes r JOIN orders o ON o.id=r.order_id
+            WHERE o.state='OPEN' AND o.target=? AND ((r.source=? AND o.pool=?) OR (r.source=? AND o.pool=?)))
+            """,item,poolA,poolB,poolB,poolA)!=0;
+    }
+
+    record RouteStanding(String pairKey,int completed,long lastCompletedAt) {
+        boolean established(int threshold) { return completed>=threshold; }
+    }
+
+    record Milestone(String key,long unlockedAt,String unlockedBy) {}
+
+    void recordCompletedRoute(String poolA,String poolB) throws SQLException {
+        if (poolA==null || poolB==null || poolA.equals(poolB)) return;
+        String pair=HaulConfig.pairKey(poolA,poolB);
+        update("""
+            INSERT INTO established_routes(pair_key,completed,last_completed_at) VALUES(?,1,?)
+            ON CONFLICT(pair_key) DO UPDATE SET completed=completed+1,last_completed_at=excluded.last_completed_at
+            """,pair,now());
+    }
+
+    int routeCompletions(String poolA,String poolB) throws SQLException {
+        if (poolA==null || poolB==null || poolA.equals(poolB)) return 0;
+        return (int)number("SELECT coalesce(max(completed),0) FROM established_routes WHERE pair_key=?",
+            HaulConfig.pairKey(poolA,poolB));
+    }
+
+    boolean isEstablishedRoute(String poolA,String poolB,int threshold) throws SQLException {
+        return threshold>0 && routeCompletions(poolA,poolB)>=threshold;
+    }
+
+    boolean hasAnyEstablishedRoute(String pool,int threshold) throws SQLException {
+        if (pool==null || threshold<=0) return false;
+        return number("""
+            SELECT EXISTS(SELECT 1 FROM established_routes
+            WHERE completed>=? AND (pair_key LIKE ? OR pair_key LIKE ?))
+            """,threshold,pool+"|%", "%|"+pool)!=0;
+    }
+
+    List<RouteStanding> establishedRoutes(int threshold) throws SQLException {
+        return query("SELECT pair_key,completed,last_completed_at FROM established_routes WHERE completed>=? ORDER BY completed DESC,pair_key",
+            r->new RouteStanding(r.getString(1),r.getInt(2),r.getLong(3)),Math.max(1,threshold));
+    }
+
+    long lastRoutePublished(String source,String destination,String item) throws SQLException {
+        return number("SELECT coalesce(max(last_published_at),0) FROM route_cooldowns WHERE source=? AND destination=? AND item=?",
+            source,destination,item);
+    }
+
+    void markRoutePublished(String source,String destination,String item) throws SQLException {
+        update("""
+            INSERT INTO route_cooldowns(source,destination,item,last_published_at) VALUES(?,?,?,?)
+            ON CONFLICT(source,destination,item) DO UPDATE SET last_published_at=excluded.last_published_at
+            """,source,destination,item,now());
+    }
+
+    boolean unlockMilestone(String key,String actor) throws SQLException {
+        if (key==null || key.isBlank()) return false;
+        String who=actor==null?"":actor;
+        return update("INSERT OR IGNORE INTO world_milestones(milestone,unlocked_at,unlocked_by) VALUES(?,?,?)",
+            key.trim(),now(),who)==1;
+    }
+
+    boolean hasMilestone(String key) throws SQLException {
+        if (key==null || key.isBlank()) return false;
+        return number("SELECT EXISTS(SELECT 1 FROM world_milestones WHERE milestone=?)",key.trim())!=0;
+    }
+
+    Milestone milestone(String key) throws SQLException {
+        if (key==null || key.isBlank()) return null;
+        return query("SELECT milestone,unlocked_at,unlocked_by FROM world_milestones WHERE milestone=?",
+            r->new Milestone(r.getString(1),r.getLong(2),r.getString(3)),key.trim()).stream().findFirst().orElse(null);
+    }
+
+    boolean hasCompletedProject(String pool,String kind) throws SQLException {
+        if (pool==null || kind==null || kind.isBlank()) return false;
+        var site=project(pool,kind);
+        if (site!=null && site.done()) return true;
+        return completedProjectCycles(pool,kind)>0;
+    }
+
+    int completedProjectCycles(String pool,String kind) throws SQLException {
+        if (pool==null || kind==null) return 0;
+        return (int)number("SELECT coalesce(max(cycles),0) FROM fortification_cycles WHERE pool=? AND kind=?",pool,kind);
+    }
+
+    void resetRepeatableProject(Site site) throws SQLException {
+        if (site==null) return;
+        update("""
+            INSERT INTO fortification_cycles(pool,kind,cycles,last_completed_at) VALUES(?,?,1,?)
+            ON CONFLICT(pool,kind) DO UPDATE SET cycles=cycles+1,last_completed_at=excluded.last_completed_at
+            """,site.pool(),site.kind(),now());
+        update("UPDATE projects SET stage=0,completed_at=NULL WHERE project_id=?",site.id());
+        update("DELETE FROM balance WHERE owner=?",reserve(site.id()));
+    }
+
+    void recordProjectMaterial(long projectId,String groupKey,String material,long qty) throws SQLException {
+        if (projectId<=0 || qty<=0 || material==null || material.isBlank()) return;
+        String grp=groupKey==null?"":MaterialGroups.normalizeKey(groupKey);
+        String mat=MaterialGroups.normalizeKey(material);
+        update("""
+            INSERT INTO project_material_mix(project_id,group_key,material,qty) VALUES(?,?,?,?)
+            ON CONFLICT(project_id,group_key,material) DO UPDATE SET qty=qty+excluded.qty
+            """,projectId,grp,mat,qty);
+    }
+
+    Map<String,Map<String,Long>> projectMaterialMix(long projectId) throws SQLException {
+        var result=new HashMap<String,Map<String,Long>>();
+        for (var row:query("SELECT group_key,material,qty FROM project_material_mix WHERE project_id=? ORDER BY qty DESC",
+            r->new Object[]{r.getString(1),r.getString(2),r.getLong(3)},projectId)) {
+            result.computeIfAbsent((String)row[0],k->new java.util.LinkedHashMap<>())
+                .put((String)row[1],(Long)row[2]);
+        }
+        return result;
+    }
+
+    int villageRaidDiscount(String pool,Project project) throws SQLException {
+        if (pool==null || project==null) return 0;
+        int discount=0;
+        for (String kind:project.allKinds()) {
+            var plan=project.of(kind);
+            if (plan==null || plan.raidReductionPercent()<=0) continue;
+            if (hasCompletedProject(pool,kind)) discount+=plan.raidReductionPercent();
+        }
+        return Math.clamp(discount,0,80);
+    }
+
+    int extraRouteSlotsFor(String pool,Project project) throws SQLException {
+        if (pool==null || project==null) return 0;
+        int extra=0;
+        for (String kind:project.allKinds()) {
+            var plan=project.of(kind);
+            if (plan==null || plan.extraRouteSlots()<=0) continue;
+            if (hasCompletedProject(pool,kind)) extra+=plan.extraRouteSlots();
+        }
+        return extra;
+    }
+
+    int extraScriptoriumSlotsFor(String pool,Project project) throws SQLException {
+        if (pool==null || project==null) return 0;
+        int extra=0;
+        for (String kind:project.allKinds()) {
+            var plan=project.of(kind);
+            if (plan==null || plan.extraScriptoriumSlots()<=0) continue;
+            if (hasCompletedProject(pool,kind)) extra+=plan.extraScriptoriumSlots();
+        }
+        return extra;
+    }
     record LightPoint(String world,int x,int y,int z) {}
     record LightResult(int added,boolean completed,int done,int goal) {}
 
@@ -1821,7 +2057,11 @@ final class OrderStore implements AutoCloseable {
     }
     List<Order> board(int page, String pool) throws SQLException {
         if (pool == null || pool.isEmpty()) return board(page);
-        return query("SELECT * FROM orders WHERE state='OPEN' AND ends>? AND pool=? AND id NOT IN (SELECT order_id FROM personal) ORDER BY id LIMIT 28 OFFSET ?",this::row,now(),pool,27L*page);
+        return query("""
+            SELECT * FROM orders WHERE state='OPEN' AND ends>?
+            AND (pool=? OR id IN (SELECT order_id FROM trade_routes WHERE source=?))
+            AND id NOT IN (SELECT order_id FROM personal) ORDER BY id LIMIT 28 OFFSET ?
+            """,this::row,now(),pool,pool,27L*page);
     }
     Order order(long id) throws SQLException {
         var list=query("SELECT * FROM orders WHERE id=?",this::row,id);
@@ -1923,6 +2163,9 @@ final class OrderStore implements AutoCloseable {
         return rows;
     }
     int contribute(long id,String actor,Spec.Kind kind,int requested) throws SQLException {
+        return contributeWithItem(id,actor,kind,requested,null,MaterialGroups.EMPTY);
+    }
+    int contributeWithItem(long id,String actor,Spec.Kind kind,int requested,String actualItem,MaterialGroups groups) throws SQLException {
         positive(requested);
         var o=open(id);
         require(o.spec.kind()==kind,"Тип замовлення змінився.");
@@ -1937,9 +2180,15 @@ final class OrderStore implements AutoCloseable {
             if (kind!=Spec.Kind.DELIVER || deliveryMode(id)==0)
                 require(n>=least,"Замало для нагороди: потрібно щонайменше "+least+".");
         }
+        String debitedItem=o.spec.itemKey();
         if (o.spec.itemSubmission()) {
             require(n==requested,"Оновіть кількість за залишком.");
-            debit(actor,o.spec.itemKey(),n);
+            if (actualItem!=null && !actualItem.isBlank()) {
+                var matcher=groups==null?MaterialGroups.EMPTY:groups;
+                require(matcher.matches(o.spec.itemKey(),actualItem),"Цей предмет не підходить до замовлення.");
+                debitedItem=MaterialGroups.normalizeKey(actualItem);
+            }
+            debit(actor,debitedItem,n);
         } else switch (kind) {
             case DELIVER -> {
                 long held=number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",id,actor);
@@ -1959,6 +2208,13 @@ final class OrderStore implements AutoCloseable {
         if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
             long project=number("SELECT coalesce(max(project_id),0) FROM project_orders WHERE order_id=?",id);
             credit(project==0 ? fund(o.pool) : reserve(project),o.spec.itemKey(),n);
+            if (project>0 && o.spec.itemSubmission()) {
+                recordProjectMaterial(project,o.spec.itemKey(),debitedItem,n);
+            }
+            if (kind==Spec.Kind.DELIVER) {
+                String source=routeSource(id);
+                if (source!=null) appendJournal(null,o.pool,actor,JournalKind.TRADE_CARGO,id,o.spec.itemKey(),n,source);
+            }
             if (project==0) update("""
                 INSERT OR IGNORE INTO workshop_contributors(pool,item,actor)
                 SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM settlement_funds WHERE pool=?)
@@ -2010,7 +2266,18 @@ final class OrderStore implements AutoCloseable {
         }
         // Nothing was reserved for a special request, so nothing goes back.
         if (!isSpecial(o.id)) credit(fund(o.pool),o.spec.reward(),o.spec.amount()-earned);
-        if (deliveryMode(o.id)>0) credit(fund(o.pool),o.spec.target(),o.spec.goal()-o.done);
+        if (deliveryMode(o.id)>0) {
+            String source=routeSource(o.id);
+            int left=o.spec.goal()-o.done;
+            credit(fund(source==null?o.pool:source),o.spec.target(),left);
+            if (source!=null && left>0) {
+                appendJournal("trade:return:"+o.id,source,"",JournalKind.TRADE_CARGO,o.id,o.spec.target(),left,state);
+                stir(source);
+            }
+            if (source!=null && "COMPLETED".equals(state)) {
+                recordCompletedRoute(source,o.pool);
+            }
+        }
         else for (var cargo:query("SELECT actor,n FROM cargo WHERE order_id=?",r->new Share(r.getString(1),r.getLong(2)),o.id))
             credit(cargo.actor,o.spec.target(),cargo.units);
         update("DELETE FROM cargo WHERE order_id=?",o.id);

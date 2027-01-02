@@ -1,6 +1,7 @@
 package ua.grigo.charters.orders;
 
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.Set;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -78,7 +79,19 @@ final class ProjectSitePlacer {
 
     /** Чи стоїть тут споруда, яку плагін колись узявся ставити. */
     static boolean stands(World world, int x, int y, int z, String kind) {
-        return world.getBlockAt(x, y, z).getType() == (Project.BAKERY.equals(kind) ? Material.SMOKER : Material.BARREL);
+        Material expected = switch (kind == null ? "" : kind) {
+            case Project.BAKERY -> Material.SMOKER;
+            case Project.TOWNHALL -> Material.BELL;
+            case Project.WALLS -> Material.COBBLESTONE_WALL;
+            case Project.WATCHTOWER -> Material.CAMPFIRE;
+            case Project.GATEHOUSE -> Material.OAK_FENCE_GATE;
+            case Project.SMITHY -> Material.ANVIL;
+            case Project.MILL -> Material.GRINDSTONE;
+            case Project.WAREHOUSE_QUAY -> Material.CHEST;
+            case Project.GRAND_ARCHIVE -> Material.LECTERN;
+            default -> Material.BARREL;
+        };
+        return world.getBlockAt(x, y, z).getType() == expected;
     }
 
     static Plot inspect(World world, int centerX, int centerZ, Set<BlockHistory.Spot> edited) {
@@ -168,11 +181,26 @@ final class ProjectSitePlacer {
     }
 
     static void placeLandmark(Location center, String kind) {
+        placeLandmark(center, kind, Map.of());
+    }
+
+    /**
+     * Builds a compact {@code 3×3} landmark representing the completed project. When players submitted
+     * mixed materials through material groups ({@code #LOGS}, {@code #WOOL}, {@code #STONE}, etc.),
+     * {@code materialMix} substitutes matching structural/canopy blocks proportionally.
+     */
+    static void placeLandmark(Location center, String kind, Map<String, Map<String, Long>> materialMix) {
         World world = center.getWorld();
         if (world == null) return;
         int cx = center.getBlockX();
         int y = center.getBlockY();
         int cz = center.getBlockZ();
+
+        Material stoneFloor = pickMat(materialMix, "#STONE", 0, 4, Material.STONE_BRICKS);
+        Material logPillar = pickMat(materialMix, "#LOGS", 0, 4, Material.OAK_LOG);
+        Material plankBlock = pickMat(materialMix, "#PLANKS", 0, 4, Material.OAK_PLANKS);
+        Material woolAccent = pickMat(materialMix, "#WOOL", 0, 2, Material.WHITE_WOOL);
+        Material copperTrim = pickMat(materialMix, "#COPPER_BLOCKS", 0, 2, Material.COPPER_BLOCK);
 
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
@@ -186,33 +214,120 @@ final class ProjectSitePlacer {
             }
         }
 
-        if (Project.BAKERY.equals(kind)) {
-            world.getBlockAt(cx, y - 1, cz).setType(Material.BRICKS, false);
-            world.getBlockAt(cx - 1, y - 1, cz - 1).setType(Material.BRICKS, false);
-            world.getBlockAt(cx + 1, y - 1, cz - 1).setType(Material.BRICKS, false);
-            world.getBlockAt(cx, y, cz - 1).setType(Material.BRICKS, false);
-            world.getBlockAt(cx, y + 1, cz - 1).setType(Material.BRICKS, false);
-            Block smoker = world.getBlockAt(cx, y, cz);
-            smoker.setType(Material.SMOKER, false);
-            if (smoker.getBlockData() instanceof Directional dir) {
-                dir.setFacing(BlockFace.SOUTH);
-                smoker.setBlockData(dir, false);
+        String k = kind == null ? Project.STOREHOUSE : kind;
+        switch (k) {
+            case Project.BAKERY -> {
+                world.getBlockAt(cx, y - 1, cz).setType(Material.BRICKS, false);
+                world.getBlockAt(cx - 1, y - 1, cz - 1).setType(Material.BRICKS, false);
+                world.getBlockAt(cx + 1, y - 1, cz - 1).setType(Material.BRICKS, false);
+                world.getBlockAt(cx, y, cz - 1).setType(Material.BRICKS, false);
+                world.getBlockAt(cx, y + 1, cz - 1).setType(Material.BRICKS, false);
+                Block smoker = world.getBlockAt(cx, y, cz);
+                smoker.setType(Material.SMOKER, false);
+                if (smoker.getBlockData() instanceof Directional dir) {
+                    dir.setFacing(BlockFace.SOUTH);
+                    smoker.setBlockData(dir, false);
+                }
+                world.getBlockAt(cx - 1, y, cz).setType(pickMat(materialMix, "#PLANKS", 0, 2, plankBlock), false);
+                world.getBlockAt(cx + 1, y, cz).setType(pickMat(materialMix, "#PLANKS", 1, 2, plankBlock), false);
+                world.getBlockAt(cx - 1, y + 1, cz).setType(Material.LANTERN, false);
+                world.getBlockAt(cx + 1, y, cz - 1).setType(Material.HAY_BLOCK, false);
             }
-            world.getBlockAt(cx - 1, y, cz).setType(Material.OAK_PLANKS, false);
-            world.getBlockAt(cx + 1, y, cz).setType(Material.OAK_PLANKS, false);
-            world.getBlockAt(cx - 1, y + 1, cz).setType(Material.LANTERN, false);
-            world.getBlockAt(cx + 1, y, cz - 1).setType(Material.HAY_BLOCK, false);
-        } else {
-            world.getBlockAt(cx, y - 1, cz).setType(Material.STONE_BRICKS, false);
-            world.getBlockAt(cx - 1, y, cz - 1).setType(Material.OAK_LOG, false);
-            world.getBlockAt(cx + 1, y, cz - 1).setType(Material.OAK_LOG, false);
-            world.getBlockAt(cx - 1, y, cz + 1).setType(Material.OAK_LOG, false);
-            world.getBlockAt(cx + 1, y, cz + 1).setType(Material.OAK_LOG, false);
-            world.getBlockAt(cx, y, cz).setType(Material.BARREL, false);
-            world.getBlockAt(cx, y, cz - 1).setType(Material.BARREL, false);
-            world.getBlockAt(cx - 1, y, cz).setType(Material.HAY_BLOCK, false);
-            world.getBlockAt(cx + 1, y, cz).setType(Material.HAY_BLOCK, false);
-            world.getBlockAt(cx, y + 1, cz).setType(Material.LANTERN, false);
+            case Project.TOWNHALL -> {
+                world.getBlockAt(cx, y - 1, cz).setType(stoneFloor, false);
+                world.getBlockAt(cx - 1, y, cz - 1).setType(pickMat(materialMix, "#STONE", 0, 4, Material.DEEPSLATE_BRICKS), false);
+                world.getBlockAt(cx + 1, y, cz - 1).setType(pickMat(materialMix, "#STONE", 1, 4, Material.DEEPSLATE_BRICKS), false);
+                world.getBlockAt(cx - 1, y, cz + 1).setType(pickMat(materialMix, "#STONE", 2, 4, Material.DEEPSLATE_BRICKS), false);
+                world.getBlockAt(cx + 1, y, cz + 1).setType(pickMat(materialMix, "#STONE", 3, 4, Material.DEEPSLATE_BRICKS), false);
+                world.getBlockAt(cx, y + 1, cz - 1).setType(copperTrim, false);
+                world.getBlockAt(cx, y, cz).setType(Material.BELL, false);
+                world.getBlockAt(cx - 1, y + 1, cz - 1).setType(woolAccent, false);
+                world.getBlockAt(cx + 1, y + 1, cz - 1).setType(pickMat(materialMix, "#WOOL", 1, 2, woolAccent), false);
+                world.getBlockAt(cx, y + 1, cz).setType(Material.LANTERN, false);
+            }
+            case Project.WALLS -> {
+                world.getBlockAt(cx - 1, y, cz).setType(pickMat(materialMix, "#STONE", 0, 3, Material.COBBLESTONE_WALL), false);
+                world.getBlockAt(cx, y, cz).setType(Material.COBBLESTONE_WALL, false);
+                world.getBlockAt(cx + 1, y, cz).setType(pickMat(materialMix, "#STONE", 2, 3, Material.COBBLESTONE_WALL), false);
+                world.getBlockAt(cx - 1, y + 1, cz).setType(Material.LANTERN, false);
+                world.getBlockAt(cx + 1, y + 1, cz).setType(Material.LANTERN, false);
+                world.getBlockAt(cx, y - 1, cz).setType(stoneFloor, false);
+            }
+            case Project.WATCHTOWER -> {
+                world.getBlockAt(cx - 1, y - 1, cz - 1).setType(stoneFloor, false);
+                world.getBlockAt(cx + 1, y - 1, cz - 1).setType(stoneFloor, false);
+                world.getBlockAt(cx - 1, y - 1, cz + 1).setType(stoneFloor, false);
+                world.getBlockAt(cx + 1, y - 1, cz + 1).setType(stoneFloor, false);
+                world.getBlockAt(cx - 1, y, cz - 1).setType(logPillar, false);
+                world.getBlockAt(cx + 1, y, cz + 1).setType(logPillar, false);
+                world.getBlockAt(cx, y, cz).setType(Material.CAMPFIRE, false);
+                world.getBlockAt(cx, y + 1, cz - 1).setType(Material.LANTERN, false);
+            }
+            case Project.GATEHOUSE -> {
+                world.getBlockAt(cx - 1, y, cz).setType(stoneFloor, false);
+                world.getBlockAt(cx + 1, y, cz).setType(stoneFloor, false);
+                world.getBlockAt(cx - 1, y + 1, cz).setType(Material.COBBLESTONE_WALL, false);
+                world.getBlockAt(cx + 1, y + 1, cz).setType(Material.COBBLESTONE_WALL, false);
+                world.getBlockAt(cx, y, cz).setType(Material.OAK_FENCE_GATE, false);
+                world.getBlockAt(cx, y + 1, cz).setType(Material.LANTERN, false);
+            }
+            case Project.SMITHY -> {
+                world.getBlockAt(cx, y - 1, cz).setType(stoneFloor, false);
+                world.getBlockAt(cx, y, cz).setType(Material.ANVIL, false);
+                world.getBlockAt(cx - 1, y, cz - 1).setType(Material.BLAST_FURNACE, false);
+                world.getBlockAt(cx + 1, y, cz - 1).setType(Material.SMITHING_TABLE, false);
+                world.getBlockAt(cx, y + 1, cz - 1).setType(copperTrim, false);
+                world.getBlockAt(cx - 1, y + 1, cz).setType(Material.LANTERN, false);
+            }
+            case Project.MILL -> {
+                world.getBlockAt(cx, y - 1, cz).setType(stoneFloor, false);
+                world.getBlockAt(cx, y, cz).setType(Material.GRINDSTONE, false);
+                world.getBlockAt(cx - 1, y, cz).setType(Material.HAY_BLOCK, false);
+                world.getBlockAt(cx + 1, y, cz).setType(Material.HAY_BLOCK, false);
+                world.getBlockAt(cx, y, cz - 1).setType(logPillar, false);
+                world.getBlockAt(cx, y + 1, cz - 1).setType(woolAccent, false);
+            }
+            case Project.WAREHOUSE_QUAY -> {
+                world.getBlockAt(cx - 1, y - 1, cz).setType(plankBlock, false);
+                world.getBlockAt(cx, y - 1, cz).setType(plankBlock, false);
+                world.getBlockAt(cx + 1, y - 1, cz).setType(plankBlock, false);
+                world.getBlockAt(cx, y, cz).setType(Material.CHEST, false);
+                world.getBlockAt(cx - 1, y, cz - 1).setType(Material.BARREL, false);
+                world.getBlockAt(cx + 1, y, cz - 1).setType(woolAccent, false);
+                world.getBlockAt(cx + 1, y + 1, cz - 1).setType(Material.LANTERN, false);
+            }
+            case Project.GRAND_ARCHIVE -> {
+                world.getBlockAt(cx, y - 1, cz).setType(stoneFloor, false);
+                world.getBlockAt(cx, y, cz).setType(Material.LECTERN, false);
+                world.getBlockAt(cx - 1, y, cz - 1).setType(Material.BOOKSHELF, false);
+                world.getBlockAt(cx, y, cz - 1).setType(Material.BOOKSHELF, false);
+                world.getBlockAt(cx + 1, y, cz - 1).setType(Material.BOOKSHELF, false);
+                world.getBlockAt(cx, y + 1, cz - 1).setType(copperTrim, false);
+                world.getBlockAt(cx - 1, y + 1, cz).setType(Material.LANTERN, false);
+            }
+            default -> {
+                world.getBlockAt(cx, y - 1, cz).setType(stoneFloor, false);
+                world.getBlockAt(cx - 1, y, cz - 1).setType(pickMat(materialMix, "#LOGS", 0, 4, logPillar), false);
+                world.getBlockAt(cx + 1, y, cz - 1).setType(pickMat(materialMix, "#LOGS", 1, 4, logPillar), false);
+                world.getBlockAt(cx - 1, y, cz + 1).setType(pickMat(materialMix, "#LOGS", 2, 4, logPillar), false);
+                world.getBlockAt(cx + 1, y, cz + 1).setType(pickMat(materialMix, "#LOGS", 3, 4, logPillar), false);
+                world.getBlockAt(cx, y, cz).setType(Material.BARREL, false);
+                world.getBlockAt(cx, y, cz - 1).setType(Material.BARREL, false);
+                world.getBlockAt(cx - 1, y, cz).setType(Material.HAY_BLOCK, false);
+                world.getBlockAt(cx + 1, y, cz).setType(Material.HAY_BLOCK, false);
+                world.getBlockAt(cx, y + 1, cz).setType(Material.LANTERN, false);
+            }
         }
+    }
+
+    private static Material pickMat(Map<String, Map<String, Long>> materialMix, String groupKey,
+                                    int slot, int total, Material fallback) {
+        if (materialMix == null || materialMix.isEmpty()) return fallback;
+        var delivered = materialMix.get(groupKey);
+        if (delivered == null || delivered.isEmpty()) return fallback;
+        String chosen = MaterialGroups.pickByRatio(delivered, slot, total, null);
+        if (chosen == null) return fallback;
+        Material mat = Material.matchMaterial(chosen);
+        return (mat != null && mat.isBlock()) ? mat : fallback;
     }
 }

@@ -629,9 +629,12 @@ class StorehouseTest {
 
     /** Every building that the default config offers opens exactly one service. */
     @Test void eachBuildingOpensOneServiceInTheDefaultConfig() throws Exception {
-        String text = Files.readString(Path.of("src/main/resources/config.yml"));
+        String text = Files.readString(Path.of("src/main/resources/config.yml")).replace("\r\n", "\n");
+        int start = text.indexOf("    goods:\n");
+        int end = text.indexOf("  values:\n", start);
+        String goods = start > 0 && end > start ? text.substring(start, end) : text;
         for (String kind : List.of(Project.STOREHOUSE, Project.BAKERY))
-            assertEquals(2, text.split("requires-project: "+kind, -1).length, kind);
+            assertEquals(2, goods.split("requires-project: "+kind, -1).length, kind);
     }
 
     @Test void theStorehouseServiceOpensOnlyWhenTheStorehouseStands() throws Exception {

@@ -1,29 +1,109 @@
 package ua.grigo.charters.orders;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
  * The building a settlement works on together. Players bring the materials through paid cards; what a stage needs is
- * kept apart from the fund and used up once the stage is complete.
+ * kept apart from the fund and used up once the stage is complete. Supports core projects ({@link #STOREHOUSE},
+ * {@link #BAKERY}) and extended civic/fortification buildings ({@link #TOWNHALL}, {@link #WALLS}, {@link #WATCHTOWER},
+ * {@link #GATEHOUSE}, {@link #SMITHY}, {@link #MILL}, {@link #WAREHOUSE_QUAY}, {@link #GRAND_ARCHIVE}).
  */
-record Project(String title,int stockBonusPercent,List<Stage> stages,Project bakery,int voteAt,boolean placeBlocks) {
-    Project(String title,int stockBonusPercent,List<Stage> stages,Project bakery,int voteAt) {
-        this(title,stockBonusPercent,stages,bakery,voteAt,false);
+record Project(
+    String title,
+    int stockBonusPercent,
+    List<Stage> stages,
+    Project bakery,
+    int voteAt,
+    boolean placeBlocks,
+    Map<String, Project> extras,
+    String requiresProject,
+    boolean requiresDragon,
+    boolean repeatable,
+    int watchBreadDiscountPercent,
+    int raidReductionPercent,
+    int extraRouteSlots,
+    int extraScriptoriumSlots
+) {
+    Project {
+        stages = stages == null ? List.of() : List.copyOf(stages);
+        extras = extras == null ? Map.of() : Map.copyOf(new LinkedHashMap<>(extras));
+        requiresProject = requiresProject == null ? "" : requiresProject.trim().toLowerCase(java.util.Locale.ROOT);
+        watchBreadDiscountPercent = Math.clamp(watchBreadDiscountPercent, 0, 80);
+        raidReductionPercent = Math.clamp(raidReductionPercent, 0, 80);
+        extraRouteSlots = Math.max(0, extraRouteSlots);
+        extraScriptoriumSlots = Math.max(0, extraScriptoriumSlots);
     }
-    Project(String title,int stockBonusPercent,List<Stage> stages) {
-        this(title,stockBonusPercent,stages,null,0,false);
+
+    Project(String title, int stockBonusPercent, List<Stage> stages, Project bakery, int voteAt, boolean placeBlocks) {
+        this(title, stockBonusPercent, stages, bakery, voteAt, placeBlocks, Map.of(), "", false, false, 0, 0, 0, 0);
     }
-    record Stage(String title,Map<String,Integer> needs) {}
-    record PlaqueText(List<String> front,List<String> back) {}
-    static final String STOREHOUSE="storehouse";
-    static final String BAKERY="bakery";
-    static final int SIGN_MAX_PX=90;
-    static final Project NONE=new Project("",0,List.of());
+
+    Project(String title, int stockBonusPercent, List<Stage> stages, Project bakery, int voteAt) {
+        this(title, stockBonusPercent, stages, bakery, voteAt, false);
+    }
+
+    Project(String title, int stockBonusPercent, List<Stage> stages) {
+        this(title, stockBonusPercent, stages, null, 0, false);
+    }
+
+    record Stage(String title, Map<String, Integer> needs) {}
+    record PlaqueText(List<String> front, List<String> back) {}
+
+    static final String STOREHOUSE = "storehouse";
+    static final String BAKERY = "bakery";
+    static final String TOWNHALL = "townhall";
+    static final String WALLS = "walls";
+    static final String WATCHTOWER = "watchtower";
+    static final String GATEHOUSE = "gatehouse";
+    static final String SMITHY = "smithy";
+    static final String MILL = "mill";
+    static final String WAREHOUSE_QUAY = "warehouse_quay";
+    static final String GRAND_ARCHIVE = "grand_archive";
+
+    static final List<String> EXTRA_KINDS = List.of(
+        TOWNHALL, WALLS, WATCHTOWER, GATEHOUSE, SMITHY, MILL, WAREHOUSE_QUAY, GRAND_ARCHIVE
+    );
+
+    static final int SIGN_MAX_PX = 90;
+    static final Project NONE = new Project("", 0, List.of());
+
     boolean enabled() { return !stages.isEmpty(); }
+
+    /** Looks up a project plan by kind ({@link #STOREHOUSE}, {@link #BAKERY}, or any extra building). */
+    Project of(String kind) {
+        if (kind == null || kind.isBlank() || STOREHOUSE.equalsIgnoreCase(kind)) return this;
+        if (BAKERY.equalsIgnoreCase(kind)) return bakery;
+        return extras.get(kind.trim().toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** Returns every configured building kind in stable order. */
+    List<String> allKinds() {
+        var list = new ArrayList<String>();
+        if (enabled()) list.add(STOREHOUSE);
+        if (bakery != null && bakery.enabled()) list.add(BAKERY);
+        for (var entry : extras.entrySet()) {
+            if (entry.getValue() != null && entry.getValue().enabled()) {
+                list.add(entry.getKey());
+            }
+        }
+        return List.copyOf(list);
+    }
+
+    static boolean isFortification(String kind) {
+        if (kind == null) return false;
+        return switch (kind.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case WALLS, WATCHTOWER, GATEHOUSE -> true;
+            default -> false;
+        };
+    }
+
     /** Every material of the first stages together. */
-    int total(int count) { return stages.stream().limit(count).flatMap(stage->stage.needs().values().stream()).mapToInt(Integer::intValue).sum(); }
+    int total(int count) {
+        return stages.stream().limit(count).flatMap(stage -> stage.needs().values().stream()).mapToInt(Integer::intValue).sum();
+    }
 
     /** Approximate glyph advance width in pixels (including 1px kerning gap) for Minecraft's default sign font. */
     static int charWidthPx(char c) {

@@ -45,6 +45,7 @@ orders:
     contract:
       enabled: true
       emeralds: 24               # професія одразу; робочий блок і далі дає її безплатно
+      requires-project: townhall # контракт на професію відкривається після будівництва Ратуші
     scriptorium:
       enabled: true
       slots: 8                   # скільки книг із доступними копіями тримає одне поселення
@@ -222,6 +223,183 @@ orders:
     LANTERN: 5
     EMERALD: 16
     DIAMOND: 48
+    # Розширений каталог цінностей (0.4.0)
+    COBBLED_DEEPSLATE: 2
+    DEEPSLATE_BRICKS: 3
+    ANDESITE: 1
+    GRANITE: 1
+    DIORITE: 1
+    TUFF: 1
+    GRAVEL: 1
+    SAND: 1
+    CLAY_BALL: 2
+    BRICK: 3
+    BRICKS: 12
+    TERRACOTTA: 3
+    COPPER_INGOT: 4
+    COPPER_BLOCK: 36
+    RAW_IRON: 6
+    IRON_BLOCK: 72
+    GOLD_INGOT: 12
+    CHARCOAL: 2
+    REDSTONE: 3
+    QUARTZ: 6
+    OBSIDIAN: 16
+    CRYING_OBSIDIAN: 24
+    WHITE_WOOL: 2
+    GRAY_WOOL: 2
+    BLACK_WOOL: 2
+    STRING: 2
+    FEATHER: 2
+    FLINT: 2
+    BONE: 2
+    ROTTEN_FLESH: 1
+    GUNPOWDER: 4
+    SPIDER_EYE: 3
+    POTATO: 2
+    BEETROOT: 2
+    PUMPKIN: 3
+    MELON_SLICE: 1
+    SWEET_BERRIES: 2
+    DRIED_KELP: 1
+    KELP: 1
+    SUGAR_CANE: 2
+    COD: 3
+    SALMON: 4
+    NETHERRACK: 1
+    BIRCH_LOG: 3
+    JUNGLE_LOG: 3
+    DARK_OAK_LOG: 3
+    MANGROVE_LOG: 3
+    CHERRY_LOG: 3
+    BOOKSHELF: 20
+    ENDER_PEARL: 14
+    BLAZE_ROD: 18
+    SHULKER_SHELL: 40
+  # Групи матеріалів: у ротації й проєктах можна здавати будь-який місцевий відповідник.
+  material-groups:
+    LOGS:
+      label: Будь-яка колода
+      items: [OAK_LOG, SPRUCE_LOG, BIRCH_LOG, JUNGLE_LOG, ACACIA_LOG, DARK_OAK_LOG, MANGROVE_LOG, CHERRY_LOG]
+    WOOL:
+      label: Будь-яка вовна
+      items: [WHITE_WOOL, LIGHT_GRAY_WOOL, GRAY_WOOL, BLACK_WOOL, BROWN_WOOL, RED_WOOL, ORANGE_WOOL, YELLOW_WOOL, LIME_WOOL, GREEN_WOOL, CYAN_WOOL, LIGHT_BLUE_WOOL, BLUE_WOOL, PURPLE_WOOL, MAGENTA_WOOL, PINK_WOOL]
+    STONE:
+      label: Будівельний камінь
+      items: [COBBLESTONE, COBBLED_DEEPSLATE, ANDESITE, GRANITE, DIORITE, TUFF, BLACKSTONE]
+    PLANKS:
+      label: Будь-які дошки
+      items: [OAK_PLANKS, SPRUCE_PLANKS, BIRCH_PLANKS, JUNGLE_PLANKS, ACACIA_PLANKS, DARK_OAK_PLANKS, MANGROVE_PLANKS, CHERRY_PLANKS]
+    COPPER_BLOCKS:
+      label: Мідні блоки
+      items: [COPPER_BLOCK, CUT_COPPER, CHISELED_COPPER, WAXED_COPPER_BLOCK, WAXED_CUT_COPPER, EXPOSED_COPPER, WEATHERED_COPPER, OXIDIZED_COPPER]
+  # Розширений каталог біомної торгівлі: 8 ресурсів на кожен із 5 біомів (40 позицій).
+  biome-trades:
+    PLAINS:
+      - {label: Морква, item: CARROT, quantity: 16, payment: WHEAT, price: 8, reason: "Фермер готує грядки до засіву"}
+      - {label: Картопля, item: POTATO, quantity: 16, payment: WHEAT, price: 8, reason: "Кухар закладає погріб на зиму"}
+      - {label: Буряк, item: BEETROOT, quantity: 16, payment: COBBLESTONE, price: 12, reason: "На кухні варять борщ для робітників"}
+      - {label: Вовна, item: WHITE_WOOL, quantity: 12, payment: EMERALD, price: 2, reason: "Ткач готує тенти для базару"}
+      - {label: Глина, item: CLAY_BALL, quantity: 24, payment: EMERALD, price: 2, reason: "Гончар ліпить глеки та цеглу"}
+      - {label: Шкіра, item: LEATHER, quantity: 8, payment: EMERALD, price: 2, reason: "Шкіряник шиє упряж для возів"}
+      - {label: Гарбузи, item: PUMPKIN, quantity: 12, payment: WHEAT, price: 12, reason: "Господарі готують ярмаркові кошики"}
+      - {label: Яблучний урожай, item: APPLE, quantity: 12, payment: EMERALD, price: 3, reason: "Садівник сушить плоди на зиму"}
+    TAIGA:
+      - {label: Ялинові колоди, item: SPRUCE_LOG, quantity: 16, payment: COBBLESTONE, price: 24, reason: "Теслям потрібна деревина для дощок"}
+      - {label: Солодкі ягоди, item: SWEET_BERRIES, quantity: 24, payment: WHEAT, price: 12, reason: "Кухар варить узвар для лісорубів"}
+      - {label: Глибосланець, item: COBBLED_DEEPSLATE, quantity: 32, payment: EMERALD, price: 2, reason: "Муляр укріплює фундамент лісопильні"}
+      - {label: Лосось, item: SALMON, quantity: 16, payment: EMERALD, price: 3, reason: "Коптильня приймає річковий улов"}
+      - {label: Вовна, item: GRAY_WOOL, quantity: 12, payment: EMERALD, price: 2, reason: "Кравці шиють теплі плащі"}
+      - {label: Деревне вугілля, item: CHARCOAL, quantity: 24, payment: EMERALD, price: 2, reason: "Вугляр гріє кузню й сушарню"}
+      - {label: Кремній, item: FLINT, quantity: 16, payment: EMERALD, price: 2, reason: "Лучник робить стріли для варти"}
+      - {label: Тріска, item: COD, quantity: 16, payment: WHEAT, price: 12, reason: "Рибалки поповнюють бочки солонини"}
+    DESERT:
+      - {label: Кактуси, item: CACTUS, quantity: 16, payment: COBBLESTONE, price: 16, reason: "Ткачеві бракує зеленого барвника"}
+      - {label: Пісковик, item: SANDSTONE, quantity: 32, payment: EMERALD, price: 2, reason: "Муляри латають двори від бурі"}
+      - {label: Пісок, item: SAND, quantity: 48, payment: EMERALD, price: 2, reason: "Скляр виплавляє прозорі шибки"}
+      - {label: Нитки, item: STRING, quantity: 16, payment: EMERALD, price: 2, reason: "Швачка чинить вітрила й сітки"}
+      - {label: Кістки, item: BONE, quantity: 16, payment: EMERALD, price: 2, reason: "Агроном удобрює оазу біля криниці"}
+      - {label: Теракота, item: TERRACOTTA, quantity: 24, payment: EMERALD, price: 3, reason: "Гончар облицьовує торгову залу"}
+      - {label: Порох, item: GUNPOWDER, quantity: 8, payment: EMERALD, price: 3, reason: "Сигнальні вогні для нічної варти"}
+      - {label: Папір, item: PAPER, quantity: 24, payment: EMERALD, price: 2, reason: "Писарі готують сувої для караванів"}
+    SAVANNA:
+      - {label: Акацієві колоди, item: ACACIA_LOG, quantity: 16, payment: OAK_LOG, price: 12, reason: "Майстри лагодять дах комори"}
+      - {label: Мідні злитки, item: COPPER_INGOT, quantity: 16, payment: EMERALD, price: 3, reason: "Мідник кує громовідвід та дах"}
+      - {label: Теракота, item: TERRACOTTA, quantity: 24, payment: EMERALD, price: 2, reason: "Будівельники прикрашають площу"}
+      - {label: Кавуни, item: MELON_SLICE, quantity: 32, payment: WHEAT, price: 12, reason: "Погоничі беруть соковиту провізію"}
+      - {label: Шкіра, item: LEATHER, quantity: 12, payment: EMERALD, price: 3, reason: "Конюхи плетуть нові ремені"}
+      - {label: Чорна вовна, item: BLACK_WOOL, quantity: 12, payment: EMERALD, price: 2, reason: "Ткач оновлює знамена караванів"}
+      - {label: Граніт, item: GRANITE, quantity: 32, payment: EMERALD, price: 2, reason: "Муляр вимощує стежку до воріт"}
+      - {label: Очерет, item: SUGAR_CANE, quantity: 24, payment: WHEAT, price: 12, reason: "Майстер готує папір для дошок"}
+    SNOWY:
+      - {label: Снігові блоки, item: SNOW_BLOCK, quantity: 16, payment: COBBLESTONE, price: 16, reason: "Рибалка охолоджує свіжий улов"}
+      - {label: Тріска, item: COD, quantity: 24, payment: EMERALD, price: 3, reason: "Коптильня працює на весь берег"}
+      - {label: Вовна, item: WHITE_WOOL, quantity: 16, payment: EMERALD, price: 3, reason: "Утеплюють хати перед хуртовиною"}
+      - {label: Ялинові дошки, item: SPRUCE_PLANKS, quantity: 32, payment: EMERALD, price: 2, reason: "Теслі лагодять сани й причал"}
+      - {label: Сушені водорості, item: DRIED_KELP, quantity: 32, payment: EMERALD, price: 2, reason: "Пайок для далеких зимових рейсів"}
+      - {label: Андезит, item: ANDESITE, quantity: 32, payment: EMERALD, price: 2, reason: "Муляр підпирає берегову стіну"}
+      - {label: Туф, item: TUFF, quantity: 32, payment: EMERALD, price: 2, reason: "Будують міцні сходи до дзвона"}
+      - {label: Вугілля, item: COAL, quantity: 24, payment: EMERALD, price: 3, reason: "Печі не згасають у люті морози"}
+  # Щоденна «Скупка надлишків / Товар дня»: перетворює шахтні й фермерські надлишки на смарагди й репутацію.
+  surplus:
+    enabled: true
+    slots-per-day: 2
+    min-batch: 64
+    max-batch: 256
+    hours: 24
+    reputation-bonus: 16
+    items:
+      - {item: COBBLED_DEEPSLATE, label: Глибосланець, batch: 128, emeralds: 4, reason: "Скуповуємо камінь для укріплень"}
+      - {item: ANDESITE, label: Андезит, batch: 128, emeralds: 3, reason: "Потрібен на бруківку площі"}
+      - {item: GRANITE, label: Граніт, batch: 128, emeralds: 3, reason: "Муляри облицьовують ратушу"}
+      - {item: DIORITE, label: Діорит, batch: 128, emeralds: 3, reason: "На білі фасади нових лавок"}
+      - {item: GRAVEL, label: Гравій, batch: 128, emeralds: 3, reason: "Підсипаємо торгові шляхи"}
+      - {item: TUFF, label: Туф, batch: 128, emeralds: 3, reason: "Міцна основа для стін і арок"}
+      - {item: COPPER_INGOT, label: Мідь, batch: 64, emeralds: 6, reason: "Для дахів, дзвонів і труб"}
+      - {item: WHITE_WOOL, label: Біла вовна, batch: 64, emeralds: 4, reason: "Навіси й вітрила для човнів"}
+      - {item: GRAY_WOOL, label: Сіра вовна, batch: 64, emeralds: 4, reason: "Теплі накидки для варти"}
+      - {item: BLACK_WOOL, label: Чорна вовна, batch: 64, emeralds: 4, reason: "Полотно для знамен поселень"}
+      - {item: POTATO, label: Картопля, batch: 128, emeralds: 4, reason: "У зимові льохи поселення"}
+      - {item: BEETROOT, label: Буряк, batch: 128, emeralds: 4, reason: "На барвник і обіди робітникам"}
+      - {item: PUMPKIN, label: Гарбузи, batch: 64, emeralds: 4, reason: "Ліхтарі та ярмаркова кухня"}
+      - {item: SWEET_BERRIES, label: Солодкі ягоди, batch: 128, emeralds: 4, reason: "Варення й узвар для громади"}
+      - {item: COD, label: Тріска, batch: 64, emeralds: 5, reason: "Солонина для далеких караванів"}
+      - {item: SALMON, label: Лосось, batch: 64, emeralds: 6, reason: "Делікатес на сільський стіл"}
+      - {item: ROTTEN_FLESH, label: Гнила плоть, batch: 128, emeralds: 2, reason: "Священник обмінює для дослідів"}
+      - {item: BONE, label: Кістки, batch: 64, emeralds: 4, reason: "Добриво для спільних полів"}
+      - {item: STRING, label: Нитки, batch: 64, emeralds: 4, reason: "Ткацькі верстати й луки"}
+      - {item: FLINT, label: Кремній, batch: 64, emeralds: 4, reason: "Наконечники стріл для веж"}
+      - {item: NETHERRACK, label: Незерак, batch: 256, emeralds: 4, reason: "Паливо для вічних жаровень"}
+      - {item: SAND, label: Пісок, batch: 128, emeralds: 3, reason: "Скляр плавить нові віконниці"}
+      - {item: CLAY_BALL, label: Глина, batch: 128, emeralds: 5, reason: "Цегла для печей і комор"}
+      - {item: CHARCOAL, label: Деревне вугілля, batch: 128, emeralds: 5, reason: "Постійний запас палива"}
+      - {item: KELP, label: Ламінарія, batch: 256, emeralds: 4, reason: "Сушать на дорожній пайок"}
+      - {item: SUGAR_CANE, label: Цукрова тростина, batch: 128, emeralds: 5, reason: "Папір для Скрипторію"}
+      - {item: CACTUS, label: Кактуси, batch: 128, emeralds: 4, reason: "Зелений барвник для наметів"}
+      - {item: MELON_SLICE, label: Скибки кавуна, batch: 192, emeralds: 4, reason: "Освіжаючий харч караванникам"}
+      - {item: FEATHER, label: Пір'я, batch: 64, emeralds: 4, reason: "Оперення стріл і пера для книг"}
+      - {item: SPIDER_EYE, label: Око павука, batch: 64, emeralds: 5, reason: "Інгредієнти для вартівні"}
+      - {item: COBBLESTONE, label: Бруківка, batch: 256, emeralds: 4, reason: "Надлишки шахт на дороги"}
+      - {item: OAK_LOG, label: Дубові колоди, batch: 64, emeralds: 5, reason: "Постійний резерв для мостів"}
+  # Автоматичні міжсільські каравани DELIVER: великі партії, нескладані тюки по 64 шт. і «Налагоджений торговий шлях».
+  haul:
+    enabled: true
+    min-batch: 256
+    max-batch: 640
+    bale-size: 64
+    bales-enabled: true
+    surplus-threshold-percent: 70
+    deficit-threshold-percent: 40
+    cooldown-hours: 24
+    routes-per-village: 2
+    hours: 60
+    max-distance: 4096
+    established-threshold: 3
+    established-reward-bonus-percent: 25
+    established-batch-bonus-percent: 25
+    established-service-discount-percent: 15
+    distance-bonus-per-100-blocks: 10
+    max-distance-bonus-percent: 60
   # Дешевша альтернатива найму голема: контракт на освітлення вулиць смолоскипами/ліхтарями біля дзвона.
   # Оплата береться у смарагдах, або еквівалентом із наявних запасів фонду за таблицею orders.values.
   lighting:
@@ -249,6 +427,102 @@ orders:
     max-load-percent: 50   # ліміт лише для доставки, відкритої попередньою версією
   explore:
     min-distance: 128      # скільки блоків треба пройти від місця вибору картки
+  # Села одного світу можуть возити надлишок між дзвонами. Якщо рейс не складається, дошка приймає товар від гравців.
+  regional-economy:
+    enabled: true
+    max-distance: 4096
+    routes-per-village: 2
+    hours: 48
+    smiths-for-forge: 2        # рівнинне село з двома ковалями при робочих місцях стає кузнею після відкриття дзвона; 0 вимикає
+    profile-overrides: {}     # ID фонду → PLAINS, FORGE, TAIGA, SAVANNA або SNOWY
+    profiles:
+      PLAINS:
+        income:
+          period-hours: 24
+          items: {WHEAT: {amount: 48, cap: 192}, CARROT: {amount: 24, cap: 96}, COBBLESTONE: {amount: 16, cap: 64}}
+        exports: {WHEAT: 32, CARROT: 16, BREAD: 16}
+        workshop:
+          id: baker
+          input: WHEAT
+          consumed: 24
+          output: BREAD
+          produced: 8
+          goal: 48
+          seconds: 300
+          after-project: bakery
+        imports:
+          IRON_INGOT: {target: 24, lot: 4, reward: WHEAT, purchase: 10, freight: 6, reason: "Ковалю бракує заліза для серпів"}
+          OAK_LOG: {target: 64, lot: 8, reward: WHEAT, purchase: 10, freight: 6, reason: "Теслі лагодять тини навколо полів"}
+          COAL: {target: 24, lot: 4, reward: WHEAT, purchase: 5, freight: 3, reason: "Пекарі розпалюють печі до світанку"}
+          TERRACOTTA: {target: 48, lot: 8, reward: WHEAT, purchase: 6, freight: 4, reason: "Гончар замінює розбиті посудини"}
+          WHITE_WOOL: {target: 24, lot: 4, reward: WHEAT, purchase: 5, freight: 3, reason: "Ткач шиє покривала для хлібних возів"}
+      DESERT:
+        income:
+          period-hours: 24
+          items: {RAW_IRON: {amount: 16, cap: 48}, COAL: {amount: 8, cap: 48}, CACTUS: {amount: 24, cap: 96}, SAND: {amount: 32, cap: 128}, TERRACOTTA: {amount: 16, cap: 64}, COBBLESTONE: {amount: 24, cap: 128}}
+        exports: {IRON_INGOT: 4, COAL: 8, CACTUS: 16, SAND: 32, TERRACOTTA: 16, COBBLESTONE: 24}
+        workshop:
+          id: forge
+          input: RAW_IRON
+          consumed: 8
+          extra-inputs: {COAL: 2, WHEAT: 4}
+          output: IRON_INGOT
+          produced: 8
+          goal: 48
+          seconds: 300
+        imports:
+          WHEAT: {target: 64, lot: 16, reward: COBBLESTONE, purchase: 24, freight: 16, reason: "Плавильникам потрібне зерно на зміну"}
+          BREAD: {target: 24, lot: 8, reward: COBBLESTONE, purchase: 18, freight: 12, reason: "Гірникам потрібен хліб у дорогу"}
+          SPRUCE_PLANKS: {target: 48, lot: 8, reward: COBBLESTONE, purchase: 7, freight: 5, reason: "Майстри роблять полиці для руди"}
+          CHARCOAL: {target: 24, lot: 4, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Ковалі збирають запас палива"}
+          CARROT: {target: 24, lot: 8, reward: COBBLESTONE, purchase: 8, freight: 5, reason: "Кухар готує обід для копальні"}
+          COPPER_INGOT: {target: 24, lot: 4, reward: COBBLESTONE, purchase: 8, freight: 5, reason: "Ремісники лагодять труби криниці"}
+      TAIGA:
+        income:
+          period-hours: 24
+          items: {SPRUCE_LOG: {amount: 16, cap: 80}, CHARCOAL: {amount: 16, cap: 64}, SWEET_BERRIES: {amount: 24, cap: 64}, COBBLESTONE: {amount: 16, cap: 64}}
+        exports: {SPRUCE_PLANKS: 8, SPRUCE_LOG: 16, CHARCOAL: 12, SWEET_BERRIES: 16}
+        imports:
+          WHEAT: {target: 48, lot: 16, reward: CHARCOAL, purchase: 12, freight: 8, reason: "Теслям треба зерно на обід"}
+          COBBLESTONE: {target: 64, lot: 16, reward: CHARCOAL, purchase: 8, freight: 5, reason: "Муляр зміцнює підмурок лісопильні"}
+          SAND: {target: 48, lot: 8, reward: CHARCOAL, purchase: 6, freight: 4, reason: "Скляр вставляє вікна перед морозом"}
+          IRON_INGOT: {target: 16, lot: 4, reward: CHARCOAL, purchase: 10, freight: 6, reason: "Теслі міняють полотна пилок"}
+          LEATHER: {target: 24, lot: 4, reward: CHARCOAL, purchase: 5, freight: 3, reason: "Збруяр шиє ремені для возів"}
+      SAVANNA:
+        income:
+          period-hours: 24
+          items: {OAK_LOG: {amount: 16, cap: 80}, ACACIA_LOG: {amount: 24, cap: 96}, LEATHER: {amount: 20, cap: 64}, WHITE_WOOL: {amount: 24, cap: 80}, COPPER_INGOT: {amount: 12, cap: 48}}
+        exports: {OAK_LOG: 16, ACACIA_LOG: 16, LEATHER: 12, WHITE_WOOL: 16, COPPER_INGOT: 8}
+        imports:
+          CARROT: {target: 48, lot: 8, reward: OAK_LOG, purchase: 5, freight: 3, reason: "Конюхи готують корм перед перегоном"}
+          SAND: {target: 32, lot: 8, reward: OAK_LOG, purchase: 4, freight: 2, reason: "Майстри лагодять вікна стайні"}
+          IRON_INGOT: {target: 16, lot: 4, reward: OAK_LOG, purchase: 6, freight: 4, reason: "Ковалю потрібне залізо для збруї"}
+          DRIED_KELP: {target: 32, lot: 8, reward: OAK_LOG, purchase: 4, freight: 2, reason: "Погоничі запасаються їжею на шлях"}
+      SNOWY:
+        income:
+          period-hours: 24
+          items: {SNOW_BLOCK: {amount: 32, cap: 128}, COD: {amount: 24, cap: 96}, DRIED_KELP: {amount: 24, cap: 96}, COBBLESTONE: {amount: 16, cap: 80}}
+        exports: {SNOW_BLOCK: 24, COD: 16, DRIED_KELP: 16}
+        imports:
+          CHARCOAL: {target: 40, lot: 8, reward: COD, purchase: 8, freight: 5, reason: "Рибалки палять печі біля причалу"}
+          WHITE_WOOL: {target: 32, lot: 4, reward: COD, purchase: 6, freight: 4, reason: "Ткач шиє рукавиці для рибалок"}
+          SPRUCE_PLANKS: {target: 48, lot: 8, reward: COD, purchase: 5, freight: 3, reason: "Майстри міняють дошки на причалі"}
+          CACTUS: {target: 24, lot: 8, reward: COD, purchase: 5, freight: 3, reason: "Ткач готує зелений барвник для сітей"}
+    event-supplies:
+      WHITE_WOOL: {target: 16, lot: 4, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Ткачам потрібне волокно"}
+      COAL: {target: 16, lot: 4, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Майстерня запасається паливом"}
+      COBBLED_DEEPSLATE: {target: 24, lot: 8, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Муляр готує міцний камінь"}
+      COPPER_INGOT: {target: 12, lot: 4, reward: COBBLESTONE, purchase: 7, freight: 5, reason: "Майстри ремонтують металеві деталі"}
+      COD: {target: 16, lot: 8, reward: COBBLESTONE, purchase: 7, freight: 5, reason: "Кухарю потрібен свіжий улов"}
+      SAND: {target: 24, lot: 8, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Майстри готують скло"}
+      CARROT: {target: 16, lot: 8, reward: COBBLESTONE, purchase: 8, freight: 5, reason: "Кухня збирає овочі"}
+      BREAD: {target: 16, lot: 8, reward: COBBLESTONE, purchase: 16, freight: 10, reason: "Селу потрібен хліб"}
+      LEATHER: {target: 12, lot: 4, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Майстер замінює ремені"}
+      TERRACOTTA: {target: 16, lot: 8, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Гончарю потрібні заготовки"}
+      IRON_INGOT: {target: 12, lot: 4, reward: COBBLESTONE, purchase: 18, freight: 12, reason: "Коваль замінює залізне начиння"}
+      CHARCOAL: {target: 16, lot: 4, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Вугляр збирає паливо для печей"}
+      DRIED_KELP: {target: 16, lot: 8, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Кухар складає провізію в дорогу"}
+      SWEET_BERRIES: {target: 16, lot: 8, reward: COBBLESTONE, purchase: 6, freight: 4, reason: "Кухар збирає ягоди на узвар"}
   # Життя села: пора року, місцеві події та нальоти змінюють, чого село потребує і чому.
   # need — відсоток від звичайної потреби в матеріалі зі stock-goals; від неї ж рахуються витрати громади (consumption).
   # line — слова старости. На картці вони стоять замість reason, до 48 символів. Ціна ніколи не вища за базовий курс.
@@ -264,12 +538,41 @@ orders:
       - {name: Літо, line: "Поки сухо, латаємо стіни та криниці", need: {COBBLESTONE: 150}}
       - {name: Осінь, line: "Жнива: хліба вдосталь, бракує возів і комор", need: {WHEAT: 60, OAK_LOG: 150}}
       - {name: Зима, line: "Морози, піч горить день і ніч", need: {OAK_LOG: 200, WHEAT: 130}}
-    events:                         # повтори тихої доби роблять події рідшими
+    events:                         # 32 активні події та два тихі вікна
       - {name: Тиха доба}
       - {name: Тиха доба}
       - {name: Будують нову хату, line: "Молодята ставлять хату, треба камінь і брус", need: {COBBLESTONE: 170, OAK_LOG: 140}}
       - {name: Ярмарок, line: "Їдуть купці, треба напекти на всіх", need: {WHEAT: 180}}
       - {name: Прогнила гребля, line: "Вода підмиває греблю", need: {COBBLESTONE: 200}}
+      - {name: Ранні морози, line: "Готують ковдри й паливо до морозу", need: {WHITE_WOOL: 150, COAL: 155}}
+      - {name: Укріплення мурів, line: "Муляри зміцнюють зовнішній мур", need: {COBBLED_DEEPSLATE: 160, COPPER_INGOT: 130}}
+      - {name: Сезон риболовлі, line: "Коптильня готується до великого улову", need: {COD: 160, CHARCOAL: 135}}
+      - {name: Ремонт мосту, line: "Вода забрала дві балки мосту", need: {OAK_LOG: 175, COBBLESTONE: 130}}
+      - {name: Посуха, line: "Після посухи до кухні несуть овочі", need: {CARROT: 170, WHEAT: 135}}
+      - {name: Сільський бенкет, line: "Кухарям треба хліб, риба та ягоди", need: {BREAD: 150, COD: 130, SWEET_BERRIES: 150}}
+      - {name: Нові вікна, line: "Скляр міняє вікна в ратуші", need: {SAND: 165}}
+      - {name: Після ярмарку, line: "Гончар збирає посуд для наступного торгу", need: {TERRACOTTA: 145}}
+      - {name: Зношені упряжі, line: "Збруяр міняє потріскані ремені", need: {LEATHER: 165}}
+      - {name: Відбудова причалу, line: "Рибалки ремонтують опори причалу", need: {OAK_LOG: 145, COPPER_INGOT: 140}}
+      - {name: Злива, line: "Після зливи прокладають нові стоки", need: {COBBLESTONE: 155, COBBLED_DEEPSLATE: 140}}
+      - {name: Просіли сходи, line: "Під сходами осипався камінь", need: {COBBLED_DEEPSLATE: 155}}
+      - {name: Шкільні лави, line: "Тесля збирає лави для учнів", need: {OAK_LOG: 145}}
+      - {name: Заточування серпів, line: "Коваль готує серпи до жнив", need: {IRON_INGOT: 145, CHARCOAL: 130}}
+      - {name: Розпал коптильні, line: "Перед холодами коптять тріску", need: {COD: 155, COAL: 140}}
+      - {name: Випал глеків, line: "Гончар готує нову партію глеків", need: {TERRACOTTA: 160, CHARCOAL: 140}}
+      - {name: Ремонт криниці, line: "Зношене відро йде на заміну", need: {IRON_INGOT: 140, COBBLESTONE: 130}}
+      - {name: Паломники на ночівлі, line: "На гостей потрібні хліб і ковдри", need: {BREAD: 160, WHITE_WOOL: 135}}
+      - {name: Караван рушає, line: "Погоничі пакують харчі й упряж", need: {DRIED_KELP: 165, LEATHER: 140}}
+      - {name: Урожай ягід, line: "Кухар сушить ягоди на зиму", need: {SWEET_BERRIES: 170}}
+      - {name: Нова піч, line: "Пічники викладають топку", need: {COBBLED_DEEPSLATE: 150, COAL: 140}}
+      - {name: Ремонт дзвона, line: "Мідник відновлює кріплення дзвона", need: {COPPER_INGOT: 160}}
+      - {name: Новий шинок, line: "Шинкар запасає хліб і рибу", need: {BREAD: 145, COD: 140}}
+      - {name: Піщана буря, line: "Майстри міняють скло та віконниці", need: {SAND: 155, OAK_LOG: 140}}
+      - {name: Перегін коней, line: "Конюхи міняють ремені й беруть корм", need: {LEATHER: 160, CARROT: 140}}
+      - {name: Підготовка до переправи, line: "Рибалки готують сухий пайок", need: {DRIED_KELP: 160, BREAD: 135}}
+      - {name: Розширення кухні, line: "Кухарі ставлять новий посуд і жаровні", need: {TERRACOTTA: 150, COAL: 130}}
+      - {name: Робочі рукавиці, line: "Кравці готують рукавиці майстрам", need: {WHITE_WOOL: 155, LEATHER: 130}}
+      - {name: Нові двері комори, line: "Теслям потрібні петлі й балки", need: {IRON_INGOT: 145, OAK_LOG: 145}}
     raid:                           # після нальоту, поки не мине hours
       name: Після нальоту
       line: "Відбилися, та тини й комори в тріски"
@@ -308,6 +611,105 @@ orders:
       stages:
         - {title: Підмурок печі, needs: {COBBLESTONE: 32}}
         - {title: Піч і робочий стіл, needs: {COBBLESTONE: 16, OAK_LOG: 24}}
+    # Розширений каталог споруд (0.4.0): 8 додаткових проєктів (разом 10 зі Складом і Пекарнею).
+    buildings:
+      townhall:
+        enabled: true
+        title: Ратуша
+        stock-bonus-percent: 25
+        stages:
+          - {title: Фундація, needs: {"#STONE": 192, COBBLED_DEEPSLATE: 64}}
+          - {title: Стіни, needs: {BRICKS: 64, "#LOGS": 128}}
+          - {title: Дах, needs: {"#PLANKS": 160, COPPER_INGOT: 64}}
+          - {title: Ратушна зала, needs: {"#WOOL": 64, IRON_INGOT: 32, BOOKSHELF: 12}}
+          - {title: Оглядовий дзвін, needs: {"#COPPER_BLOCKS": 8, LANTERN: 16, EMERALD: 16}}
+      walls:
+        enabled: true
+        title: Кам'яні мури
+        requires-project: townhall
+        repeatable: true
+        watch-bread-discount-percent: 15
+        raid-reduction-percent: 20
+        stages:
+          - {title: Вал і підмурок, needs: {"#STONE": 256, COBBLED_DEEPSLATE: 128}}
+          - {title: Кладка мурів, needs: {"#STONE": 256, BRICKS: 32}}
+          - {title: Зубці й обхід, needs: {"#LOGS": 96, TORCH: 32}}
+      watchtower:
+        enabled: true
+        title: Сторожова вежа
+        requires-project: townhall
+        repeatable: true
+        watch-bread-discount-percent: 15
+        raid-reduction-percent: 15
+        stages:
+          - {title: Основа вежі, needs: {"#STONE": 128, "#LOGS": 64}}
+          - {title: Майданчик і сигнальний вогонь, needs: {"#PLANKS": 96, LANTERN: 12, COAL: 32}}
+      gatehouse:
+        enabled: true
+        title: Укріплені ворота
+        requires-project: walls
+        repeatable: true
+        watch-bread-discount-percent: 10
+        raid-reduction-percent: 15
+        stages:
+          - {title: Пілони воріт, needs: {COBBLED_DEEPSLATE: 128, IRON_INGOT: 24}}
+          - {title: Підйомна решітка, needs: {"#LOGS": 64, COPPER_INGOT: 32, LANTERN: 8}}
+      smithy:
+        enabled: true
+        title: Громадська кузня
+        requires-project: townhall
+        stages:
+          - {title: Кам'яний горн, needs: {BRICKS: 48, COBBLED_DEEPSLATE: 64}}
+          - {title: Ковадла й міхи, needs: {IRON_INGOT: 48, COAL: 64, LEATHER: 16}}
+      mill:
+        enabled: true
+        title: Вітряний млин
+        requires-project: bakery
+        stock-bonus-percent: 15
+        stages:
+          - {title: Жорна й основа, needs: {"#STONE": 128, "#LOGS": 96}}
+          - {title: Крила млина, needs: {"#WOOL": 64, "#PLANKS": 128}}
+      warehouse_quay:
+        enabled: true
+        title: Склад-пристань
+        requires-project: storehouse
+        extra-route-slots: 1
+        stages:
+          - {title: Палі та настил, needs: {"#LOGS": 160, "#PLANKS": 160}}
+          - {title: Навіси й причал, needs: {"#WOOL": 48, BARREL: 24, LANTERN: 12}}
+      grand_archive:
+        enabled: true
+        title: Великий архів
+        requires-project: townhall
+        requires-dragon: true
+        extra-scriptorium-slots: 4
+        stages:
+          - {title: Склепіння знань, needs: {DEEPSLATE_BRICKS: 128, COPPER_BLOCK: 8}}
+          - {title: Полиці й вітражі, needs: {BOOKSHELF: 32, PAPER: 128, LAPIS_LAZULI: 64}}
+          - {title: Зала Дракона, needs: {CRYING_OBSIDIAN: 16, ENDER_PEARL: 16, EMERALD: 24}}
+  # Пізня гра / нескінченний цикл: активується після перемоги над Драконом Краю (або /orders milestone dragon).
+  endgame:
+    require-dragon: true
+    milestone-key: ender_dragon
+    repeatable-tiers:
+      - {id: tier3-fortress, title: Укріплення краю (III), tier: 3, needs: {"#STONE": 512, IRON_INGOT: 64, COPPER_INGOT: 64}, reward-emeralds: 16}
+      - {id: tier3-caravan, title: Великий караванний фонд (III), tier: 3, needs: {WHEAT: 256, "#WOOL": 128, LEATHER: 64}, reward-emeralds: 18}
+      - {id: tier4-citadel, title: Столична цитадель (IV), tier: 4, needs: {DEEPSLATE_BRICKS: 256, IRON_BLOCK: 16, COPPER_BLOCK: 16}, reward-emeralds: 32}
+      - {id: tier4-archive, title: Експедиційний архів (IV), tier: 4, needs: {OBSIDIAN: 32, ENDER_PEARL: 16, BOOKSHELF: 32}, reward-emeralds: 36}
+    civic-orders:
+      - {id: bricks, title: "Громадська цегла для вулиць", item: BRICKS, goal: 64, reward: EMERALD, amount: 10, hours: 48, reason: "Після зведення Ратуші оновлюють майдан"}
+      - {id: lanterns, title: "Святкове освітлення площі", item: LANTERN, goal: 24, reward: EMERALD, amount: 8, hours: 48, reason: "Громада розширює вечірню варту"}
+      - {id: bookshelves, title: "Полиці для сільської ради", item: BOOKSHELF, goal: 16, reward: EMERALD, amount: 10, hours: 48, reason: "Хроніка села потребує місця"}
+      - {id: copper, title: "Мідні дахи громади", item: COPPER_INGOT, goal: 64, reward: EMERALD, amount: 10, hours: 48, reason: "Ратуша й вежі готуються до злив"}
+    dragon-orders:
+      - {id: obsidian-wall, title: "Обсидіан для форту (III)", item: OBSIDIAN, goal: 32, reward: EMERALD, amount: 16, hours: 72, reason: "Після перемоги над Драконом будують цитадель"}
+      - {id: ender-pearls, title: "Перли для маяків (III)", item: ENDER_PEARL, goal: 16, reward: EMERALD, amount: 14, hours: 72, reason: "Магічні кур'єри єднають далекі села"}
+      - {id: blaze-fuel, title: "Жар для кузні (IV)", item: BLAZE_ROD, goal: 12, reward: EMERALD, amount: 18, hours: 72, reason: "Найміцніші сплави гартують у високому жарі"}
+      - {id: shulker-crates, title: "Панцирі для скринь (IV)", item: SHULKER_SHELL, goal: 8, reward: EMERALD, amount: 24, hours: 72, reason: "Столиця споряджає найдальші експедиції"}
+    fortification-upkeep:
+      COBBLESTONE: 64
+      BREAD: 16
+      TORCH: 16
   # Рушій замовлень: вирішує, скільки карток показати й якого розміру, з огляду на поведінку гравців.
   # Партії змінюються цілими частками базового курсу. Місцеві закупівлі й обмін майстерні мають сталий розмір.
   engine:
@@ -338,7 +740,7 @@ orders:
       output-planks: 16
       plank-trade-stone: 16
     # Картку без жодного внеску через стільки годин замінює інша, якщо фонд може її оплатити. 0 вимикає.
-    stale-hours: 6
+    stale-hours: 18
     # Цільові запаси впливають на пріоритет. Що менша частка заповнення, то вищий пріоритет.
     # Курси: колода = 3, пшениця = 2, бруківка = 1.
     # Щоб фонд через це не спорожнів, кожне відоме село й спільний фонд мають добовий дохід.
@@ -449,4 +851,383 @@ templates:
     goal: 16
     reward: IRON_INGOT
     amount: 8
+    hours: 48
+  # === Розширені українські шаблони (0.4.0): разом 48 карток (8× від базових 6) ===
+  build-deepslate:
+    title: Глибосланець для підмурку
+    reason: Муляри закладають нову основу під вежу
+    kind: SUPPLY
+    target: COBBLED_DEEPSLATE
+    goal: 128
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  build-bricks:
+    title: Цегла для громадської печі
+    reason: Пічники розширюють сільську пекарню
+    kind: SUPPLY
+    target: BRICKS
+    goal: 32
+    reward: EMERALD
+    amount: 8
+    hours: 48
+  build-copper:
+    title: Мідь для даху ратуші
+    reason: Майстри накривають дзвіницю перед дощами
+    kind: SUPPLY
+    target: COPPER_INGOT
+    goal: 64
+    reward: EMERALD
+    amount: 8
+    hours: 48
+  build-andesite:
+    title: Андезит для майдану
+    reason: Пора вимостити стежку від воріт до дзвона
+    kind: SUPPLY
+    target: ANDESITE
+    goal: 128
+    reward: EMERALD
+    amount: 4
+    hours: 48
+  build-granite:
+    title: Граніт для колон
+    reason: Муляри прикрашають фасад ратуші
+    kind: SUPPLY
+    target: GRANITE
+    goal: 128
+    reward: EMERALD
+    amount: 4
+    hours: 48
+  build-diorite:
+    title: Діорит для ринкових прилавків
+    reason: Світлий камінь робить торгову площу охайною
+    kind: SUPPLY
+    target: DIORITE
+    goal: 128
+    reward: EMERALD
+    amount: 4
+    hours: 48
+  build-spruce-logs:
+    title: Ялинові колоди для укріплень
+    reason: Теслям потрібні міцні палі на стіни
+    kind: SUPPLY
+    target: SPRUCE_LOG
+    goal: 64
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  build-birch-logs:
+    title: Березові колоди для меблів
+    reason: У нову читальну залу потрібні лави й столи
+    kind: SUPPLY
+    target: BIRCH_LOG
+    goal: 64
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  build-acacia-logs:
+    title: Акація для навісів
+    reason: Погоничі будують тінь для караванного двору
+    kind: SUPPLY
+    target: ACACIA_LOG
+    goal: 64
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  build-dark-oak:
+    title: Темний дуб для воріт
+    reason: Важкі стулки воріт витримають будь-який удар
+    kind: SUPPLY
+    target: DARK_OAK_LOG
+    goal: 64
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  build-terracotta:
+    title: Теракота для покрівлі
+    reason: Гончарі готують черепицю для нових хат
+    kind: SUPPLY
+    target: TERRACOTTA
+    goal: 64
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  build-sand:
+    title: Пісок для віконного скла
+    reason: Скляр замінює розбиті вікна після бурі
+    kind: SUPPLY
+    target: SAND
+    goal: 128
+    reward: EMERALD
+    amount: 4
+    hours: 48
+  build-gravel:
+    title: Гравій на торговий тракт
+    reason: Караванам потрібна рівна дорога крізь болото
+    kind: SUPPLY
+    target: GRAVEL
+    goal: 128
+    reward: EMERALD
+    amount: 4
+    hours: 48
+  build-clay:
+    title: Глина для цегельного цеху
+    reason: Запаси глини в коморі майже вичерпано
+    kind: SUPPLY
+    target: CLAY_BALL
+    goal: 128
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  build-obsidian:
+    title: Обсидіан для фортеці
+    reason: Потрібен найміцніший камінь для цитаделі
+    kind: SUPPLY
+    target: OBSIDIAN
+    goal: 24
+    reward: EMERALD
+    amount: 12
+    hours: 72
+  food-bread:
+    title: Хліб для нічної варти
+    reason: Вартовий голем і люди просять свіжих буханців
+    kind: SUPPLY
+    target: BREAD
+    goal: 64
+    reward: EMERALD
+    amount: 8
+    hours: 48
+  food-carrots:
+    title: Морква для їдальні
+    reason: Кухарі готують запас овочів на тиждень
+    kind: SUPPLY
+    target: CARROT
+    goal: 128
+    reward: EMERALD
+    amount: 5
+    hours: 48
+  food-potatoes:
+    title: Картопля для льоху
+    reason: Закладаємо провіант для будівельних бригад
+    kind: SUPPLY
+    target: POTATO
+    goal: 128
+    reward: EMERALD
+    amount: 5
+    hours: 48
+  food-beetroot:
+    title: Буряк на сільський борщ
+    reason: Після зміни в кар'єрі робітникам потрібен обід
+    kind: SUPPLY
+    target: BEETROOT
+    goal: 128
+    reward: EMERALD
+    amount: 5
+    hours: 48
+  food-pumpkins:
+    title: Гарбузи для свята врожаю
+    reason: Пекарі та різблярі готують площу до вечора
+    kind: SUPPLY
+    target: PUMPKIN
+    goal: 64
+    reward: EMERALD
+    amount: 5
+    hours: 48
+  food-berries:
+    title: Солодкі ягоди для узвару
+    reason: Лісоруби просять теплий напій після зміни
+    kind: SUPPLY
+    target: SWEET_BERRIES
+    goal: 128
+    reward: EMERALD
+    amount: 5
+    hours: 48
+  food-kelp:
+    title: Сушені водорості в дорогу
+    reason: Легкий пайок для довгих міжсільських рейсів
+    kind: SUPPLY
+    target: DRIED_KELP
+    goal: 128
+    reward: EMERALD
+    amount: 4
+    hours: 48
+  food-salmon:
+    title: Наловити лосося
+    reason: Рибалка збирає улов на ярмарковий стіл
+    kind: FISH
+    target: SALMON
+    goal: 16
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  food-melon:
+    title: Скибки кавуна для каравану
+    reason: У спеку погоничі потребують свіжого плоду
+    kind: SUPPLY
+    target: MELON_SLICE
+    goal: 128
+    reward: EMERALD
+    amount: 4
+    hours: 48
+  war-skeletons:
+    title: Відігнати скелетів
+    reason: Лучники тримають у страху східну заставу
+    kind: HUNT
+    target: SKELETON
+    goal: 12
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  war-creepers:
+    title: Зачистка від кріперів
+    reason: Бережемо дошки замовлень і склади від вибухів
+    kind: HUNT
+    target: CREEPER
+    goal: 8
+    reward: EMERALD
+    amount: 8
+    hours: 48
+  war-spiders:
+    title: Нічний дозор проти павуків
+    reason: На стежці біля млина розвелося багато павуків
+    kind: HUNT
+    target: SPIDER
+    goal: 10
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  war-pillagers:
+    title: Відсіч розбійникам
+    reason: Розвідники бачили ворожий загін неподалік
+    kind: HUNT
+    target: PILLAGER
+    goal: 6
+    reward: EMERALD
+    amount: 10
+    hours: 48
+  war-arrows:
+    title: Запас стріл для веж
+    reason: Сторожовій варті потрібні повні колчани
+    kind: CRAFT
+    target: ARROW
+    goal: 64
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  war-shields:
+    title: Щити для добровольців
+    reason: Перед нальотом потрібно укріпити оборону воріт
+    kind: CRAFT
+    target: SHIELD
+    goal: 4
+    reward: EMERALD
+    amount: 8
+    hours: 48
+  war-iron-swords:
+    title: Залізні мечі для застави
+    reason: Зброяр оновлює клинки після важкої зміни
+    kind: CRAFT
+    target: IRON_SWORD
+    goal: 4
+    reward: EMERALD
+    amount: 10
+    hours: 48
+  war-lanterns:
+    title: Ліхтарі для темних доріг
+    reason: Світло відганяє монстрів від житлових кварталів
+    kind: CRAFT
+    target: LANTERN
+    goal: 16
+    reward: EMERALD
+    amount: 8
+    hours: 48
+  craft-chests:
+    title: Скрині для складу-пристані
+    reason: Потрібна тара для великих партій вантажу
+    kind: CRAFT
+    target: CHEST
+    goal: 16
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  craft-barrels:
+    title: Бочки для комори
+    reason: Комірник пакує зерно та солонину на зиму
+    kind: CRAFT
+    target: BARREL
+    goal: 16
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  craft-bookshelves:
+    title: Книжкові полиці для архіву
+    reason: Скрипторію бракує місця під нові трактати
+    kind: CRAFT
+    target: BOOKSHELF
+    goal: 8
+    reward: EMERALD
+    amount: 12
+    hours: 48
+  craft-torches:
+    title: Смолоскипи для шахтарів
+    reason: Освітлюємо штольні та стежку до кар'єру
+    kind: CRAFT
+    target: TORCH
+    goal: 64
+    reward: EMERALD
+    amount: 4
+    hours: 48
+  craft-paper:
+    title: Папір для Скрипторію
+    reason: Переписувачі готують бланки замовлень і книги
+    kind: SUPPLY
+    target: PAPER
+    goal: 64
+    reward: EMERALD
+    amount: 5
+    hours: 48
+  craft-leather:
+    title: Шкіра для караванної упряжі
+    reason: Без міцних пасків тюки не доїдуть цілими
+    kind: SUPPLY
+    target: LEATHER
+    goal: 32
+    reward: EMERALD
+    amount: 8
+    hours: 48
+  craft-wool:
+    title: Вовна для наметів і знамен
+    reason: Пастух збирає волокно на святковий ярмарок
+    kind: SUPPLY
+    target: WHITE_WOOL
+    goal: 64
+    reward: EMERALD
+    amount: 5
+    hours: 48
+  craft-lapis:
+    title: Лазурит для переписувачів
+    reason: Синій камінь потрібен для чарівних сувоїв
+    kind: SUPPLY
+    target: LAPIS_LAZULI
+    goal: 64
+    reward: EMERALD
+    amount: 6
+    hours: 48
+  craft-coal:
+    title: Вугілля для ковальні
+    reason: Плавильні працюють на повну потужність
+    kind: SUPPLY
+    target: COAL
+    goal: 64
+    reward: EMERALD
+    amount: 5
+    hours: 48
+  explore-taiga:
+    title: Розвідка тайги
+    reason: Картограф шукає ялинові ліси для лісопильні
+    kind: EXPLORE
+    biome: minecraft:taiga
+    goal: 2
+    reward: EMERALD
+    amount: 5
     hours: 48

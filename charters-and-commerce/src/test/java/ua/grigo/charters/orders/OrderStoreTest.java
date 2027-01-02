@@ -378,6 +378,23 @@ class OrderStoreTest {
         assertEquals(second.id(),db.board(0).getFirst().id());
     }
 
+    @Test void dailyRotationKeepsAnUntouchedCardUntilTheNextDay() throws Exception {
+        var logs=new Spec("Logs",Spec.Kind.SUPPLY,"OAK_LOG","","",16,"COBBLESTONE",44,48);
+        var wheat=new Spec("Wheat",Spec.Kind.SUPPLY,"WHEAT","","",24,"OAK_LOG",15,48);
+        var plan=new OrderRotation("system",1,List.of(new OrderRotation.Candidate("logs",logs,128),
+            new OrderRotation.Candidate("wheat",wheat,64)),new OrderRotation.Income(0,java.util.Map.of()),86400);
+        var engine=new OrderEngine(plan);
+        db.transaction(()->{db.seed("system","COBBLESTONE",44);engine.refill(db,plan.pool());return null;});
+        long first=db.board(0).getFirst().id();
+        reopen(start.plusSeconds(23*3600));
+        db.transaction(()->{db.seed("system","OAK_LOG",15);engine.refill(db,plan.pool());return null;});
+        assertEquals(first,db.board(0).getFirst().id());
+        reopen(start.plusSeconds(24*3600));
+        db.transaction(()->{engine.refill(db,plan.pool());return null;});
+        assertEquals("CANCELLED",db.order(first).state());
+        assertEquals("WHEAT",db.board(0).getFirst().spec().itemKey());
+    }
+
     @Test void dailyLimitGrowsWithRankAndEachRankGiftIsPaidOnce() throws Exception {
         db.rules(new OrderStore.Rules(10,5,List.of(new OrderStore.Rank("Friend",8,2)),"EMERALD"));
         long id=order(Spec.Kind.SUPPLY,"WOOD",100,100);

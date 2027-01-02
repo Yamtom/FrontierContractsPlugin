@@ -137,10 +137,74 @@ final class Templates {
             config.getInt(path+"carpentry.plank-trade-stone",OrderRotation.DEFAULT_PLANK_TRADE_STONE));
         return new OrderRotation(pool, slots, List.copyOf(candidates),
             income(configuredSection(config,defaults,path+"income")),
-            Math.max(0,config.getInt(path+"stale-hours",6))*3600L,setup.seconds(),
+            Math.max(0,config.getInt(path+"stale-hours",24))*3600L,setup.seconds(),
             upkeep(configuredSection(config,defaults,path+"consumption")),
             setup.recipe(),setup.plankTrade(),
             life(configuredSection(config,defaults,"orders.life")));
+    }
+
+    static RegionalEconomy regionalEconomy(ConfigurationSection config) {
+        var section=configuredSection(config,config.getRoot().getDefaults(),"orders.regional-economy");
+        if (section==null || !section.getBoolean("enabled")) return RegionalEconomy.NONE;
+        var profiles=new EnumMap<VillageTrade,RegionalEconomy.Profile>(VillageTrade.class);
+        for (var biome:VillageTrade.values()) {
+            var profile=section.getConfigurationSection("profiles."+biome.name());
+            if (profile==null) continue;
+            profiles.put(biome,new RegionalEconomy.Profile(income(profile.getConfigurationSection("income")),
+                itemAmounts(profile.getConfigurationSection("exports"),0),regionalNeeds(profile.getConfigurationSection("imports")),
+                production(profile.getConfigurationSection("workshop"))));
+        }
+        var overrides=new TreeMap<String,VillageTrade>();
+        var list=section.getConfigurationSection("profile-overrides");
+        if (list!=null) for (String pool:list.getKeys(false)) {
+            String name=required(list,pool).toUpperCase(Locale.ROOT);
+            var profile=name.equals("FORGE")?VillageTrade.DESERT:VillageTrade.valueOf(name);
+            if (!profiles.containsKey(profile)) throw new IllegalArgumentException("Немає профілю: "+profile);
+            overrides.put(pool,profile);
+        }
+        return new RegionalEconomy(Map.copyOf(profiles),regionalNeeds(section.getConfigurationSection("event-supplies")),
+            between(section,"max-distance",48,16384),between(section,"routes-per-village",1,8),between(section,"hours",24,168),
+            section.isSet("smiths-for-forge")?between(section,"smiths-for-forge",0,12):0,Map.copyOf(overrides),
+            haulConfig(config));
+    }
+
+    private static List<RegionalEconomy.Need> regionalNeeds(ConfigurationSection section) {
+        if (section==null) return List.of();
+        var needs=new ArrayList<RegionalEconomy.Need>();
+        for (String key:section.getKeys(false)) {
+            var row=section.getConfigurationSection(key);
+            if (row==null) throw new IllegalArgumentException("Некоректна потреба: "+key);
+            String item=material(key).name(), reward=material(required(row,"reward")).name();
+            if (item.equals(reward)) throw new IllegalArgumentException("Товар і оплата збігаються: "+key);
+            int lot=between(row,"lot",1,1728);
+            int target=between(row,"target",lot,16384);
+            int purchase=between(row,"purchase",1,1728);
+            int freight=row.isSet("freight")?between(row,"freight",1,purchase):purchase;
+            needs.add(new RegionalEconomy.Need(item,target,lot,reward,purchase,freight,required(row,"reason")));
+        }
+        return List.copyOf(needs);
+    }
+
+    private static Map<String,Integer> itemAmounts(ConfigurationSection section,int minimum) {
+        var items=new TreeMap<String,Integer>();
+        if (section!=null) for (String key:section.getKeys(false))
+            items.put(material(key).name(),between(section,key,minimum,16384));
+        return Map.copyOf(items);
+    }
+
+    private static RegionalEconomy.Production production(ConfigurationSection section) {
+        if (section==null) return null;
+        String input=material(required(section,"input")).name();
+        String output=material(required(section,"output")).name();
+        var extra=itemAmounts(section.getConfigurationSection("extra-inputs"),1);
+        String project=section.getString("after-project","");
+        if (input.equals(output) || extra.containsKey(output) || extra.containsKey(input)
+            || !Set.of("",Project.STOREHOUSE,Project.BAKERY).contains(project))
+            throw new IllegalArgumentException("Некоректний рецепт: "+section.getCurrentPath());
+        int produced=between(section,"produced",1,1728);
+        var recipe=new OrderRotation.Recipe(required(section,"id"),input,between(section,"consumed",1,1728),output,produced);
+        return new RegionalEconomy.Production(recipe,extra,between(section,"seconds",1,86400),
+            between(section,"goal",produced,16384),project);
     }
 
     static OrderEngine.Tuning tuning(ConfigurationSection config) {
@@ -177,25 +241,51 @@ final class Templates {
 
     /** Every material needs a stock goal, because its card names the price. */
     static Project project(ConfigurationSection config, OrderRotation rotation) {
-        String path = "orders.project";
-        var s = configuredSection(config,config.getRoot().getDefaults(),path);
-        if (s == null || !s.getBoolean("enabled") || rotation.candidates().isEmpty()) return Project.NONE;
-        var granary=projectStages(s,path,rotation,config.isSet(path),between(s,"stock-bonus-percent",0,400));
-        boolean placeBlocks=s.getBoolean("place-blocks",true);
-        var bakerySection=configuredSection(config,config.getRoot().getDefaults(),path+".bakery");
-        if (!granary.enabled() || bakerySection==null || !bakerySection.getBoolean("enabled")) {
-            return granary.enabled()
-                ? new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),null,0,placeBlocks)
-                : granary;
-        }
-        var bakery=projectStages(bakerySection,path+".bakery",rotation,config.isSet(path+".bakery"),0);
-        if (!bakery.enabled()) {
-            return new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),null,0,placeBlocks);
-        }
-        int vote=Math.min(between(bakerySection,"select-after",1,20736),Math.min(granary.total(1),bakery.total(1)));
-        return new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),bakery,vote,placeBlocks);
+        return project(config,rotation,MaterialGroups.DEFAULT);
     }
-    private static Project projectStages(ConfigurationSection s,String path,OrderRotation rotation,boolean explicit,int bonus) {
+    static Project project(ConfigurationSection config, OrderRotation rotation, MaterialGroups groups) {
+        String path = "orders.project";
+        var defaults = config.getRoot().getDefaults();
+        var s = configuredSection(config,defaults,path);
+        if (s == null || !s.getBoolean("enabled") || rotation.candidates().isEmpty()) return Project.NONE;
+        var granary=projectStages(s,path,rotation,config.isSet(path),between(s,"stock-bonus-percent",0,400),groups,false);
+        boolean placeBlocks=s.getBoolean("place-blocks",true);
+        var bakerySection=configuredSection(config,defaults,path+".bakery");
+        Project bakery=null;
+        int vote=0;
+        if (granary.enabled() && bakerySection!=null && bakerySection.getBoolean("enabled")) {
+            var loaded=projectStages(bakerySection,path+".bakery",rotation,config.isSet(path+".bakery"),0,groups,false);
+            if (loaded.enabled()) {
+                bakery=loaded;
+                vote=Math.min(between(bakerySection,"select-after",1,20736),Math.min(granary.total(1),bakery.total(1)));
+            }
+        }
+        var extras=new LinkedHashMap<String,Project>();
+        var buildingsSection=configuredSection(config,defaults,path+".buildings");
+        if (granary.enabled() && buildingsSection!=null) {
+            for (String kind:buildingsSection.getKeys(false)) {
+                var b=buildingsSection.getConfigurationSection(kind);
+                if (b==null || !b.getBoolean("enabled",true)) continue;
+                var loaded=projectStages(b,path+".buildings."+kind,rotation,false,
+                    Math.max(0,b.getInt("stock-bonus-percent",0)),groups,true);
+                if (!loaded.enabled()) continue;
+                extras.put(kind.trim().toLowerCase(Locale.ROOT),new Project(
+                    loaded.title(),loaded.stockBonusPercent(),loaded.stages(),null,0,placeBlocks,Map.of(),
+                    b.getString("requires-project",""),
+                    b.getBoolean("requires-dragon",false),
+                    b.getBoolean("repeatable",false),
+                    Math.clamp(b.getInt("watch-bread-discount-percent",0),0,80),
+                    Math.clamp(b.getInt("raid-reduction-percent",0),0,80),
+                    Math.max(0,b.getInt("extra-route-slots",0)),
+                    Math.max(0,b.getInt("extra-scriptorium-slots",0))));
+            }
+        }
+        if (!granary.enabled()) return granary;
+        return new Project(granary.title(),granary.stockBonusPercent(),granary.stages(),bakery,vote,placeBlocks,
+            extras,"",false,false,0,0,0,0);
+    }
+    private static Project projectStages(ConfigurationSection s,String path,OrderRotation rotation,boolean explicit,int bonus,
+                                         MaterialGroups groups,boolean allowAnyMaterial) {
         var stages = new ArrayList<Project.Stage>();
         if (!s.isList("stages")) throw new IllegalArgumentException("У "+path+".stages має бути список від 1 до 9 етапів.");
         for (var listed : s.getList("stages")) {
@@ -203,10 +293,14 @@ final class Templates {
             var title = entry.get("title") instanceof String text ? text.trim() : "";
             var needs = new TreeMap<String,Integer>();
             if (entry.get("needs") instanceof Map<?,?> items) for (var item : items.entrySet()) {
-                String name = material(String.valueOf(item.getKey())).name();
-                if (!(item.getValue() instanceof Integer n) || n < 1 || n > 2304)
-                    throw new IllegalArgumentException("Перевірте "+path+".stages: кількість "+name+" від 1 до 2304.");
-                if (rotation.candidates().stream().noneMatch(c -> c.spec().itemKey().equals(name))) {
+                String rawKey = String.valueOf(item.getKey()).trim();
+                String name = (MaterialGroups.isGroup(rawKey) && groups!=null && groups.group(rawKey)!=null)
+                    ? MaterialGroups.normalizeKey(rawKey)
+                    : material(rawKey).name();
+                if (!(item.getValue() instanceof Integer n) || n < 1 || n > 10000)
+                    throw new IllegalArgumentException("Перевірте "+path+".stages: кількість "+name+" від 1 до 10000.");
+                if (!allowAnyMaterial && !MaterialGroups.isGroup(name)
+                        && rotation.candidates().stream().noneMatch(c -> c.spec().itemKey().equals(name))) {
                     // An older configuration with its own stock goals should still start with this version.
                     if (!explicit) return Project.NONE;
                     throw new IllegalArgumentException("Матеріал "+name+" з "+path+".stages має бути в orders.rotation.stock-goals.");
@@ -405,7 +499,8 @@ final class Templates {
             if (!s.getBoolean("enabled",true)) continue;
             var stock = items(config,defaults,path+".goods."+id+".stock");
             String requires=Objects.requireNonNullElse(s.getString("requires-project"),"");
-            if (!requires.isEmpty() && !requires.equals(Project.STOREHOUSE) && !requires.equals(Project.BAKERY))
+            if (!requires.isEmpty() && !requires.equals(Project.STOREHOUSE) && !requires.equals(Project.BAKERY)
+                    && !Project.EXTRA_KINDS.contains(requires))
                 throw new IllegalArgumentException("Невідомий проєкт для послуги "+id);
             goods.add(new Services.Good(id, required(s,"title"), stock,
                 between(s,"emeralds",0,2304), material(required(s,"output")).name(), between(s,"amount",1,2304), between(s,"minutes",1,10080)*60L,
@@ -425,9 +520,185 @@ final class Templates {
         var guard=g==null || !g.getBoolean("enabled") ? null : new Services.Watch(
             between(g,"emeralds",1,2304),between(g,"bread-per-shift",1,2304),between(g,"shift-hours",1,168)*3600L);
         var c = configuredSection(config,defaults,path+".contract");
-        var contract=c==null || !c.getBoolean("enabled") ? null : new Services.Contract(between(c,"emeralds",1,2304));
+        var contract=c==null || !c.getBoolean("enabled") ? null : new Services.Contract(
+            between(c,"emeralds",1,2304),Objects.requireNonNullElse(c.getString("requires-project"),""));
         return new Services(keep, scriptorium, List.copyOf(goods), n == null || !n.getBoolean("enabled") ? null
             : new Services.News(between(n,"settle-minutes",0,10080)*60L, between(n,"audience-days",1,3650)*86400L),guard,contract);
+    }
+
+    static MaterialGroups materialGroups(ConfigurationSection config) {
+        var defaults=config.getRoot().getDefaults();
+        var section=configuredSection(config,defaults,"orders.material-groups");
+        if (section==null) return MaterialGroups.DEFAULT;
+        var map=new LinkedHashMap<String,MaterialGroups.Group>(MaterialGroups.DEFAULT.groups());
+        for (String key:section.getKeys(false)) {
+            var entry=section.getConfigurationSection(key);
+            if (entry==null) continue;
+            String normalized=MaterialGroups.normalizeKey(key);
+            if (!normalized.startsWith("#")) normalized="#"+normalized;
+            String label=entry.getString("label",normalized);
+            var members=new ArrayList<String>();
+            for (String m:entry.getStringList("items")) {
+                members.add(material(m).name());
+            }
+            if (!members.isEmpty()) map.put(normalized,new MaterialGroups.Group(normalized,label,members));
+        }
+        return new MaterialGroups(map);
+    }
+
+    static BiomeCatalog biomeCatalog(ConfigurationSection config) {
+        var defaults=config.getRoot().getDefaults();
+        var section=configuredSection(config,defaults,"orders.biome-trades");
+        if (section==null) return BiomeCatalog.DEFAULT;
+        var map=new EnumMap<VillageTrade,List<OrderRotation.Candidate>>(VillageTrade.class);
+        for (String biomeKey:section.getKeys(false)) {
+            VillageTrade trade;
+            try { trade=VillageTrade.valueOf(biomeKey.trim().toUpperCase(Locale.ROOT)); }
+            catch (IllegalArgumentException ex) { continue; }
+            var list=section.getMapList(biomeKey);
+            var candidates=new ArrayList<OrderRotation.Candidate>();
+            int idx=0;
+            for (var row:list) {
+                String label=row.get("label") instanceof String s?s.trim():"";
+                String item=row.get("item") instanceof String s?s.trim():"";
+                String payment=row.get("payment") instanceof String s?s.trim():"EMERALD";
+                String reason=row.get("reason") instanceof String s?s.trim():"";
+                int qty=row.get("quantity") instanceof Number n?n.intValue():16;
+                int price=row.get("price") instanceof Number n?n.intValue():4;
+                int stock=row.get("stock") instanceof Number n?n.intValue():qty*4;
+                boolean both=!(row.get("sell") instanceof Boolean b) || b;
+                if (item.isEmpty()) continue;
+                String normItem=MaterialGroups.isGroup(item)?MaterialGroups.normalizeKey(item):material(item).name();
+                String normPay=material(payment).name();
+                if (normItem.equals(normPay)) continue;
+                candidates.addAll(BiomeCatalog.candidatesFor(trade,idx++,
+                    new BiomeCatalog.Entry(label,normItem,qty,normPay,price,reason,both,stock)));
+            }
+            if (!candidates.isEmpty()) map.put(trade,candidates);
+        }
+        return new BiomeCatalog(map);
+    }
+
+    static SurplusMarket surplusMarket(ConfigurationSection config) {
+        var defaults=config.getRoot().getDefaults();
+        var section=configuredSection(config,defaults,"orders.surplus");
+        if (section==null || !section.getBoolean("enabled",false)) return SurplusMarket.NONE;
+        var items=new ArrayList<SurplusMarket.Item>();
+        for (var row:section.getMapList("items")) {
+            String rawItem=row.get("item") instanceof String s?s.trim():"";
+            if (rawItem.isEmpty()) continue;
+            String item=MaterialGroups.isGroup(rawItem)?MaterialGroups.normalizeKey(rawItem):material(rawItem).name();
+            String label=row.get("label") instanceof String s?s.trim():item;
+            int batch=row.get("batch") instanceof Number n?n.intValue():64;
+            int emeralds=row.get("emeralds") instanceof Number n?n.intValue():2;
+            String reason=row.get("reason") instanceof String s?s.trim():"";
+            items.add(new SurplusMarket.Item(item,label,batch,emeralds,reason));
+        }
+        return new SurplusMarket(true,
+            section.getInt("slots-per-day",2),
+            section.getInt("min-batch",64),
+            section.getInt("max-batch",256),
+            section.getInt("hours",24),
+            section.getInt("reputation-bonus",16),
+            config.getInt("orders.values.EMERALD",16),
+            items);
+    }
+
+    static HaulConfig haulConfig(ConfigurationSection config) {
+        var defaults=config.getRoot().getDefaults();
+        var section=configuredSection(config,defaults,"orders.haul");
+        if (section==null || !section.getBoolean("enabled",true)) return HaulConfig.NONE;
+        return new HaulConfig(
+            true,
+            section.getInt("min-batch",256),
+            section.getInt("max-batch",640),
+            section.getInt("bale-size",64),
+            section.getBoolean("bales-enabled",true),
+            section.getInt("surplus-threshold-percent",70),
+            section.getInt("deficit-threshold-percent",40),
+            section.getLong("cooldown-hours",24)*3600L,
+            section.getInt("routes-per-village",2),
+            section.getInt("hours",60),
+            section.getInt("max-distance",4096),
+            section.getInt("established-threshold",3),
+            section.getInt("established-reward-bonus-percent",25),
+            section.getInt("established-batch-bonus-percent",25),
+            section.getInt("established-service-discount-percent",15),
+            section.getInt("distance-bonus-per-100-blocks",10),
+            section.getInt("max-distance-bonus-percent",60));
+    }
+
+    static EndgameConfig endgameConfig(ConfigurationSection config) {
+        var defaults=config.getRoot().getDefaults();
+        var section=configuredSection(config,defaults,"orders.endgame");
+        if (section==null) return EndgameConfig.NONE;
+        boolean requireDragon=section.getBoolean("require-dragon",true);
+        String milestoneKey=section.getString("milestone-key",EndgameConfig.DEFAULT_MILESTONE);
+        var tiers=new ArrayList<EndgameConfig.TierEstimate>();
+        for (var row:section.getMapList("repeatable-tiers")) {
+            String id=row.get("id") instanceof String s?s.trim():"";
+            String title=row.get("title") instanceof String s?s.trim():id;
+            int tier=row.get("tier") instanceof Number n?n.intValue():3;
+            int reward=row.get("reward-emeralds") instanceof Number n?n.intValue():8;
+            var needs=new TreeMap<String,Integer>();
+            if (row.get("needs") instanceof Map<?,?> rawNeeds) {
+                for (var ne:rawNeeds.entrySet()) {
+                    String k=String.valueOf(ne.getKey()).trim();
+                    String norm=MaterialGroups.isGroup(k)?MaterialGroups.normalizeKey(k):material(k).name();
+                    int q=ne.getValue() instanceof Number num?Math.max(1,num.intValue()):64;
+                    needs.put(norm,q);
+                }
+            }
+            if (!id.isEmpty() && !needs.isEmpty()) tiers.add(new EndgameConfig.TierEstimate(id,title,tier,needs,reward));
+        }
+        var civic=endgameCandidates(section.getMapList("civic-orders"),"civic-");
+        var dragon=endgameCandidates(section.getMapList("dragon-orders"),"dragon-");
+        var upkeep=new TreeMap<String,Integer>();
+        var upSec=section.getConfigurationSection("fortification-upkeep");
+        if (upSec!=null) for (String k:upSec.getKeys(false)) upkeep.put(material(k).name(),Math.max(1,upSec.getInt(k)));
+        return new EndgameConfig(requireDragon,milestoneKey,tiers,civic,dragon,upkeep);
+    }
+
+    private static List<OrderRotation.Candidate> endgameCandidates(List<Map<?,?>> rawList,String prefix) {
+        var out=new ArrayList<OrderRotation.Candidate>();
+        int idx=0;
+        for (var row:rawList) {
+            String id=row.get("id") instanceof String s?s.trim():(prefix+(idx++));
+            String title=row.get("title") instanceof String s?s.trim():id;
+            String rawItem=row.get("item") instanceof String s?s.trim():"";
+            if (rawItem.isEmpty()) continue;
+            String item=MaterialGroups.isGroup(rawItem)?MaterialGroups.normalizeKey(rawItem):material(rawItem).name();
+            String reward=row.get("reward") instanceof String s?material(s.trim()).name():"EMERALD";
+            int goal=row.get("goal") instanceof Number n?Math.max(1,n.intValue()):64;
+            int amount=row.get("amount") instanceof Number n?Math.max(1,n.intValue()):4;
+            int hours=row.get("hours") instanceof Number n?Math.max(1,n.intValue()):48;
+            int stock=row.get("stock") instanceof Number n?Math.max(goal,n.intValue()):goal*2;
+            String reason=row.get("reason") instanceof String s?s.trim():"Пізній контракт громади";
+            out.add(new OrderRotation.Candidate(prefix+id,
+                new Spec(title,Spec.Kind.SUPPLY,item,"","",goal,reward,amount,hours,false,reason),stock));
+        }
+        return out;
+    }
+
+    static VillageVoices villageVoices(ConfigurationSection config) {
+        var section=configuredSection(config,config.getRoot().getDefaults(),"orders.voices");
+        if (section==null) return VillageVoices.DEFAULT;
+        var map=new EnumMap<VillageVoices.Role,Map<VillageVoices.Situation,List<String>>>(VillageVoices.Role.class);
+        for (String roleKey:section.getKeys(false)) {
+            var rSec=section.getConfigurationSection(roleKey);
+            if (rSec==null) continue;
+            var role=VillageVoices.Role.parse(roleKey);
+            var bySit=new EnumMap<VillageVoices.Situation,List<String>>(VillageVoices.Situation.class);
+            for (String sitKey:rSec.getKeys(false)) {
+                VillageVoices.Situation sit;
+                try { sit=VillageVoices.Situation.valueOf(sitKey.trim().toUpperCase(Locale.ROOT)); }
+                catch (IllegalArgumentException ex) { continue; }
+                var lines=rSec.getStringList(sitKey);
+                if (!lines.isEmpty()) bySit.put(sit,lines);
+            }
+            if (!bySit.isEmpty()) map.put(role,bySit);
+        }
+        return new VillageVoices(map);
     }
     /** Words for goods the administrator has not described come from the defaults, if the material is the same. */
     private static Services.Voice voice(ConfigurationSection config, ConfigurationSection defaults, String path, Map<String,Integer> stock) {
