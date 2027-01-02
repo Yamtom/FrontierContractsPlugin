@@ -282,8 +282,8 @@ final class Templates {
             ranks.add(new OrderStore.Rank(name, items, gift));
         }
         ranks.sort(Comparator.comparingInt(OrderStore.Rank::items));
-        return new OrderStore.Rules(config.getInt("orders.reputation.daily-limit"),
-            config.getInt("orders.reputation.limit-per-rank"), List.copyOf(ranks),
+        return new OrderStore.Rules(Bounds.whole(config.get("orders.reputation.daily-limit"),"orders.reputation.daily-limit",0,1_000_000),
+            Bounds.whole(config.get("orders.reputation.limit-per-rank"),"orders.reputation.limit-per-rank",0,1_000_000), List.copyOf(ranks),
             material(config.getString("orders.reputation.gift-item", "EMERALD")).name());
     }
 
@@ -291,10 +291,11 @@ final class Templates {
         String path = "orders.personal.";
         if (!config.getBoolean(path+"enabled")) return OrderRotation.Personal.NONE;
         int hours = config.getInt(path+"hours"), specialHours = config.getInt(path+"special.every-hours");
-        var sizes = config.getIntegerList(path+"sizes");
-        var bonus = config.getIntegerList(path+"bonus-percent");
-        if (hours < 1 || specialHours < 1 || sizes.isEmpty() || bonus.isEmpty())
-            throw new IllegalArgumentException("Перевірте orders.personal: години, sizes і bonus-percent.");
+        var sizes = Bounds.wholeList(config.get(path+"sizes"),path+"sizes",1,2304);
+        var bonus = Bounds.wholeList(config.get(path+"bonus-percent"),path+"bonus-percent",0,400);
+        var amounts = Bounds.wholeList(config.get(path+"special.amounts"),path+"special.amounts",0,2304);
+        if (hours < 1 || specialHours < 1)
+            throw new IllegalArgumentException("Перевірте orders.personal: hours і special.every-hours.");
         var rawItems = config.getMapList(path + "special.items");
         if (rawItems.isEmpty() && config.getRoot() != null && config.getRoot().getDefaults() != null) {
             rawItems = config.getRoot().getDefaults().getMapList(path + "special.items");
@@ -312,7 +313,7 @@ final class Templates {
         return new OrderRotation.Personal(hours*3600L, sizes, bonus,
             config.getInt(path+"special.min-rank"), specialHours*3600L,
             material(config.getString(path+"special.reward", "DIAMOND")).name(),
-            config.getIntegerList(path+"special.amounts"),
+            amounts,
             Math.clamp(config.getInt(path+"reserve-percent",40),0,100),
             List.copyOf(specialItems));
     }
