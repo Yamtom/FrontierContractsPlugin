@@ -47,7 +47,24 @@ record OrderRotation(String pool, int slots, List<Candidate> candidates, Income 
     /** Lists are indexed by rank, the first entry for the first rank; a short list repeats its last entry. */
     record Personal(long everySeconds, List<Integer> sizes, List<Integer> bonusPercent,
                     int specialRank, long specialEverySeconds, String specialReward, List<Integer> specialAmounts,
-                    int reservePercent, List<SpecialItem> specialItems) {
+                    int reservePercent, List<SpecialItem> specialItems, Trust trust) {
+        /**
+         * What grows with the ranks. perPlayer: the elder's requests of one player in all settlements during
+         * specialEverySeconds, 0 for any number. bookRank: from here on the request also brings a book of the local
+         * school, 0 for never. reserve: the share of the fund by rank; empty leaves reservePercent for everyone.
+         */
+        record Trust(int perPlayer, int bookRank, List<Integer> reserve, Ventures ventures) {
+            static final Trust NONE = new Trust(0,0,List.of(),Ventures.NONE);
+        }
+        /** More would ask for whole chests of iron at the last ranks. */
+        static final int MOST_SCALE = 4;
+        Personal(long everySeconds, List<Integer> sizes, List<Integer> bonusPercent,
+                 int specialRank, long specialEverySeconds, String specialReward, List<Integer> specialAmounts,
+                 int reservePercent, List<SpecialItem> specialItems) {
+            this(everySeconds, sizes, bonusPercent, specialRank, specialEverySeconds, specialReward, specialAmounts,
+                reservePercent, specialItems, Trust.NONE);
+        }
+        int reserve(int rank) { return trust.reserve().isEmpty() ? reservePercent : at(trust.reserve(),rank); }
         Personal(long everySeconds, List<Integer> sizes, List<Integer> bonusPercent,
                  int specialRank, long specialEverySeconds, String specialReward, List<Integer> specialAmounts,
                  int reservePercent) {

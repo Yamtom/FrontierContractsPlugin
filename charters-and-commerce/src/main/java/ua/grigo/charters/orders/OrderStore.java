@@ -18,31 +18,55 @@ final class OrderStore implements AutoCloseable {
 
     record Rank(String name,int items,int gift) {}
     /** Ranks are sorted by items; a daily limit of 0 means no limit. */
-    record Rules(int dailyLimit,int limitPerRank,List<Rank> ranks,String giftItem) {
+    /** itemPoints: most reputation one material may bring at one settlement in a day, 0 for no such limit. */
+    record Rules(int dailyLimit,int limitPerRank,List<Rank> ranks,String giftItem,int itemPoints,List<Integer> discounts) {
         static final Rules NONE=new Rules(0,0,List.of(),"");
+        Rules(int dailyLimit,int limitPerRank,List<Rank> ranks,String giftItem) {
+            this(dailyLimit,limitPerRank,ranks,giftItem,0,List.of());
+        }
+        /** Percent off the emerald part of a price; a short list repeats its last entry. */
+        int discount(int rank) { return rank<1 || discounts.isEmpty() ? 0 : discounts.get(Math.min(rank,discounts.size())-1); }
     }
     record Standing(long items,Rank rank,Rank next,int today) {}
     private Rules rules=Rules.NONE;
     void rules(Rules value) { rules=value; }
+    Rules rules() { return rules; }
+    private long failPause=0, declinePause=0;
+    /** How long a settlement offers a player nothing personal after a missed deadline or a request handed back. */
+    void trust(long failSeconds,long declineSeconds) { failPause=failSeconds; declinePause=declineSeconds; }
     /** Weighted reputation earned by this player at one settlement. */
     long reputation(String pool,String actor) throws SQLException {
+        int most=rules.itemPoints();
         return number("""
-            SELECT coalesce(sum(
-                (CASE
-                    WHEN o.kind='EXPLORE' THEN l.n * 32
-                    WHEN o.kind='CRAFT' THEN l.n * 4
-                    WHEN o.kind='HUNT' THEN l.n * 3
-                    WHEN o.kind='FISH' THEN l.n * 2
-                    WHEN o.kind='DELIVER' THEN l.n * 2
-                    WHEN o.target='COBBLESTONE' THEN max(1, l.n / 2)
-                    ELSE l.n
-                END) * (1 + coalesce(p.special, 0))
-            ), 0)
-            FROM ledger l
-            JOIN orders o ON o.id = l.order_id
-            LEFT JOIN personal p ON p.order_id = l.order_id
-            WHERE l.settlement_id=? AND l.actor=?
-            """, pool, actor)
+            SELECT coalesce(sum(CASE WHEN most>0 THEN min(most,points) ELSE points END),0) FROM (
+                SELECT most,sum(points) AS points FROM (
+                    SELECT l.item AS item,l.utc/86400 AS day,
+                        (CASE
+                            WHEN o.kind='EXPLORE' THEN l.n * 32
+                            WHEN o.kind='CRAFT' THEN l.n * 4
+                            WHEN o.kind='HUNT' THEN l.n * 3
+                            WHEN o.kind='FISH' THEN l.n * 2
+                            WHEN o.kind='DELIVER' THEN l.n * 2
+                            WHEN o.target='COBBLESTONE' THEN max(1, l.n / 2)
+                            ELSE l.n
+                        END) * (CASE WHEN p.special=1 THEN 2 ELSE 1 END) AS points,
+                        (CASE
+                            WHEN ?=0 OR p.order_id IS NOT NULL OR l.utc<(SELECT since FROM rule_starts WHERE rule='item-points') THEN 0
+                            WHEN o.kind='DELIVER' THEN 2*?
+                            WHEN o.kind IN ('SUPPLY','CRAFT') OR o.target LIKE 'ITEM:%' THEN ?
+                            ELSE 0
+                        END) AS most
+                    FROM ledger l
+                    JOIN orders o ON o.id = l.order_id
+                    LEFT JOIN personal p ON p.order_id = l.order_id
+                    WHERE l.settlement_id=? AND l.actor=?
+                ) GROUP BY most,CASE WHEN most>0 THEN item END,CASE WHEN most>0 THEN day END)
+            """, most, most, most, pool, actor)
+            +number("""
+                SELECT coalesce(sum(t.reputation),0) FROM request_terms t
+                JOIN personal p ON p.order_id=t.order_id JOIN orders o ON o.id=t.order_id
+                WHERE p.pool=? AND p.owner=? AND o.state='COMPLETED'
+                """,pool,actor)
             +number("SELECT coalesce(sum(reputation),0) FROM settlement_samples WHERE pool=? AND actor=?",pool,actor);
     }
     /** Remaining daily allowance at this settlement after subtracting cargo already carried there. */
@@ -64,9 +88,17 @@ final class OrderStore implements AutoCloseable {
             SELECT coalesce(sum(l.n),0) FROM ledger l JOIN orders o ON o.id=l.order_id
             WHERE l.settlement_id=? AND l.actor=? AND l.utc>?
               AND (o.kind IN ('SUPPLY','CRAFT','DELIVER') OR o.target LIKE 'ITEM:%')
+              AND NOT EXISTS(SELECT 1 FROM personal p WHERE p.order_id=l.order_id AND p.special>=2)
             """,pool,actor,now()-86400);
         return (int)Math.clamp(rules.dailyLimit()+ranked*rules.limitPerRank()-used,0,Integer.MAX_VALUE);
     }
+    /** The same for one order: an expedition or an errand has its own pace and uses none of the daily limit. */
+    int allowance(Order o,String actor) throws SQLException {
+        var kind=kind(o.id);
+        return kind!=null && kind.ownPace() ? Integer.MAX_VALUE : allowance(o.pool,actor);
+    }
+    /** Percent off the emerald part of a price here. */
+    int discount(String pool,String actor) throws SQLException { return rules.discount(rankIndex(pool,actor)); }
     /** 0 for a stranger, then 1 for the first rank and so on. */
     int rankIndex(String pool,String actor) throws SQLException {
         long total=reputation(pool,actor);
@@ -347,6 +379,13 @@ final class OrderStore implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS project_material_mix(project_id INTEGER NOT NULL,group_key TEXT NOT NULL,material TEXT NOT NULL,qty INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(project_id,group_key,material))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS fortification_cycles(pool TEXT NOT NULL,kind TEXT NOT NULL,cycles INTEGER NOT NULL DEFAULT 0,last_completed_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(pool,kind))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS route_cooldowns(source TEXT NOT NULL,destination TEXT NOT NULL,item TEXT NOT NULL,last_published_at INTEGER NOT NULL,PRIMARY KEY(source,destination,item))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS request_terms(order_id INTEGER PRIMARY KEY REFERENCES personal(order_id),card TEXT NOT NULL,reputation INTEGER NOT NULL,bonus TEXT NOT NULL,source TEXT NOT NULL)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS request_source ON request_terms(source) WHERE source<>''");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS trust_pauses(pool TEXT NOT NULL,actor TEXT NOT NULL,until INTEGER NOT NULL,PRIMARY KEY(pool,actor))");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS personal_owner ON personal(owner,special,created)");
+            // A new reputation rule counts from the day it arrives, so nobody loses a rank to it.
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS rule_starts(rule TEXT PRIMARY KEY,since INTEGER NOT NULL)");
+            s.executeUpdate("INSERT OR IGNORE INTO rule_starts VALUES('item-points',"+now()+")");
             s.execute("PRAGMA user_version=8");
             db.commit();
             db.setAutoCommit(true);
@@ -501,18 +540,74 @@ final class OrderStore implements AutoCloseable {
             ORDER BY (o.id=?) DESC,o.ends,o.id LIMIT 28 OFFSET ?
             """,this::row,now(),actor,actor,tracked,actor,actor,tracked,27L*page);
     }
-    boolean isSpecial(long id) throws SQLException {
-        return number("SELECT count(*) FROM personal WHERE order_id=? AND special=1",id)>0;
+    /** null for a shared card. */
+    RequestKind kind(long id) throws SQLException {
+        return query("SELECT special FROM personal WHERE order_id=?",r->RequestKind.of(r.getInt(1)),id).stream().findFirst().orElse(null);
     }
+    boolean isSpecial(long id) throws SQLException { return kind(id)==RequestKind.ELDER; }
     long specialCount(String pool,String owner) throws SQLException {
         return number("SELECT count(*) FROM personal WHERE pool=? AND owner=? AND special=1",pool,owner);
     }
+    /**
+     * What a request promises besides the reward on the card: reputation and one more item for finishing it all.
+     * card is its ID in the configuration, source the trader who gave it; each of them may be empty.
+     */
+    record Terms(String card,int reputation,String bonus,String source) {
+        static final Terms NONE=new Terms("",0,"","");
+    }
+    Terms terms(long id) throws SQLException {
+        return query("SELECT card,reputation,bonus,source FROM request_terms WHERE order_id=?",
+            r->new Terms(r.getString(1),r.getInt(2),r.getString(3),r.getString(4)),id).stream().findFirst().orElse(Terms.NONE);
+    }
+    /** When this player last took a request of this kind in any settlement, or 0. */
+    long lastAsked(String owner,RequestKind kind) throws SQLException {
+        return number("SELECT coalesce(max(created),0) FROM personal WHERE owner=? AND special=?",owner,kind.code());
+    }
+    long askedSince(String owner,RequestKind kind,long seconds) throws SQLException {
+        return number("SELECT count(*) FROM personal WHERE owner=? AND special=? AND created>?",owner,kind.code(),now()-seconds);
+    }
+    /** The open request of this kind that this player has anywhere, or null. */
+    Order openRequest(String owner,RequestKind kind) throws SQLException {
+        return query("""
+            SELECT o.* FROM personal p JOIN orders o ON o.id=p.order_id
+            WHERE p.owner=? AND p.special=? AND o.state='OPEN' AND o.ends>? ORDER BY o.id LIMIT 1
+            """,this::row,owner,kind.code(),now()).stream().findFirst().orElse(null);
+    }
+    boolean requestOpenAt(String pool,RequestKind kind) throws SQLException {
+        return number("""
+            SELECT EXISTS(SELECT 1 FROM personal p JOIN orders o ON o.id=p.order_id
+            WHERE p.pool=? AND p.special=? AND o.state='OPEN' AND o.ends>?)
+            """,pool,kind.code(),now())!=0;
+    }
+    /** One trader gives one errand, whoever took it and however it ended. */
+    boolean sourceUsed(String source) throws SQLException {
+        return number("SELECT EXISTS(SELECT 1 FROM request_terms WHERE source=?)",source)!=0;
+    }
+    /** Seconds until this settlement trusts the player with something personal again; 0 while it does. */
+    long trustPause(String pool,String actor) throws SQLException {
+        return Math.max(0,number("SELECT coalesce(max(until),0) FROM trust_pauses WHERE pool=? AND actor=?",pool,actor)-now());
+    }
+    private void pauseTrust(String pool,String actor,long seconds) throws SQLException {
+        if (seconds>0) update("""
+            INSERT INTO trust_pauses VALUES(?,?,?) ON CONFLICT(pool,actor) DO UPDATE SET until=max(until,excluded.until)
+            """,pool,actor,now()+seconds);
+    }
+    /** The player hands a request back. What was brought stays paid for, and the settlement waits before asking again. */
+    void decline(long id,String actor) throws SQLException {
+        var o=open(id);
+        require(number("SELECT count(*) FROM personal WHERE order_id=? AND owner=?",id,actor)>0,"Відмовитися можна лише від свого особистого замовлення.");
+        closeOrder(o,"CANCELLED");
+        pauseTrust(o.pool,actor,declinePause);
+    }
     /** True if a request of this kind is open or was made less than every seconds ago. */
     boolean askedRecently(String pool,String owner,boolean special,long every) throws SQLException {
+        return askedRecently(pool,owner,special?RequestKind.ELDER:RequestKind.ORDINARY,every);
+    }
+    boolean askedRecently(String pool,String owner,RequestKind kind,long every) throws SQLException {
         return number("""
             SELECT count(*) FROM personal p JOIN orders o ON p.order_id=o.id
             WHERE p.pool=? AND p.owner=? AND p.special=? AND (o.state='OPEN' OR p.created>?)
-            """,pool,owner,special?1:0,now()-every)>0;
+            """,pool,owner,kind.code(),now()-every)>0;
     }
     /** A special reward is a bonus on top of the fund; an ordinary one is reserved from it. */
     long personalBudget(String pool,String item,int percent) throws SQLException {
@@ -529,8 +624,14 @@ final class OrderStore implements AutoCloseable {
             """,pool,item,personalOnly?1:0);
     }
     long publishPersonal(String pool,String owner,boolean special,Spec spec) throws SQLException {
-        long id=special?insert(pool,spec):publish(pool,spec);
-        update("INSERT INTO personal VALUES(?,?,?,?,?)",id,owner,pool,special?1:0,now());
+        return publishPersonal(pool,owner,special?RequestKind.ELDER:RequestKind.ORDINARY,spec,Terms.NONE);
+    }
+    long publishPersonal(String pool,String owner,RequestKind kind,Spec spec,Terms terms) throws SQLException {
+        long id=kind.minted()?insert(pool,spec):publish(pool,spec);
+        update("INSERT INTO personal VALUES(?,?,?,?,?)",id,owner,pool,kind.code(),now());
+        if (!terms.equals(Terms.NONE)) update("INSERT INTO request_terms VALUES(?,?,?,?,?)",
+            id,terms.card(),terms.reputation(),terms.bonus(),terms.source());
+        if (kind==RequestKind.COURIER) update("UPDATE orders SET urgent=1 WHERE id=?",id);
         return id;
     }
     void publishRotating(String pool,String template,Spec spec,boolean urgent) throws SQLException {
@@ -572,11 +673,11 @@ final class OrderStore implements AutoCloseable {
             remaining = loadable(o,actor);
             if (deliveryMode(o.id)>0) return (int)remaining;
         } else if (o.spec.kind() == Spec.Kind.DELIVER) {
-            remaining = Math.min(remaining, allowance(o.pool,actor));
+            remaining = Math.min(remaining, allowance(o,actor));
             return (int)Math.min(remaining, number("SELECT coalesce(sum(n),0) FROM cargo WHERE order_id=? AND actor=?",o.id,actor));
         }
         long owned = number("SELECT coalesce(sum(n),0) FROM balance WHERE owner=? AND item=?",actor,o.spec.itemKey());
-        if (!pickup) remaining = Math.min(remaining, allowance(o.pool,actor));
+        if (!pickup) remaining = Math.min(remaining, allowance(o,actor));
         return (int)Math.min(remaining, owned);
     }
     /** How much this player could still load for one delivery, whatever they own. */
@@ -1124,6 +1225,8 @@ final class OrderStore implements AutoCloseable {
         update("UPDATE ledger SET settlement_id=? WHERE settlement_id=?",pool,old);
         update("UPDATE rotating_orders SET pool=? WHERE pool=?",pool,old);
         update("UPDATE personal SET pool=? WHERE pool=?",pool,old);
+        update("INSERT OR IGNORE INTO trust_pauses SELECT ?,actor,until FROM trust_pauses WHERE pool=?",pool,old);
+        update("DELETE FROM trust_pauses WHERE pool=?",old);
         update("UPDATE workshop_batches SET pool=? WHERE pool=?",pool,old);
         update("UPDATE transcription_jobs SET pool=? WHERE pool=?",pool,old);
         update("UPDATE economy_journal SET pool=? WHERE pool=?",pool,old);
@@ -1366,6 +1469,13 @@ final class OrderStore implements AutoCloseable {
             appendJournal("sv:sink:"+id,pool,actor,JournalKind.SINK,id,Services.EMERALD,-good.emeralds(),"service_fee:"+good.id());
         }
         return id;
+    }
+
+    /** Seconds until this player may order the same service here again. */
+    long serviceWait(String pool,String actor,String service,long every) throws SQLException {
+        if (every<=0) return 0;
+        long last=number("SELECT coalesce(max(started_at),0) FROM service_jobs WHERE pool=? AND actor=? AND service=?",pool,actor,service);
+        return last==0?0:Math.max(0,last+every-now());
     }
 
     record WatchDuty(String pool,String sponsor,long until) {}
@@ -2110,7 +2220,7 @@ final class OrderStore implements AutoCloseable {
         require(order.spec.itemSubmission(),"Це замовлення не приймає предмети.");
         require(number("SELECT count(*) FROM personal WHERE order_id=? AND owner<>?",id,actor)==0,
             "Це прохання звернене до іншого гравця.");
-        int n=Math.min(available,Math.min(allowance(order.pool,actor),order.spec.goal()-order.done));
+        int n=Math.min(available,Math.min(allowance(order,actor),order.spec.goal()-order.done));
         int least=minimum(order,actor);
         if (n<least) return new HandInQuote(0,0);
         long units=contributed(id,actor)+n;
@@ -2129,7 +2239,8 @@ final class OrderStore implements AutoCloseable {
         credit(actor,o.spec.reward(),due);
         update("INSERT INTO payouts VALUES(?,?,?) ON CONFLICT(order_id,actor) DO UPDATE SET n=n+excluded.n",o.id,actor,due);
     }
-    record Notice(Order order,long reward) {}
+    /** pause: seconds until the settlement offers something personal again, when a deadline was missed. */
+    record Notice(Order order,long reward,Terms terms,long pause) {}
     record WorkshopNotice(long batchId,String pool,String output,int produced) {}
     boolean hasNotices(String actor) throws SQLException {
         return number("SELECT count(*) FROM notices WHERE actor=?",actor)>0;
@@ -2138,7 +2249,11 @@ final class OrderStore implements AutoCloseable {
     List<Notice> takeNotices(String actor) throws SQLException {
         var rows=query("SELECT order_id,reward FROM notices WHERE actor=? ORDER BY id",r->new long[]{r.getLong(1),r.getLong(2)},actor);
         var result=new ArrayList<Notice>();
-        for (var row:rows) result.add(new Notice(order(row[0]),row[1]));
+        for (var row:rows) {
+            var order=order(row[0]);
+            boolean missed=order.state.equals("EXPIRED") && kind(order.id)!=null;
+            result.add(new Notice(order,row[1],terms(order.id),missed?trustPause(order.pool,actor):0));
+        }
         if (!rows.isEmpty()) update("DELETE FROM notices WHERE actor=?",actor);
         return result;
     }
@@ -2174,7 +2289,7 @@ final class OrderStore implements AutoCloseable {
         // Only items are refused: a kill, a craft or a visit costs the player nothing extra.
         if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
             int least=minimum(o,actor);
-            int allowed=allowance(o.pool,actor);
+            int allowed=allowance(o,actor);
             require(n<=allowed,allowed==0 ? "Сьогодні це поселення більше від тебе не прийме. Повернися пізніше."
                 : "Сьогодні тут можна здати ще "+allowed+".");
             if (kind!=Spec.Kind.DELIVER || deliveryMode(id)==0)
@@ -2205,7 +2320,10 @@ final class OrderStore implements AutoCloseable {
         }
         long reputationBefore=reputation(o.pool,actor);
         update("INSERT INTO ledger(order_id,actor,settlement_id,item,n,utc) VALUES(?,?,?,?,?,?)",id,actor,o.pool,o.spec.itemKey(),n,now());
-        if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
+        if (kind(id)==RequestKind.EXPEDITION) {
+            // Nobody in the village uses these, and a full shelf of them would close the board for good.
+            appendJournal(null,o.pool,actor,JournalKind.SINK,id,o.spec.itemKey(),-n,"expedition");
+        } else if (o.spec.itemSubmission() || kind==Spec.Kind.DELIVER) {
             long project=number("SELECT coalesce(max(project_id),0) FROM project_orders WHERE order_id=?",id);
             credit(project==0 ? fund(o.pool) : reserve(project),o.spec.itemKey(),n);
             if (project>0 && o.spec.itemSubmission()) {
@@ -2223,8 +2341,9 @@ final class OrderStore implements AutoCloseable {
         update("UPDATE orders SET done=done+? WHERE id=?",n,id);
         stir(o.pool);
         pay(o,actor,(long)o.spec.amount()*contributed(id,actor)/o.spec.goal());
-        rankGifts(actor,reputationBefore,reputation(o.pool,actor));
         if (o.done+n==o.spec.goal()) closeOrder(order(id),"COMPLETED");
+        // After the closing: finishing a request may bring reputation of its own.
+        rankGifts(actor,reputationBefore,reputation(o.pool,actor));
         return n;
     }
     /** Reputation only grows, so each threshold is crossed exactly once. */
@@ -2264,8 +2383,20 @@ final class OrderStore implements AutoCloseable {
             pay(o,s.actor,due.get(s.actor));
             update("INSERT INTO notices(actor,order_id,reward) VALUES(?,?,?)",s.actor,o.id,paid(o.id,s.actor));
         }
-        // Nothing was reserved for a special request, so nothing goes back.
-        if (!isSpecial(o.id)) credit(fund(o.pool),o.spec.reward(),o.spec.amount()-earned);
+        var kind=kind(o.id);
+        if (kind!=null) {
+            String owner=query("SELECT owner FROM personal WHERE order_id=?",r->r.getString(1),o.id).getFirst();
+            if (state.equals("COMPLETED")) {
+                String bonus=terms(o.id).bonus();
+                if (!bonus.isEmpty()) credit(owner,bonus,1);
+            } else if (state.equals("EXPIRED")) {
+                pauseTrust(o.pool,owner,failPause);
+                if (shares.stream().noneMatch(share->share.actor.equals(owner)))
+                    update("INSERT INTO notices(actor,order_id,reward) VALUES(?,?,0)",owner,o.id);
+            }
+        }
+        // Nothing was reserved for a minted reward, so nothing goes back.
+        if (kind==null || !kind.minted()) credit(fund(o.pool),o.spec.reward(),o.spec.amount()-earned);
         if (deliveryMode(o.id)>0) {
             String source=routeSource(o.id);
             int left=o.spec.goal()-o.done;

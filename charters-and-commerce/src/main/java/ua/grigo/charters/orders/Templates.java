@@ -369,7 +369,8 @@ final class Templates {
 
     static OrderStore.Rules reputation(ConfigurationSection config) {
         var ranks = new ArrayList<OrderStore.Rank>();
-        for (var entry : config.getMapList("orders.reputation.ranks")) {
+        for (var entry : grown(config,"orders.reputation.ranks",List.of("name","items","gift"),
+                List.of("Знайомий 64 2","Друг 256 5","Шанований 640 12"))) {
             var name = String.valueOf(entry.get("name"));
             if (!(entry.get("items") instanceof Integer items) || !(entry.get("gift") instanceof Integer gift)
                     || items < 1 || gift < 0) throw new IllegalArgumentException("Перевірте ранг у orders.reputation: "+name);
@@ -378,10 +379,135 @@ final class Templates {
         ranks.sort(Comparator.comparingInt(OrderStore.Rank::items));
         return new OrderStore.Rules(Bounds.whole(config.get("orders.reputation.daily-limit"),"orders.reputation.daily-limit",0,1_000_000),
             Bounds.whole(config.get("orders.reputation.limit-per-rank"),"orders.reputation.limit-per-rank",0,1_000_000), List.copyOf(ranks),
-            material(config.getString("orders.reputation.gift-item", "EMERALD")).name());
+            material(config.getString("orders.reputation.gift-item", "EMERALD")).name(),
+            Bounds.whole(config.get("orders.reputation.item-points"),"orders.reputation.item-points",0,1_000_000),
+            Bounds.wholeList(config.get("orders.reputation.discount-percent"),"orders.reputation.discount-percent",0,80));
+    }
+    /**
+     * A saved config keeps the lists of the version that wrote it. One that nobody has changed since gives way to the
+     * longer list of this version; any edit of the administrator stays.
+     */
+    private static List<Map<?,?>> grown(ConfigurationSection config,String path,List<String> keys,List<String> before) {
+        var own = config.getMapList(path);
+        var defaults = config.getRoot() == null ? null : config.getRoot().getDefaults();
+        if (defaults == null) return own;
+        var signature = own.stream().map(entry -> String.join(" ",keys.stream().map(key -> String.valueOf(entry.get(key))).toList())).toList();
+        return own.isEmpty() || signature.equals(before) ? defaults.getMapList(path) : own;
     }
 
-    static OrderRotation.Personal personal(ConfigurationSection config) {
+    /** Requests paid from outside the fund. values caps their rewards, so a typing error cannot flood the economy. */
+    static Ventures ventures(ConfigurationSection config,ItemValues values) {
+        var defaults = config.getRoot().getDefaults();
+        var tiers = new HashMap<String,Ventures.Tier>();
+        var difficulty = configuredSection(config,defaults,"orders.difficulty");
+        if (difficulty != null) for (String name : difficulty.getKeys(false)) {
+            var tier = tier(name,"orders.difficulty");
+            for (String item : difficulty.getStringList(name)) tiers.put(material(item).name(),tier);
+        }
+        var books = new EnumMap<VillageTrade,List<Book>>(VillageTrade.class);
+        var schools = configuredSection(config,defaults,"orders.special-books");
+        if (schools != null) for (String name : schools.getKeys(false)) {
+            var trade = Arrays.stream(VillageTrade.values()).filter(value -> value.name().equalsIgnoreCase(name)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Невідомий тип села в orders.special-books: "+name));
+            books.put(trade,schools.getStringList(name).stream().map(Templates::book).toList());
+        }
+        var expeditions = Ventures.Expeditions.NONE;
+        String path = "orders.expeditions";
+        var s = configuredSection(config,defaults,path);
+        if (s != null && s.getBoolean("enabled")) {
+            var ranks = new EnumMap<Ventures.Tier,Integer>(Ventures.Tier.class);
+            var hours = new EnumMap<Ventures.Tier,Integer>(Ventures.Tier.class);
+            var reputation = new EnumMap<Ventures.Tier,Integer>(Ventures.Tier.class);
+            var levels = configuredSection(config,defaults,path+".tiers");
+            if (levels != null) for (String name : levels.getKeys(false)) {
+                var level = configuredSection(config,defaults,path+".tiers."+name);
+                var tier = tier(name,path+".tiers");
+                ranks.put(tier,between(level,"min-rank",1,100));
+                hours.put(tier,between(level,"hours",1,2160));
+                reputation.put(tier,between(level,"reputation",0,10000));
+            }
+            int most = between(s,"max-reward-percent",1,1000);
+            var cards = new ArrayList<Ventures.Card>();
+            for (var row : s.getMapList("cards")) {
+                String target = material(String.valueOf(row.get("target"))).name();
+                var tier = tiers.getOrDefault(target,Ventures.Tier.LOCAL);
+                if (!ranks.containsKey(tier)) throw new IllegalArgumentException(
+                    "Експедиція по "+target+": додайте предмет до orders.difficulty, а категорію — до "+path+".tiers.");
+                cards.add(card(row,path+".cards",target,hours.get(tier),reputation.get(tier),most,values));
+            }
+            expeditions = new Ventures.Expeditions(between(s,"every-hours",1,2160)*3600L,Map.copyOf(ranks),uniqueIds(cards,path));
+        }
+        var courier = Ventures.Courier.NONE;
+        path = "orders.courier";
+        s = configuredSection(config,defaults,path);
+        if (s != null && s.getBoolean("enabled")) {
+            int most = between(s,"max-reward-percent",1,1000), hours = between(s,"hours",1,720), reputation = between(s,"reputation",0,10000);
+            var cards = new ArrayList<Ventures.Card>();
+            for (var row : s.getMapList("cards"))
+                cards.add(card(row,path+".cards",material(String.valueOf(row.get("target"))).name(),hours,reputation,most,values));
+            courier = new Ventures.Courier(between(s,"every-hours",1,2160)*3600L,between(s,"reach",16,1024),uniqueIds(cards,path));
+        }
+        return new Ventures(tiers,expeditions,courier,books);
+    }
+    private static Ventures.Tier tier(String name,String path) {
+        try { return Ventures.Tier.valueOf(name.trim().toUpperCase(Locale.ROOT)); }
+        catch (IllegalArgumentException e) { throw new IllegalArgumentException("Невідома категорія складності в "+path+": "+name); }
+    }
+    private static Ventures.Card card(Map<?,?> row,String path,String target,int hours,int reputation,int mostPercent,ItemValues values) {
+        String title = row.get("title") instanceof String text ? text.trim() : "";
+        String where = path+" ("+(title.isEmpty()?target:title)+")";
+        int goal = Bounds.whole(row.get("goal"),where+".goal",1,2304);
+        String reward = material(row.get("reward") instanceof String text ? text : "EMERALD").name();
+        if (title.isEmpty() || reward.equals(target)) throw new IllegalArgumentException("Перевірте "+where+": назва й нагорода.");
+        int amount = Ventures.fairReward(values,target,goal,reward,Bounds.whole(row.get("amount"),where+".amount",1,2304),mostPercent);
+        return new Ventures.Card(row.get("id") instanceof String id ? id.trim() : target.toLowerCase(Locale.ROOT)+"-"+goal,
+            title,target,goal,reward,amount,
+            row.get("hours")==null ? hours : Bounds.whole(row.get("hours"),where+".hours",1,2160),
+            row.get("reputation")==null ? reputation : Bounds.whole(row.get("reputation"),where+".reputation",0,10000),
+            Boolean.TRUE.equals(row.get("book")),Boolean.TRUE.equals(row.get("dragon")),
+            row.get("reason") instanceof String reason ? reason : "");
+    }
+    private static List<Ventures.Card> uniqueIds(List<Ventures.Card> cards,String path) {
+        var seen = new HashSet<String>();
+        for (var card : cards) if (!seen.add(card.id())) throw new IllegalArgumentException("Повторюється id у "+path+": "+card.id());
+        return List.copyOf(cards);
+    }
+    /** «minecraft:mending 1» */
+    private static Book book(String text) {
+        var parts = text.trim().split("\\s+");
+        try {
+            var book = new Book(parts[0],parts.length>1?Integer.parseInt(parts[1]):1);
+            if (Items.stack(book.key()) != null) return book;
+        } catch (IllegalArgumentException e) { /* said below */ }
+        throw new IllegalArgumentException("Невідома книга в orders.special-books: "+text);
+    }
+
+    static TrustShop trustShop(ConfigurationSection config,Ventures ventures) {
+        var defaults = config.getRoot().getDefaults();
+        String path = "orders.trust-shop";
+        var section = configuredSection(config,defaults,path);
+        if (section == null || !section.getBoolean("enabled")) return TrustShop.NONE;
+        var wares = new ArrayList<TrustShop.Ware>();
+        var goods = configuredSection(config,defaults,path+".goods");
+        if (goods != null) for (String id : goods.getKeys(false)) {
+            var s = configuredSection(config,defaults,path+".goods."+id);
+            if (s == null) throw new IllegalArgumentException("Некоректний товар у "+path+".goods: "+id);
+            if (!s.getBoolean("enabled",true)) continue;
+            // The prefix keeps it apart from an ordinary service with the same name.
+            wares.add(new TrustShop.Ware(new Services.Good("trust-"+id,required(s,"title"),
+                s.isSet("stock") ? items(config,defaults,path+".goods."+id+".stock") : Map.of(),between(s,"emeralds",1,2304),material(required(s,"output")).name(),
+                between(s,"amount",1,2304),between(s,"minutes",1,10080)*60L),between(s,"rank",1,100),between(s,"every-hours",0,2160)*3600L));
+        }
+        var m = configuredSection(config,defaults,path+".manuscripts");
+        var manuscripts = m == null || !m.getBoolean("enabled") || ventures.books().isEmpty() ? null : new TrustShop.Manuscripts(
+            between(m,"rank",1,100),between(m,"emeralds",1,2304),between(m,"emeralds-per-cost",0,2304),
+            between(m,"minutes",1,10080)*60L,between(m,"every-hours",0,2160)*3600L,ventures.books());
+        if (wares.size() > 36) throw new IllegalArgumentException("У "+path+".goods може бути до 36 товарів.");
+        return new TrustShop(List.copyOf(wares),manuscripts);
+    }
+
+    static OrderRotation.Personal personal(ConfigurationSection config) { return personal(config,Ventures.NONE); }
+    static OrderRotation.Personal personal(ConfigurationSection config,Ventures ventures) {
         String path = "orders.personal.";
         if (!config.getBoolean(path+"enabled")) return OrderRotation.Personal.NONE;
         int hours = config.getInt(path+"hours"), specialHours = config.getInt(path+"special.every-hours");
@@ -390,10 +516,13 @@ final class Templates {
         var amounts = Bounds.wholeList(config.get(path+"special.amounts"),path+"special.amounts",0,2304);
         if (hours < 1 || specialHours < 1)
             throw new IllegalArgumentException("Перевірте orders.personal: hours і special.every-hours.");
-        var rawItems = config.getMapList(path + "special.items");
-        if (rawItems.isEmpty() && config.getRoot() != null && config.getRoot().getDefaults() != null) {
-            rawItems = config.getRoot().getDefaults().getMapList(path + "special.items");
-        }
+        var rawItems = grown(config,path+"special.items",List.of("target","goal"),
+            List.of("IRON_INGOT 16","LANTERN 12","BOOKSHELF 8","BREAD 48","BRICKS 32"));
+        // A list by rank, or one number for everyone. 40 is what every version before 0.4.0 wrote into the saved config.
+        Object reserve = config.get(path+"reserve-percent");
+        if (reserve instanceof Integer old && old == 40 && config.getRoot() != null && config.getRoot().getDefaults() != null)
+            reserve = config.getRoot().getDefaults().get(path+"reserve-percent");
+        var reserves = reserve instanceof List<?> ? Bounds.wholeList(reserve,path+"reserve-percent",0,100) : List.<Integer>of();
         var specialItems = new ArrayList<OrderRotation.SpecialItem>();
         for (var entry : rawItems) {
             String title = String.valueOf(entry.get("title")).trim();
@@ -409,7 +538,9 @@ final class Templates {
             material(config.getString(path+"special.reward", "DIAMOND")).name(),
             amounts,
             Math.clamp(config.getInt(path+"reserve-percent",40),0,100),
-            List.copyOf(specialItems));
+            List.copyOf(specialItems), new OrderRotation.Personal.Trust(
+                Bounds.whole(config.get(path+"special.per-player"),path+"special.per-player",0,1000),
+                Bounds.whole(config.get(path+"special.book-rank"),path+"special.book-rank",0,100),reserves,ventures));
     }
 
     private static OrderRotation.Income income(ConfigurationSection section) {

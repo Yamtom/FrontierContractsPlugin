@@ -179,6 +179,26 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
         Good(String id,String title,Map<String,Integer> stock,int emeralds,String output,int amount,long seconds) {
             this(id,title,stock,emeralds,output,amount,seconds,Voice.NONE);
         }
+        Good cheaper(int percent) {
+            return new Good(id,title,stock,discounted(emeralds,percent),output,amount,seconds,voice,requiresProject);
+        }
+    }
+    /** A price never drops to nothing, or the emeralds would stop leaving the game. */
+    static int discounted(int emeralds,int percent) {
+        return percent<=0 || emeralds<=1 ? emeralds : Math.max(1,(int)Math.round(emeralds*(100-percent)/100.0));
+    }
+    /** The same for a whole price; materials cost what they cost. */
+    static Map<String,Integer> discounted(Map<String,Integer> price,int percent) {
+        if (percent<=0 || !price.containsKey(EMERALD)) return price;
+        var result=new LinkedHashMap<>(price);
+        result.computeIfPresent(EMERALD,(item,n)->discounted(n,percent));
+        return result;
+    }
+    /** Percent off for this player here: for the rank or for an established trade route, whichever is more. */
+    static int off(OrderStore store,String pool,String actor,HaulConfig haul) throws SQLException {
+        int route=haul!=null && haul.enabled() && store.hasAnyEstablishedRoute(pool,haul.establishedThreshold())
+            ? haul.establishedServiceDiscountPercent() : 0;
+        return Math.max(route,store.discount(pool,actor));
     }
     private static boolean unlocked(OrderStore store,String pool,Good good) throws SQLException {
         if (good.requiresProject().isEmpty()) return true;
@@ -207,10 +227,12 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
             new Job("cleric","BREWING_STAND"),new Job("armorer","BLAST_FURNACE"),new Job("weaponsmith","GRINDSTONE"),
             new Job("toolsmith","SMITHING_TABLE"),new Job("butcher","SMOKER"),new Job("leatherworker","CAULDRON"),
             new Job("mason","STONECUTTER"));
+        Contract cheaper(int percent) { return new Contract(discounted(emeralds,percent),requiresProject); }
         static boolean knows(String profession) { return JOBS.stream().anyMatch(job->job.profession().equals(profession)); }
     }
     record Watch(int emeralds,int bread,long seconds) {
         static final String FOOD="BREAD";
+        Watch cheaper(int percent) { return new Watch(discounted(emeralds,percent),bread,seconds); }
         enum Event {
             STARTED("Вартовий голем заступив на службу. Громада видала хліб на зміну."),
             SUPPLIED("Громада видала хліб на наступну зміну. Вартовий голем лишається на посту."),
@@ -297,9 +319,7 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
     long orderCopy(OrderStore store,String pool,String actor,Book book,int anvilCost,HaulConfig haul) throws SQLException {
         checkCopy(store,pool,actor,book);
         var biome=store.villageTrade(pool);
-        boolean established=haul!=null && haul.enabled() && store.hasAnyEstablishedRoute(pool,haul.establishedThreshold());
-        int fee=haul==null ? scriptorium.emeralds(book,anvilCost,biome)
-            : haul.discountedServicePrice(scriptorium.emeralds(book,anvilCost,biome),established);
+        int fee=discounted(scriptorium.emeralds(book,anvilCost,biome),off(store,pool,actor,haul));
         return store.startTranscription(null,pool,actor,book.enchantment(),book.level(),scriptorium.materials(),
             EMERALD,fee,scriptorium.secondsFor(biome,book)).id();
     }
@@ -424,7 +444,10 @@ record Services(int keepPercent,Scriptorium scriptorium,List<Good> goods,News ne
             good.voice().lacking().getOrDefault(item,"Громаді бракує запасів для цього")+". "+advice(store.wanted(pool,item)));
     }
     long orderGood(OrderStore store,OrderEngine engine,String pool,String actor,Good good) throws SQLException {
+        return orderGood(store,engine,pool,actor,good,HaulConfig.NONE);
+    }
+    long orderGood(OrderStore store,OrderEngine engine,String pool,String actor,Good good,HaulConfig haul) throws SQLException {
         checkGood(store,engine,pool,actor,good);
-        return store.startService(pool,actor,good);
+        return store.startService(pool,actor,good.cheaper(off(store,pool,actor,haul)));
     }
 }

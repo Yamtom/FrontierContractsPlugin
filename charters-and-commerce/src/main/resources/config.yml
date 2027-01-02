@@ -10,28 +10,78 @@ orders:
     daily-limit: 128      # 0 вимикає ліміт
     limit-per-rank: 64    # надбавка до ліміту за кожен отриманий ранг
     gift-item: EMERALD    # одноразовий подарунок за новий ранг
+    item-points: 64       # скільки очок один ресурс дає одному гравцеві за добу в одному поселенні (доставка — удвічі більше); 0 — без межі
+    # Знижка на послуги, книги, варту й контракт за рангом. Разом зі знижкою торгового шляху не додається: діє більша.
+    discount-percent: [0, 5, 10, 12, 15, 18, 20, 25]
     ranks:
       - {name: Знайомий, items: 64, gift: 2}
       - {name: Друг, items: 256, gift: 5}
       - {name: Шанований, items: 640, gift: 12}
+      - {name: Довірений, items: 1600, gift: 16}
+      - {name: Радник, items: 3200, gift: 20}
+      - {name: Почесний житель, items: 6000, gift: 24}
+      - {name: Опора громади, items: 10000, gift: 28}
+      - {name: Легенда села, items: 16000, gift: 32}
+  # Ресурси села v-* здають у самому селі. false — як раніше: з будь-якого місця через /orders list.
+  hand-in:
+    on-site: true
   # Персональні замовлення бачить лише їхній гравець. Списки йдуть за рангами репутації: перший, другий, третій.
   personal:
     enabled: true
     hours: 24                      # строк і найчастіше одне за цей час у кожному поселенні
-    sizes: [32, 64, 128]
-    bonus-percent: [5, 10, 15]     # лише коли запас цільового предмета становить до 25% від цілі
-    reserve-percent: 40           # ліміт особистих резервів для кожного матеріалу винагороди
+    sizes: [32, 64, 128, 128, 160, 192, 224, 256]
+    bonus-percent: [5, 10, 15, 15, 18, 20, 22, 25]     # лише коли запас цільового предмета становить до 25% від цілі
+    reserve-percent: [40, 50, 70, 75, 80, 80, 85, 85]   # яку частку фонду можна відкласти на особисті картки; [40] — однаково для всіх рангів
+    fail-hours: 72                 # пауза на особисті замовлення в цьому поселенні, якщо строк минув; 0 — без паузи
+    decline-hours: 24              # те саме, якщо гравець сам повернув замовлення
     special:                       # «Прохання старости»: подвійна репутація, нагорода понад фонд (лише в селах v-*)
       min-rank: 2
       every-hours: 168
       reward: DIAMOND
-      amounts: [0, 1, 2]
+      amounts: [0, 1, 2, 2, 3, 3, 4, 4]
+      per-player: 3                # скільки прохань один гравець бере в усіх селах за every-hours; 0 — без межі
+      book-rank: 4                 # з цього рангу прохання приносить ще й книгу місцевої школи; 0 — ніколи
       items:
-        - {title: Залізо для майстерні, target: IRON_INGOT, goal: 16}
-        - {title: Ліхтарі для вулиць, target: LANTERN, goal: 12}
-        - {title: Книжкові полиці для архіву, target: BOOKSHELF, goal: 8}
-        - {title: Хліб для комори, target: BREAD, goal: 48}
-        - {title: Цегла для печі, target: BRICKS, goal: 32}
+        - {title: Залізо для майстерні, target: IRON_INGOT, goal: 16, reason: "Коваль ремонтує весь інвентар до весни"}
+        - {title: Ліхтарі для вулиць, target: LANTERN, goal: 12, reason: "Після темряви ніхто не виходить із дому"}
+        - {title: Книжкові полиці для архіву, target: BOOKSHELF, goal: 8, reason: "Літописи лежать на підлозі й тліють"}
+        - {title: Хліб для комори, target: BREAD, goal: 48, reason: "Староста боїться зими з порожньою коморою"}
+        - {title: Цегла для печі, target: BRICKS, goal: 32, reason: "Одна піч на все село — це замало"}
+        - {title: Вовна на ковдри, target: WHITE_WOOL, goal: 24, reason: "У трьох родин народилися діти"}
+        - {title: Шкіра для палітурок, target: LEATHER, goal: 12, reason: "Книги без палітурок не доживуть до онуків"}
+        - {title: Папір для школи, target: PAPER, goal: 48, reason: "Учитель пише вугликом на стіні"}
+        - {title: Печеня на громадський стіл, target: COOKED_BEEF, goal: 16, reason: "На раду зійдуться з усіх хуторів"}
+        - {title: Картопля для бідних родин, target: BAKED_POTATO, goal: 32, reason: "Гордість не дозволяє їм просити самим"}
+        - {title: Сіно для худоби, target: HAY_BLOCK, goal: 12, reason: "Пасовище витоптали під час набігу"}
+        - {title: Скрині для переселенців, target: CHEST, goal: 8, reason: "Нові сусіди прийшли з одними клунками"}
+        - {title: Бочки для засолки, target: BARREL, goal: 8, reason: "Улов добрий, а зберігати ні в чому"}
+        - {title: Драбини для дзвіниці, target: LADDER, goal: 32, reason: "Дзвонар уже немолодий, а сходинки гнилі"}
+        - {title: Рейки для шахти, target: RAIL, goal: 32, reason: "Руду досі носять на плечах"}
+        - {title: Огорожа для поля, target: OAK_FENCE, goal: 32, reason: "Кабани ходять по грядках, як у себе вдома"}
+        - {title: Свічки на свято, target: CANDLE, goal: 12, reason: "Раз на рік село світиться від краю до краю"}
+        - {title: Горщики для вікон, target: FLOWER_POT, goal: 8, reason: "Староста вірить, що квіти спиняють сварки"}
+        - {title: Гладкий камінь для площі, target: SMOOTH_STONE, goal: 32, reason: "На площі після дощу можна втопити чобіт"}
+        - {title: Кам’яна цегла для стіни, target: STONE_BRICKS, goal: 48, reason: "Стару стіну латали ще діди"}
+        - {title: Вікна для школи, target: GLASS_PANE, goal: 32, reason: "Взимку на уроках мерзнуть чорнила"}
+        - {title: Скло для теплиці, target: GLASS, goal: 32, reason: "Агроном обіцяє овочі й у снігу"}
+        - {title: Глина для гончаря, target: CLAY_BALL, goal: 32, reason: "Учень гончаря нарешті сів за круг"}
+        - {title: Кісткове борошно на поля, target: BONE_MEAL, goal: 48, reason: "Земля втомилася, врожай меншає щороку"}
+        - {title: Стріли для варти, target: ARROW, goal: 48, reason: "На заставі рахують кожну стрілу"}
+        - {title: Редстоун для брами, target: REDSTONE, goal: 32, reason: "Браму досі зачиняють утрьох"}
+        - {title: Золото для дзвона, target: GOLD_INGOT, goal: 8, reason: "Голос дзвона має бути чути на всіх полях"}
+        - {title: Мідь для громовідводу, target: COPPER_INGOT, goal: 24, reason: "Блискавка вже двічі влучала в комору"}
+        - {title: Лазурит для вітражів, target: LAPIS_LAZULI, goal: 24, reason: "Храм стоїть без кольору від самої пожежі"}
+        - {title: Деревне вугілля на зиму, target: CHARCOAL, goal: 32, reason: "Самотнім старим нема кому наносити дров"}
+        - {title: Смолоскипи для шахтарів, target: TORCH, goal: 64, reason: "У новій штольні вже хтось дихає"}
+        - {title: Тріска для рибного дня, target: COOKED_COD, goal: 16, reason: "Такий звичай, і староста його шанує"}
+        - {title: Гарбузові пироги, target: PUMPKIN_PIE, goal: 12, reason: "Переможець ярмарку обирає начинку"}
+        - {title: Печиво для дітей, target: COOKIE, goal: 32, reason: "Староста обіцяв, а обіцянки треба тримати"}
+        - {title: Яблука для саду, target: APPLE, goal: 16, reason: "Із кісточок виросте сад для онуків"}
+        - {title: Саджанці на вирубку, target: OAK_SAPLING, goal: 16, reason: "Ліс навколо села зник за одне покоління"}
+        - {title: Чорнило для літопису, target: INK_SAC, goal: 12, reason: "Літописець розводить чорнило водою"}
+        - {title: Пір’я для писарів, target: FEATHER, goal: 24, reason: "Кожна угода тепер потребує трьох підписів"}
+        - {title: Риштування для ремонту, target: SCAFFOLDING, goal: 24, reason: "Дах ратуші тримається на чесному слові"}
+        - {title: Ґрати для погреба, target: IRON_BARS, goal: 24, reason: "Із погреба щоночі зникає сир"}
   # Послуги поселення. Гравець платить наперед, результат чекає на «Моєму рахунку». Смарагди з оплати зникають із гри.
   # У спільному фонді послуг немає.
   services:
@@ -276,6 +326,82 @@ orders:
     ENDER_PEARL: 14
     BLAZE_ROD: 18
     SHULKER_SHELL: 40
+    # Далекі краї, страви й ремісничі вироби: ціни для експедицій, доручень торговця та прохань старости
+    SLIME_BALL: 6
+    PRISMARINE_SHARD: 6
+    PRISMARINE_CRYSTALS: 8
+    GHAST_TEAR: 24
+    GLOWSTONE_DUST: 4
+    MAGMA_CREAM: 10
+    NETHER_WART: 4
+    CRIMSON_STEM: 4
+    WARPED_STEM: 4
+    SOUL_SAND: 3
+    BASALT: 2
+    BLACKSTONE: 2
+    GILDED_BLACKSTONE: 12
+    SHROOMLIGHT: 8
+    SPONGE: 40
+    BREEZE_ROD: 24
+    ECHO_SHARD: 48
+    NETHERITE_SCRAP: 160
+    CHORUS_FRUIT: 6
+    END_STONE: 3
+    DRAGON_BREATH: 24
+    WITHER_SKELETON_SKULL: 192
+    TOTEM_OF_UNDYING: 96
+    HEART_OF_THE_SEA: 160
+    NAUTILUS_SHELL: 20
+    COCOA_BEANS: 3
+    BAMBOO: 1
+    HONEYCOMB: 6
+    HONEY_BOTTLE: 6
+    PACKED_ICE: 4
+    BLUE_ICE: 24
+    AMETHYST_SHARD: 5
+    POINTED_DRIPSTONE: 3
+    GLOW_BERRIES: 3
+    GLOW_INK_SAC: 6
+    INK_SAC: 4
+    MOSS_BLOCK: 2
+    RED_SAND: 1
+    CALCITE: 2
+    PHANTOM_MEMBRANE: 20
+    RABBIT_FOOT: 16
+    TURTLE_SCUTE: 24
+    ARMADILLO_SCUTE: 10
+    PALE_OAK_LOG: 4
+    RESIN_CLUMP: 4
+    SEA_PICKLE: 6
+    COOKED_BEEF: 6
+    COOKED_SALMON: 5
+    COOKED_COD: 4
+    BAKED_POTATO: 3
+    PUMPKIN_PIE: 8
+    GOLDEN_CARROT: 16
+    COOKIE: 2
+    APPLE: 4
+    HAY_BLOCK: 18
+    SUGAR: 2
+    GLASS: 2
+    GLASS_PANE: 1
+    ARROW: 3
+    CANDLE: 5
+    LADDER: 2
+    RAIL: 4
+    SMOOTH_STONE: 3
+    BONE_MEAL: 1
+    IRON_BARS: 3
+    SCAFFOLDING: 2
+    FLOWER_POT: 9
+    ITEM_FRAME: 6
+    PAINTING: 6
+    LEAD: 8
+    CAMPFIRE: 14
+    OAK_FENCE: 2
+    OAK_SAPLING: 2
+    LILY_PAD: 3
+    WHITE_DYE: 2
   # Групи матеріалів: у ротації й проєктах можна здавати будь-який місцевий відповідник.
   material-groups:
     LOGS:
@@ -293,6 +419,139 @@ orders:
     COPPER_BLOCKS:
       label: Мідні блоки
       items: [COPPER_BLOCK, CUT_COPPER, CHISELED_COPPER, WAXED_COPPER_BLOCK, WAXED_CUT_COPPER, EXPOSED_COPPER, WEATHERED_COPPER, OXIDIZED_COPPER]
+  # Наскільки далеко треба йти по ресурс. Решта ресурсів — місцеві. Категорію видно на картці.
+  difficulty:
+    JOURNEY: [SLIME_BALL, DARK_OAK_LOG, CHERRY_LOG, MANGROVE_LOG, JUNGLE_LOG, PALE_OAK_LOG, COCOA_BEANS, BAMBOO, HONEYCOMB, HONEY_BOTTLE, PACKED_ICE, BLUE_ICE, AMETHYST_SHARD, POINTED_DRIPSTONE, GLOW_BERRIES, GLOW_INK_SAC, MOSS_BLOCK, RED_SAND, CALCITE, NAUTILUS_SHELL, SEA_PICKLE, PHANTOM_MEMBRANE, RABBIT_FOOT, TURTLE_SCUTE, ARMADILLO_SCUTE, RESIN_CLUMP, LILY_PAD]
+    EXPEDITION: [QUARTZ, BLAZE_ROD, GLOWSTONE_DUST, MAGMA_CREAM, NETHER_WART, CRIMSON_STEM, WARPED_STEM, SOUL_SAND, BASALT, BLACKSTONE, GILDED_BLACKSTONE, SHROOMLIGHT, GHAST_TEAR, OBSIDIAN, CRYING_OBSIDIAN, ENDER_PEARL, PRISMARINE_SHARD, PRISMARINE_CRYSTALS, SPONGE, BREEZE_ROD]
+    LEGEND: [ECHO_SHARD, NETHERITE_SCRAP, WITHER_SKELETON_SKULL, TOTEM_OF_UNDYING, HEART_OF_THE_SEA, SHULKER_SHELL, CHORUS_FRUIT, END_STONE, DRAGON_BREATH]
+  # Особливі книги кожної школи: бонус за складні замовлення й товар для своїх. Формат — «чар рівень».
+  special-books:
+    PLAINS: ["minecraft:mending 1", "minecraft:silk_touch 1", "minecraft:fortune 3", "minecraft:efficiency 5", "minecraft:unbreaking 3", "minecraft:luck_of_the_sea 3", "minecraft:lure 3"]
+    TAIGA: ["minecraft:swift_sneak 3", "minecraft:infinity 1", "minecraft:power 5", "minecraft:multishot 1", "minecraft:quick_charge 3", "minecraft:piercing 4", "minecraft:flame 1", "minecraft:punch 2"]
+    DESERT: ["minecraft:looting 3", "minecraft:sharpness 5", "minecraft:fire_aspect 2", "minecraft:smite 5", "minecraft:sweeping_edge 3", "minecraft:thorns 3", "minecraft:fire_protection 4"]
+    SAVANNA: ["minecraft:wind_burst 3", "minecraft:density 5", "minecraft:breach 4", "minecraft:feather_falling 4", "minecraft:blast_protection 4", "minecraft:projectile_protection 4", "minecraft:knockback 2"]
+    SNOWY: ["minecraft:frost_walker 2", "minecraft:soul_speed 3", "minecraft:protection 4", "minecraft:depth_strider 3", "minecraft:respiration 3", "minecraft:riptide 3", "minecraft:channeling 1", "minecraft:impaling 5", "minecraft:loyalty 3"]
+  # Експедиції (лише в селах v-*): одна картка на категорію щодня, нагорода не з фонду села, здобич не йде до комори.
+  # Одночасно — одна експедиція на гравця в усьому світі.
+  expeditions:
+    enabled: true
+    every-hours: 48                # найчастіше одна за цей час, рахуючи від початку попередньої
+    max-reward-percent: 160        # вища за цю частку вартості здобичі (orders.values) нагорода зменшиться до неї
+    tiers:
+      JOURNEY: {min-rank: 1, hours: 72, reputation: 32}
+      EXPEDITION: {min-rank: 2, hours: 96, reputation: 64}
+      LEGEND: {min-rank: 4, hours: 120, reputation: 128}
+    # dragon: true — лише після перемоги над драконом; book: true — ще й книга місцевої школи.
+    cards:
+      - {id: slime, title: Слиз для липких пасток, target: SLIME_BALL, goal: 48, amount: 22, reason: "На болотах тепер видно лише очі"}
+      - {id: dark-oak, title: Темний дуб для брами, target: DARK_OAK_LOG, goal: 96, amount: 23, reason: "Стара брама не переживе ще однієї зими"}
+      - {id: cherry, title: Вишня для весільної альтанки, target: CHERRY_LOG, goal: 64, amount: 17, reason: "Наречена бачила рожевий гай лише раз у житті"}
+      - {id: mangrove, title: Мангр для паль, target: MANGROVE_LOG, goal: 64, amount: 17, reason: "Дубові палі у воді гниють за рік"}
+      - {id: jungle, title: Дерево з джунглів, target: JUNGLE_LOG, goal: 96, amount: 23, reason: "Майстер обіцяє човен, що не тоне"}
+      - {id: pale-oak, title: Блідий дуб для храму, target: PALE_OAK_LOG, goal: 48, amount: 18, book: true, reason: "Священник просить дерево, яке мовчить уночі"}
+      - {id: cocoa, title: Какао для ярмарку, target: COCOA_BEANS, goal: 64, amount: 16, reason: "Діти вже тиждень питають про печиво"}
+      - {id: honeycomb, title: Стільники для свічок, target: HONEYCOMB, goal: 32, amount: 16, reason: "У вулику поруч лишилася тільки злість"}
+      - {id: packed-ice, title: Крига для льодовні, target: PACKED_ICE, goal: 64, amount: 19, reason: "Риба псується швидше, ніж її встигають продати"}
+      - {id: amethyst, title: Аметист для лінз, target: AMETHYST_SHARD, goal: 48, amount: 20, reason: "Вартовий на вежі хоче бачити далі за ліс"}
+      - {id: glow-ink, title: Сяйне чорнило для вивісок, target: GLOW_INK_SAC, goal: 24, amount: 13, reason: "Подорожні вночі минають нас і не помічають"}
+      - {id: nautilus, title: Мушлі наутилуса, target: NAUTILUS_SHELL, goal: 8, amount: 14, reason: "Старий моряк каже, що в них чути дім"}
+      - {id: membrane, title: Мембрани фантомів, target: PHANTOM_MEMBRANE, goal: 12, amount: 21, book: true, reason: "Хтось мусить не спати, щоб інші спали"}
+      - {id: turtle, title: Щитки для шоломів, target: TURTLE_SCUTE, goal: 5, amount: 10, reason: "Нирцям бракує повітря біля затонулої церкви"}
+      - {id: armadillo, title: Щитки для собачої збруї, target: ARMADILLO_SCUTE, goal: 18, amount: 15, reason: "Вовки знову виходять до отари"}
+      - {id: red-sand, title: Червоний пісок для скла, target: RED_SAND, goal: 192, amount: 16, reason: "Скляр хоче вікна кольору заходу сонця"}
+      - {id: glow-berries, title: Сяйні ягоди для штолень, target: GLOW_BERRIES, goal: 64, amount: 16, reason: "У покинутій шахті смолоскипи гаснуть самі"}
+      - {id: dripstone, title: Крапельники для пасток, target: POINTED_DRIPSTONE, goal: 64, amount: 16, reason: "Розбійники знають кожну нашу стіну"}
+      - {id: quartz, title: Кварц для годинника, target: QUARTZ, goal: 64, amount: 34, reason: "Годинникар каже, що чує його крізь портал"}
+      - {id: blaze, title: Стрижні вогняника, target: BLAZE_ROD, goal: 16, amount: 25, book: true, reason: "Горно холоне, а ліків без них не зварити"}
+      - {id: glowstone, title: Світлопил для маяка, target: GLOWSTONE_DUST, goal: 96, amount: 31, reason: "Маяк погас тієї ночі, коли не повернулись човни"}
+      - {id: wart, title: Нетерський наріст, target: NETHER_WART, goal: 64, amount: 22, reason: "Знахарка не має на чому варити зілля"}
+      - {id: magma, title: Магмовий крем, target: MAGMA_CREAM, goal: 16, amount: 15, reason: "Ковалі обпікають руки, а мазь скінчилась"}
+      - {id: ghast, title: Сльози ґаста, target: GHAST_TEAR, goal: 6, amount: 14, book: true, reason: "Кажуть, вони гоять те, чого не гоїть час"}
+      - {id: crimson, title: Багряні стовбури, target: CRIMSON_STEM, goal: 64, amount: 22, reason: "Дерево, що не горить, вартує будь-якої дороги"}
+      - {id: warped, title: Химерні стовбури, target: WARPED_STEM, goal: 64, amount: 22, reason: "Ендермени обходять такі стіни стороною"}
+      - {id: soul-sand, title: Пісок душ, target: SOUL_SAND, goal: 64, amount: 16, reason: "Тихі ліхтарі на кладовищі мають горіти синім"}
+      - {id: basalt, title: Базальт для підвалин, target: BASALT, goal: 128, amount: 22, reason: "Вежа сідає, і звичайний камінь її не втримає"}
+      - {id: blackstone, title: Чорнокамінь для форту, target: BLACKSTONE, goal: 128, amount: 22, reason: "Форт мають бачити й боятися здалеку"}
+      - {id: gilded, title: Позолочений чорнокамінь, target: GILDED_BLACKSTONE, goal: 12, amount: 14, reason: "Піґліни стережуть його не просто так"}
+      - {id: shroomlight, title: Грибосвіт для теплиці, target: SHROOMLIGHT, goal: 24, amount: 17, reason: "Узимку під ним сходить навіть пшениця"}
+      - {id: crying, title: "Обсидіан, що плаче", target: CRYING_OBSIDIAN, goal: 12, amount: 25, book: true, reason: "Мандрівники хочуть прокидатися не вдома"}
+      - {id: prismarine, title: Уламки призмарину, target: PRISMARINE_SHARD, goal: 48, amount: 25, reason: "Вартові глибин не люблять гостей"}
+      - {id: prism-crystals, title: Кристали призмарину, target: PRISMARINE_CRYSTALS, goal: 32, amount: 22, reason: "Ліхтар на причалі має світити й під водою"}
+      - {id: sponge, title: Губки з монумента, target: SPONGE, goal: 6, amount: 22, reason: "Нижню штольню залило, люди ледве вибігли"}
+      - {id: breeze, title: Стрижні вихровія, target: BREEZE_ROD, goal: 8, amount: 18, book: true, reason: "З випробувальних кімнат повертається не кожен"}
+      - {id: pearls, title: Перли Краю, target: ENDER_PEARL, goal: 20, amount: 24, reason: "Гінці втомилися ходити пішки"}
+      - {id: echo, title: Уламки відлуння, target: ECHO_SHARD, goal: 6, reward: DIAMOND, amount: 8, book: true, reason: "У стародавньому місті щось досі слухає"}
+      - {id: scrap, title: Незеритовий брухт, target: NETHERITE_SCRAP, goal: 4, reward: DIAMOND, amount: 17, book: true, reason: "Один обладунок на все село, зате вічний"}
+      - {id: wither-skull, title: Череп візер-скелета, target: WITHER_SKELETON_SKULL, goal: 2, reward: DIAMOND, amount: 11, book: true, reason: "Священник хоче закопати його якнайглибше"}
+      - {id: totem, title: Тотеми безсмертя, target: TOTEM_OF_UNDYING, goal: 3, reward: DIAMOND, amount: 8, reason: "Після набігу старости боїться за доньку"}
+      - {id: heart, title: Серце моря, target: HEART_OF_THE_SEA, goal: 1, reward: DIAMOND, amount: 5, book: true, reason: "Воно б’ється, якщо покласти його у воду"}
+      - {id: shulker, title: Панцирі шалкерів, target: SHULKER_SHELL, goal: 10, reward: DIAMOND, amount: 12, book: true, dragon: true, reason: "Караванам бракує скринь, які не обкрадеш"}
+      - {id: chorus, title: Хорусові плоди, target: CHORUS_FRUIT, goal: 48, reward: DIAMOND, amount: 7, dragon: true, reason: "Дегустатор уже двічі опинявся на даху"}
+      - {id: dragon-breath, title: Подих дракона, target: DRAGON_BREATH, goal: 12, reward: DIAMOND, amount: 9, book: true, dragon: true, reason: "Його треба зловити, доки той іще дихає"}
+      - {id: end-stone, title: Камінь Краю, target: END_STONE, goal: 128, reward: DIAMOND, amount: 8, dragon: true, reason: "Майбутній обсерваторії потрібна чужа земля"}
+  # Доручення мандрівного торговця: присісти й натиснути на нього. Товар отримує найближче село, платить торговець.
+  # Один торговець дає одне доручення; одночасно в селі виконують лише одне.
+  courier:
+    enabled: true
+    every-hours: 24                # найчастіше одне на гравця за цей час
+    hours: 12
+    reach: 160                     # блоків від торговця до дзвона села, чию дошку вже відкривали
+    reputation: 24
+    max-reward-percent: 180
+    cards:
+      - {id: carrots, title: Морква для табору, target: CARROT, goal: 64, amount: 12, reason: "Караван застряг, у таборі доїдають останнє"}
+      - {id: beef, title: Смажене м’ясо варті, target: COOKED_BEEF, goal: 24, amount: 14, reason: "Варта третю добу на сухарях"}
+      - {id: salmon, title: Копчений лосось, target: COOKED_SALMON, goal: 24, amount: 11, reason: "Гості з півночі не їдять нічого іншого"}
+      - {id: potato, title: Печена картопля, target: BAKED_POTATO, goal: 48, amount: 14, reason: "Дітям обіцяли гаряче до вечора"}
+      - {id: pie, title: Гарбузові пироги, target: PUMPKIN_PIE, goal: 16, amount: 12, reason: "Свято завтра, а пекар захворів"}
+      - {id: golden-carrot, title: Золота морква, target: GOLDEN_CARROT, goal: 12, amount: 17, reason: "Кінь посланця ледве стоїть на ногах"}
+      - {id: apples, title: Яблука для хворих, target: APPLE, goal: 24, amount: 10, reason: "Знахарка просить свіжого, не сушеного"}
+      - {id: hay, title: Сіно для стайні, target: HAY_BLOCK, goal: 8, amount: 13, reason: "Коні каравану з’їли чужий запас"}
+      - {id: coal, title: Вугілля для кузні, target: COAL, goal: 64, amount: 12, reason: "Горно гасне, а робота лише на половині"}
+      - {id: charcoal, title: Деревне вугілля, target: CHARCOAL, goal: 64, amount: 12, reason: "Ночі холодні, дрова сирі"}
+      - {id: torches, title: Смолоскипи для дороги, target: TORCH, goal: 128, amount: 12, reason: "Сусіднє село йтиме сюди вночі"}
+      - {id: lanterns, title: Ліхтарі на міст, target: LANTERN, goal: 24, amount: 11, reason: "Учора з мосту в темряві впав віз"}
+      - {id: candles, title: Свічки для храму, target: CANDLE, goal: 24, amount: 11, reason: "Прощання вже сьогодні"}
+      - {id: iron, title: Залізо на підкови, target: IRON_INGOT, goal: 24, amount: 17, reason: "Без підков караван не рушить"}
+      - {id: copper, title: Мідь для труб, target: COPPER_INGOT, goal: 48, amount: 17, reason: "Колодязь замовк посеред спеки"}
+      - {id: gold, title: Золото для викупу, target: GOLD_INGOT, goal: 16, amount: 17, book: true, reason: "Піґліни тримають двох наших"}
+      - {id: redstone, title: Редстоун для дзвона, target: REDSTONE, goal: 64, amount: 17, reason: "Сигнал тривоги не спрацював уночі"}
+      - {id: lapis, title: Лазурит писареві, target: LAPIS_LAZULI, goal: 48, amount: 13, reason: "Грамоту треба скріпити до світанку"}
+      - {id: glass, title: Скло після бурі, target: GLASS, goal: 64, amount: 12, reason: "Град вибив вікна в усіх домах"}
+      - {id: bricks, title: Цегла для печі, target: BRICKS, goal: 16, amount: 17, reason: "Піч тріснула, хліба завтра не буде"}
+      - {id: smooth-stone, title: Гладкий камінь для стіни, target: SMOOTH_STONE, goal: 64, amount: 18, reason: "У стіні діра, а до темряви кілька годин"}
+      - {id: leather, title: Шкіра на намети, target: LEATHER, goal: 24, amount: 8, reason: "Дощ не вщухає, люди сплять просто неба"}
+      - {id: paper, title: Папір для мап, target: PAPER, goal: 96, amount: 9, reason: "Картограф від’їжджає на світанку"}
+      - {id: books, title: Книги для вчителя, target: BOOK, goal: 16, amount: 9, reason: "Скриня з книгами пішла на дно"}
+      - {id: string, title: Нитки для рани, target: STRING, goal: 48, amount: 8, reason: "Мисливця привезли ледь живого"}
+      - {id: gunpowder, title: Порох для сигналу, target: GUNPOWDER, goal: 24, amount: 8, reason: "Кораблі не бачать берега в тумані"}
+      - {id: arrows, title: Стріли для застави, target: ARROW, goal: 64, amount: 17, reason: "Розвідник бачив чужі прапори"}
+      - {id: slime, title: Слиз для пасток, target: SLIME_BALL, goal: 24, amount: 14, reason: "Равлики доїдають останню грядку"}
+      - {id: honey, title: Мед від кашлю, target: HONEY_BOTTLE, goal: 12, amount: 7, reason: "Кашляє пів села"}
+      - {id: ice, title: Крига для ліків, target: PACKED_ICE, goal: 32, amount: 12, reason: "Ліки псуються на сонці"}
+      - {id: amethyst, title: Аметист для лінзи, target: AMETHYST_SHARD, goal: 24, amount: 12, book: true, reason: "Без лінзи маяк світить у нікуди"}
+      - {id: glow-berries, title: Сяйні ягоди, target: GLOW_BERRIES, goal: 32, amount: 10, reason: "Рятувальники йдуть у завалену штольню"}
+      - {id: dark-oak, title: Темний дуб на вісь, target: DARK_OAK_LOG, goal: 32, amount: 10, reason: "Вісь воза тріснула, інше дерево не втримає"}
+      - {id: membrane, title: Мембрани для вітрил, target: PHANTOM_MEMBRANE, goal: 6, amount: 11, book: true, reason: "Вітрило розірвало, а чекати попутного нема як"}
+      - {id: quartz, title: Кварц для годинника, target: QUARTZ, goal: 24, amount: 14, book: true, reason: "Годинник на вежі став рівно опівночі"}
+  # Крамниця для своїх: купують за смарагди на місці, виріб чекає на «Моєму рахунку». rank — потрібний ранг у цьому селі.
+  trust-shop:
+    enabled: true
+    goods:
+      name-tag: {title: Бирка з іменем, rank: 2, emeralds: 8, output: NAME_TAG, amount: 1, minutes: 30, every-hours: 24}
+      saddle: {title: Сідло від лимаря, rank: 2, emeralds: 10, output: SADDLE, amount: 1, minutes: 60, every-hours: 24}
+      experience: {title: Пляшечки досвіду, rank: 3, emeralds: 20, output: EXPERIENCE_BOTTLE, amount: 16, minutes: 60, every-hours: 24}
+      spyglass: {title: Підзорна труба дозорця, rank: 3, emeralds: 10, output: SPYGLASS, amount: 1, minutes: 60, every-hours: 24}
+      golden-apples: {title: Золоті яблука, rank: 4, emeralds: 32, output: GOLDEN_APPLE, amount: 4, minutes: 120, every-hours: 48}
+      pearls: {title: Перли для гінців, rank: 4, emeralds: 20, output: ENDER_PEARL, amount: 8, minutes: 120, every-hours: 48}
+      recovery-compass: {title: Компас повернення, rank: 5, emeralds: 40, output: RECOVERY_COMPASS, amount: 1, minutes: 240, every-hours: 72}
+      horse-armor: {title: Діамантова збруя, rank: 5, emeralds: 48, output: DIAMOND_HORSE_ARMOR, amount: 1, minutes: 240, every-hours: 72}
+      lodestone: {title: Магнетит на роздоріжжя, rank: 6, emeralds: 48, output: LODESTONE, amount: 1, minutes: 240, every-hours: 72}
+      totem: {title: Тотем безсмертя, rank: 7, emeralds: 64, output: TOTEM_OF_UNDYING, amount: 1, minutes: 480, every-hours: 168}
+      trim: {title: Оздоблення «Мовчання», rank: 7, emeralds: 64, output: SILENCE_ARMOR_TRIM_SMITHING_TEMPLATE, amount: 1, minutes: 480, every-hours: 336}
+      enchanted-apple: {title: Зачароване золоте яблуко, rank: 8, emeralds: 128, output: ENCHANTED_GOLDEN_APPLE, amount: 1, minutes: 1440, every-hours: 336}
+    # Рукописи — книги зі special-books власної школи. Ціна: emeralds + emeralds-per-cost × вартість чару на ковадлі × рівень.
+    manuscripts: {enabled: true, rank: 5, emeralds: 16, emeralds-per-cost: 3, minutes: 240, every-hours: 48}
   # Розширений каталог біомної торгівлі: 8 ресурсів на кожен із 5 біомів (40 позицій).
   biome-trades:
     PLAINS:

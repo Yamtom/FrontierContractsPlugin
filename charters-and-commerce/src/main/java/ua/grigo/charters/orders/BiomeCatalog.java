@@ -49,10 +49,11 @@ record BiomeCatalog(Map<VillageTrade, List<OrderRotation.Candidate>> entries) {
             new Spec(entry.label() + " для села", Spec.Kind.SUPPLY, entry.item(), "", "",
                 entry.quantity(), entry.payment(), entry.price(), 48, false, entry.reason()),
             entry.desiredStock()));
-        if (entry.buyAndSell()) {
+        // A single item cannot be made smaller, so such goods are only bought.
+        if (entry.buyAndSell() && entry.quantity()>1) {
             list.add(new OrderRotation.Candidate(base + "-sell",
                 new Spec("Обмін запасів · " + entry.label(), Spec.Kind.SUPPLY, entry.payment(), "", "",
-                    entry.price(), entry.item(), entry.quantity(), 48, false, "Поповнюємо запаси сільської комори"),
+                    entry.price(), entry.item(), VillageTrade.returned(entry.quantity()), 48, false, "Поповнюємо запаси сільської комори"),
                 Math.max(entry.price() * 4, entry.desiredStock())));
         }
         return list;

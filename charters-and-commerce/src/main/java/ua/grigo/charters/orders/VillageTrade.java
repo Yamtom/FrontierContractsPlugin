@@ -33,6 +33,13 @@ enum VillageTrade {
         };
     }
 
+    /**
+     * What the settlement gives when it sells the same goods back. It is less than it takes for the same price, or the
+     * two cards would pass one load round and round and every turn would earn reputation.
+     */
+    static final int RETURN_PERCENT=75;
+    static int returned(int quantity) { return Math.max(1,quantity*RETURN_PERCENT/100); }
+
     OrderRotation.Candidate purchase(int desiredStock) {
         return new OrderRotation.Candidate(id()+"-buy",
             new Spec(label+" для села",Spec.Kind.SUPPLY,item,"","",quantity,payment,price,48,false,reason),desiredStock);
@@ -42,7 +49,7 @@ enum VillageTrade {
         return List.of(
             purchase(quantity*4),
             new OrderRotation.Candidate(id()+"-sell",
-                new Spec("Обмін місцевих запасів · "+label,Spec.Kind.SUPPLY,payment,"","",price,item,quantity,48,
+                new Spec("Обмін місцевих запасів · "+label,Spec.Kind.SUPPLY,payment,"","",price,item,returned(quantity),48,
                     false,"Поповнюємо запаси сільської комори"),price*4));
     }
 }

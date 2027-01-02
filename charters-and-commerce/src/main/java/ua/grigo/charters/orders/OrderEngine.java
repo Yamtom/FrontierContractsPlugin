@@ -34,7 +34,9 @@ final class OrderEngine {
     record Pace(long awakeSeconds, long checkSeconds) {
         static final Pace ALWAYS = new Pace(0,0);
     }
-    record Offer(boolean special, Spec spec) {}
+    record Offer(boolean special, Spec spec, OrderStore.Terms terms) {
+        Offer(boolean special, Spec spec) { this(special,spec,OrderStore.Terms.NONE); }
+    }
     /** One candidate as the engine sees it right now. missing leaves out what open orders and a running batch will bring. */
     record Assessment(OrderRotation.Candidate candidate, int demand, long missing, int tempoPercent,
                       VillageLife.Need need, long lastOrder, boolean open) {
@@ -648,18 +650,62 @@ final class OrderEngine {
             hours).because(need.line());
     }
 
+    /** Whether the End is open, which some expeditions need. */
+    boolean dragon(OrderStore store) throws SQLException {
+        return endgame.dragonUnlocked(store.hasMilestone(endgame.milestoneKey()));
+    }
+    /** What the settlement makes or grows itself, so nobody would order it from afar. */
+    Set<String> localGoods(OrderStore store,String pool) throws SQLException {
+        var goods=new java.util.HashSet<String>();
+        var trade=economy.trade(store,pool);
+        if (trade!=null) for (var candidate:biomeCatalog.forTrade(trade))
+            if (candidate.id().endsWith("-buy")) goods.add(candidate.spec().itemKey());
+        var profile=economy.profile(store,pool);
+        if (profile!=null) goods.addAll(profile.exports().keySet());
+        return goods;
+    }
+
+    /** The next smaller size of a personal order: 128, 96, 64, 48, 32… */
+    static int smaller(int goal) {
+        int next=Integer.bitCount(goal)==1 ? goal*3/4 : goal*2/3;
+        return next>=16 ? next/8*8 : next;
+    }
+
+    /**
+     * A large order is rarely affordable in the one material its card pays with. The settlement then pays with whatever
+     * it has most of, at the prices from orders.values; null if nothing in the fund is enough.
+     */
+    private Map.Entry<String,Integer> otherReward(OrderStore store,String pool,String item,int goal,int bonus,int reserve) throws SQLException {
+        Integer unit = values==null ? null : values.unit(item);
+        if (unit==null) return null;
+        long worth = (long)unit*goal*(100+bonus)/100, most = 0;
+        Map.Entry<String,Integer> best = null;
+        for (var stock : store.wallet(OrderStore.fund(pool))) {
+            Integer price = values.unit(stock.item());
+            if (price==null || stock.item().equals(item) || worth<price) continue;
+            long budget = store.personalBudget(pool,stock.item(),reserve), amount = worth/price;
+            if (amount>budget || budget*price<=most) continue;
+            most = budget*price;
+            best = Map.entry(stock.item(),(int)amount);
+        }
+        return best;
+    }
+
     /** Quotes only. Viewing a board leaves balances and cooldowns alone. */
     List<Offer> personalOffers(OrderStore store,String pool,String actor,OrderRotation.Personal rules) throws SQLException {
         if (!isVillagePool(pool)) return List.of();
         int rank = store.rankIndex(pool,actor);
         if (rank < 1 || rules.sizes().isEmpty() || plan.candidates().isEmpty()) return List.of();
+        if (store.trustPause(pool,actor)>0) return List.of();
         var offers=new ArrayList<Offer>(2);
         int hours = (int)Math.max(1,rules.everySeconds()/3600);
         int size = OrderRotation.Personal.at(rules.sizes(),rank);
         var wanted = new ArrayList<>(plan.candidates());
         // The workshop buys exactly one shared batch. Rank multipliers must not enlarge it.
         var trade=economy.trade(store,pool);
-        if (trade!=null && !plan.hasCarpentry(trade)) wanted.addAll(trade.catalog());
+        var workshop=trade!=null && plan.hasCarpentry(trade) ? Set.of(plan.carpentry().input(),plan.carpentry().output()) : Set.<String>of();
+        if (trade!=null) for (var c:biomeCatalog.forTrade(trade))
+            if (!workshop.contains(c.spec().itemKey()) && !workshop.contains(c.spec().reward())) wanted.add(c);
         var moods = moods(store,pool);
         int capacity = capacity(store,pool);
         var shortage = new HashMap<String,Double>();
@@ -667,22 +713,34 @@ final class OrderEngine {
         wanted.sort(Comparator.<OrderRotation.Candidate>comparingDouble(c -> shortage.get(c.id())).reversed()
             .thenComparing(OrderRotation.Candidate::id));
         if (!store.askedRecently(pool,actor,false,rules.everySeconds())) {
-            offer: for (int goal = size; goal >= 8; goal /= 2) for (var c : wanted) {
+            offer: for (int goal = size; goal >= 8; goal = smaller(goal)) for (var c : wanted) {
                 var spec = c.spec();
                 if (store.room(pool,spec.itemKey(),limit(spec.itemKey(),capacity)).free() < goal) continue;
                 int bonus = shortage.get(c.id())>=0.75 ? OrderRotation.Personal.at(rules.bonusPercent(),rank) : 0;
                 int amount = (int)((long)goal*spec.amount()*(100+bonus)/(spec.goal()*100L));
-                if (amount < 1 || amount > store.personalBudget(pool,spec.reward(),rules.reservePercent())) continue;
-                offers.add(new Offer(false,spec.resized("Особисте: "+spec.title(),goal,spec.reward(),amount,hours)));
+                String reward = spec.reward();
+                if (amount < 1 || amount > store.personalBudget(pool,reward,rules.reserve(rank))) {
+                    var other = otherReward(store,pool,spec.itemKey(),goal,bonus,rules.reserve(rank));
+                    if (other == null) continue;
+                    reward = other.getKey();
+                    amount = other.getValue();
+                }
+                offers.add(new Offer(false,spec.resized("Особисте: "+spec.title(),goal,reward,amount,hours)));
                 break offer;
             }
         }
         if (rank < rules.specialRank() || rules.specialAmounts().isEmpty()) return offers;
         int amount = OrderRotation.Personal.at(rules.specialAmounts(),rank);
         if (amount < 1 || store.askedRecently(pool,actor,true,rules.specialEverySeconds())) return offers;
+        var trust = rules.trust();
+        if (trust.perPlayer()>0 && store.askedSince(actor,RequestKind.ELDER,rules.specialEverySeconds())>=trust.perPlayer()) return offers;
+        long count = store.specialCount(pool,actor);
+        String book = trust.bookRank()>0 && rank>=trust.bookRank()
+            ? trust.ventures().book(store.villageTrade(pool),pool.hashCode()*31L+actor.hashCode()+count) : "";
+        var terms = book.isEmpty() ? OrderStore.Terms.NONE : new OrderStore.Terms("",0,book,"");
         if (!rules.specialItems().isEmpty()) {
-            int kinds = rules.specialItems().size(), first = (int) Math.floorMod(store.specialCount(pool, actor), (long) kinds);
-            int scale = Math.max(1, rank - rules.specialRank() + 1);
+            int kinds = rules.specialItems().size(), first = (int) Math.floorMod(count, (long) kinds);
+            int scale = Math.clamp(rank - rules.specialRank() + 1, 1, OrderRotation.Personal.MOST_SCALE);
             var item = rules.specialItems().get(first);
             // The next thing on the list if there is no room for this one. With no room at all the request still stands:
             // other people's gifts must not take a player's weekly request away.
@@ -693,16 +751,16 @@ final class OrderEngine {
                 break;
             }
             offers.add(new Offer(true, new Spec("Прохання старости: " + item.title(), Spec.Kind.SUPPLY,
-                item.target(), "", "", item.goal() * scale, rules.specialReward(), amount, hours,false,item.reason())));
+                item.target(), "", "", item.goal() * scale, rules.specialReward(), amount, hours,false,item.reason()),terms));
         } else {
             var spec = wanted.getFirst().spec();
-            offers.add(new Offer(true,spec.resized("Прохання старости: "+spec.title(),size,rules.specialReward(),amount,hours)));
+            offers.add(new Offer(true,spec.resized("Прохання старости: "+spec.title(),size,rules.specialReward(),amount,hours),terms));
         }
         return offers;
     }
 
     Long acceptPersonal(OrderStore store,String pool,String actor,OrderRotation.Personal rules,Offer offer) throws SQLException {
         if (!personalOffers(store,pool,actor,rules).contains(offer)) return null;
-        return store.publishPersonal(pool,actor,offer.special(),offer.spec());
+        return store.publishPersonal(pool,actor,offer.special()?RequestKind.ELDER:RequestKind.ORDINARY,offer.spec(),offer.terms());
     }
 }

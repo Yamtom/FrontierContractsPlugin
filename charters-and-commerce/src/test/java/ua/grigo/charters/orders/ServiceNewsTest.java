@@ -440,7 +440,7 @@ class ServiceNewsTest {
     /** The words shipped with the plugin: every material has its own, and no hidden number slips out. */
     @Test void theShippedWordsNameEveryMaterialAndNoNumbers() throws Exception {
         String config=Files.readString(Path.of("src/main/resources/config.yml")).replace("\r\n","\n");
-        String goods=config.substring(config.indexOf("\n    goods:"),config.indexOf("\n  delivery:"));
+        String goods=config.substring(config.indexOf("\n    goods:"),config.indexOf("\n  values:"));
         var text=Pattern.compile("\"([^\"]*)\"");
         int services=0;
         for (String good:goods.split("\n        title: ")) {
